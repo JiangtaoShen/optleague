@@ -15,6 +15,7 @@ The ledger and the archive are records of what happened, so they are never undon
 import hashlib
 import io
 import json
+import logging
 import os
 import pathlib
 import shutil
@@ -27,6 +28,7 @@ import yaml
 from .agents import read_transcript
 from .files import empty_dir, now, read_jsonl, write
 
+log = logging.getLogger("seos")
 PACKAGE = pathlib.Path(__file__).parent
 ROOT = PACKAGE.parent
 GIT_FILES = (".git", ".gitignore", ".gitattributes", ".gitmodules")
@@ -95,9 +97,14 @@ class Store:
         for p in [p for p in self.world.rglob(".git*") if p.name in GIT_FILES]:      # an agent must not steer git
             shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
         self._git("add", "-A")
-        self._git("commit", "-q", "--allow-empty", "-m", message)
-        for tag in tags:
-            self._git("tag", "-f", tag)
+        self._git("commit", "-q", "--allow-empty", "-m", "\n".join([message, "", *(f"tag: {t}" for t in tags)]))
+        self._tag()
+
+    def _tag(self):
+        """The last commit names its own tags, so a run that was killed between the two can make up for it."""
+        for line in self._git("log", "-1", "--format=%b").splitlines():
+            if line.startswith("tag: "):
+                self._git("tag", "-f", line[5:])
 
     def restore(self):
         """Back to the last commit. Also brings the records in order after a crash."""
@@ -105,6 +112,7 @@ class Store:
             p.unlink()
         self._git("reset", "-q", "--hard")
         self._git("clean", "-q", "-ffdx")
+        self._tag()
         self._close_interrupted()
 
     # ---------- versioned records ----------
@@ -132,7 +140,7 @@ class Store:
         with self.lock, open(self.ledger, "ab+") as fh:
             if fh.tell() and fh.seek(-1, os.SEEK_END) and fh.read(1) != b"\n":
                 line = "\n" + line                               # the last line was cut off by a crash
-            fh.write(line.encode())
+            fh.write(line.encode(errors="replace"))
 
     def spent(self):
         rows = read_jsonl(self.ledger)
@@ -179,7 +187,13 @@ class Store:
                 self.close_job(int(p.parent.name[6:]), p, None, status="interrupted", cost_complete=False)
 
     def pack(self, before):
-        """Compress the archive of every round that is over."""
+        """Compress the archive of every round that is over. What fails now is done after the next round."""
+        try:
+            self._pack(before)
+        except OSError as e:
+            log.warning("archive not packed yet: %s", e)
+
+    def _pack(self, before):
         for d in self.archive.glob("trash_*"):
             shutil.rmtree(d, ignore_errors=True)
         for d in [d for d in self.archive.glob("round_*") if d.is_dir() and int(d.name[6:]) < before]:

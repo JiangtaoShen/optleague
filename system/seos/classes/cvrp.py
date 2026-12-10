@@ -4,6 +4,7 @@ import numpy as np
 from .common import finite_array, is_int, require_fields, vrp_reference
 
 CODE, NAME, KIND = "RT.CVRP", "Capacitated VRP", "solve"
+REFERENCE_USES_ALL_TIME = True
 MAX_N = 1001
 
 INTERFACE = """\
@@ -29,6 +30,7 @@ def validate(inst):
         raise ValueError("capacity must be a positive integer")
     if d[0] != 0 or np.any(d != np.floor(d)) or d[1:].min() < 1 or d[1:].max() > cap:
         raise ValueError("demands must be integers in [1, capacity], depot 0")
+    return {"coords": c.tolist(), "demands": d.astype(int).tolist(), "capacity": int(cap)}
 
 
 def size(inst):

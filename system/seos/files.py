@@ -1,8 +1,11 @@
 """Small file helpers shared by all modules."""
+import contextlib
 import datetime as dt
 import json
 import pathlib
+import os
 import shutil
+import stat
 import time
 
 import yaml
@@ -16,8 +19,15 @@ def write(path, text):
     path = pathlib.Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8", newline="\n")
-    tmp.replace(path)
+    tmp.write_text(text, encoding="utf-8", errors="replace", newline="\n")      # agents may send half a character
+    for wait in (0.05, 0.3, 2, None):                            # Windows: a scanner may hold a file for a moment
+        try:
+            tmp.replace(path)
+            return
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 def write_yaml(path, data):
@@ -42,11 +52,18 @@ def read_jsonl(path):
     return out
 
 
+def _writable(remove, path, _):
+    """Git marks its objects read-only, which protects them from deletion on Windows."""
+    with contextlib.suppress(OSError):
+        os.chmod(path, stat.S_IWRITE)
+        remove(path)
+
+
 def empty_dir(path):
     """Left-over files would be taken for new ones, so failing to remove them is an error."""
     path = pathlib.Path(path)
-    for wait in (0.2, 1, 3, 0):                                  # Windows: a scanner may hold a file for a moment
-        shutil.rmtree(path, ignore_errors=True)
+    for wait in (0.2, 1, 3, 0):
+        shutil.rmtree(path, onexc=_writable)
         if not path.exists():
             break
         time.sleep(wait)

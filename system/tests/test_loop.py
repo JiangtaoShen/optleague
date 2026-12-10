@@ -4,16 +4,18 @@ import re
 import shutil
 import subprocess
 import tarfile
+import time
 
 import pytest
+import yaml
 
 from scripted import ALG, README, Scripted, open_system
-from seos import ids, views
+from seos import ids, kb, lint, loop, views
 from seos.agents import read_transcript, trial_tool
 from seos.files import read_jsonl
 from seos.lint import NOT_ACCEPTED, check_draft
 from seos.store import Store
-from seos.transport import Slurm
+from seos.transport import ClusterUnavailable, JobFailed, Slurm
 
 
 def play_round(s):
@@ -142,13 +144,16 @@ def test_snapshots_and_forks(setup, tmp_path):
     s = make()
     assert [x["version"] for x in s.store.read("snapshots")] == ["hour-000"]
     due = []
-    for a, b in ((0, 1), (2.9, 3), (3, 3.4), (11, 13), (23, 24), (24, 35), (35, 48.1)):
-        s.state["elapsed_s"] = b * 3600
-        due.append([x for x in s._close_round(a * 3600) if x.startswith("hour")])
-    assert due == [[], ["hour-003"], [], ["hour-012"], ["hour-024"], [], ["hour-036", "hour-048"]]
+    for hours in (1, 3, 3.4, 13, 24, 35, 48.1, 167.9, 168.2):
+        s.state["elapsed_s"] = hours * 3600
+        due.append([x for x in s._close_round() if x.startswith("hour")])
+    assert due[:7] == [[], ["hour-003"], [], ["hour-006", "hour-012"], ["hour-024"], [], ["hour-036", "hour-048"]]
+    assert due[7][-1] == "hour-156" and due[8] == ["hour-168"]
 
     s = make()
+    s.state["elapsed_s"] = s.state["snapshots_until_s"] = 3 * 3600 - 0.05        # the hour strikes while the Meta-Agent plans
     play_round(s)
+    assert s.store.read("snapshots")[-1]["version"] == "hour-003" and "hour-003" in s.store._git("tag")
     store = Store(tmp_path / "forked")
     store.fork(s.store, "hour-000")
     old = open_system(tmp_path / "forked", agents)
@@ -189,11 +194,76 @@ def test_lint(setup):
     lib, sealed = s.lib["algorithm"], s.sealed
     meta, readme = {"name": "abc", "class": "RT.TSP", "summary": "s"}, README["algorithm"]
     for code, word in (("import os\n" + ALG, "os"), (ALG + "open('x')", "open"), (ALG + "x=().__class__", "__class__"),
-                       ("x=1", "solve")):
+                       ("import dataclasses\n" + ALG + "dataclasses.sys", "sys"), ("x=1", "solve")):
         assert word in " ".join(check_draft("algorithm", meta, code, readme, lib, sealed))
     assert check_draft("algorithm", meta | {"class": "PK.MKP"}, ALG, readme, lib, sealed) == [NOT_ACCEPTED]
     same = lib.code(next(i for i in lib.cards if "TSP" in i))
     assert "identical" in " ".join(check_draft("algorithm", meta, same + "\n\n", readme, lib, sealed))
+
+
+def test_cards_and_texts_are_taken_with_care(setup, tmp_path):
+    make, _ = setup
+    lib = make().lib["algorithm"]
+    good = {"name": "abc", "class": "RT.TSP", "summary": "s"}
+    for bad in ({"class": ["RT.TSP"]}, {"name": 5}, {"summary": "a\nb"}, {"summary": "a|b"}, {"summary": "by me@example.com"}):
+        assert check_draft("algorithm", good | bad, ALG, README["algorithm"], lib, []), bad
+    assert "e-mail" in str(check_draft("algorithm", good, ALG + "# me@example.com\n", README["algorithm"], lib, []))
+    card = tmp_path / "card.yaml"
+    for text in ("a: &a [x, x]\nb: [*a, *a]\n", "x" * 2001, "[" * 1900):
+        card.write_text(text)
+        with pytest.raises((ValueError, yaml.YAMLError)):
+            lint.read_card(card)
+    (tmp_path / "kb/failures").mkdir(parents=True)
+    (tmp_path / "kb/failures/n.md").write_text("note by me@example.com")
+    assert kb.rebuild_index(tmp_path / "kb") == 1 and "example" not in (tmp_path / "kb/failures/n.md").read_text()
+
+
+def test_large_classes_stay_readable(setup):
+    """The index an agent reads every round has a fixed size; nothing drops out of the complete list."""
+    make, _ = setup
+    lib = make().lib["algorithm"]
+    made = [lib.add({"name": f"n{i}", "class": "RT.TSP", "summary": f"entry {i}"}, f"# {i}", "", 1, "create", None, {})
+            for i in range(80)]
+    lib.set_evidence({i: {"runs": 1, "median_gap": 1 - k / 100} for k, i in enumerate(reversed(made))})
+    lib.rebuild_index()
+    short, full = ((lib.root / "RT/TSP" / n).read_text() for n in ("index.md", "all.md"))
+    assert short.count("| [ALG") == 60 and made[0] in short and made[-1] in short and made[40] not in short
+    assert all(i in full for i in made)
+    assert len(loop.newest([lib.cards.values(), []], 20)) == 20 and loop.newest([lib.cards.values()], 1) == [made[-1]]
+
+
+def test_illegitimate_opponents_do_not_count_as_evidence(setup):
+    make, _ = setup
+    s = make()
+    alg, prob = (next(i for i in s.lib[side].cards if "TSP" in i) for side in ("algorithm", "problem"))
+    assert s.lib["algorithm"].cards[alg]["evidence"]["runs"] > 0
+    s.lib["problem"].update(prob, "test", status="rejected")
+    play_round(s)
+    assert prob not in str(s.lib["algorithm"].cards[alg]["evidence"])
+
+
+def test_rounds_without_a_common_class_are_not_a_fault(setup, monkeypatch):
+    make, _ = setup
+    s = make()
+    monkeypatch.setattr(s, "_match", lambda: [])
+    for _ in range(4):
+        play_round(s)
+    assert s.state["rounds_without_scores"] == 0
+
+
+@pytest.mark.parametrize("reachable,error", [(True, JobFailed), (False, ClusterUnavailable)])
+def test_a_lost_connection_is_not_a_failed_job(monkeypatch, reachable, error):
+    s, start = Slurm("x", {"host": "nowhere"}), time.time()
+
+    def ssh(command, **_):
+        if time.time() - start > 0.2 and not reachable:
+            raise ClusterUnavailable("no network")
+        return b"RUNNING"
+    monkeypatch.setattr(s, "ssh", ssh)
+    clock = iter(range(0, 10**6, 60))                            # every look at the clock is a minute later
+    monkeypatch.setattr("seos.transport.time", type("T", (), {"time": lambda: next(clock), "sleep": lambda s: time.sleep(0.05)}))
+    with pytest.raises(error):
+        s._wait("1", "d", 60 * 40, 0)
 
 
 def test_login_node_is_never_used_for_work():

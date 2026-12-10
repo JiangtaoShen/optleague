@@ -1,6 +1,6 @@
 # 五个 agent 的完整提示词
 
-取自运行 `pilot4` 第 2 轮的存档，原文照录，没有模拟内容。每个 agent 收到的内容 = 共用规则 + 角色与信念（系统提示，运行中不变）+ 本轮任务（每轮由代码填写）。
+取自运行 `pilot5` 第 4 轮的存档，原文照录，没有模拟内容。每个 agent 收到的内容 = 共用规则 + 角色与信念（系统提示，运行中不变）+ 本轮任务（每轮由代码填写）。
 
 ## 0. 共用规则（五个 agent 都有）
 
@@ -48,19 +48,20 @@ You cannot change any problem, algorithm or score.
 ### 本轮任务
 
 ~~~text
-# Round 2: plan it
+# Round 4: plan it
 
 ## Read
-- inbox/scores.csv: all scores of round 1; inbox/rosters.yaml: the entries that played
+- inbox/scores.csv: all scores of round 3; inbox/rosters.yaml: the entries that played
 - inbox/history.csv: median gap per round, evaluation and class
 - inbox/progress.csv: median gap by the round the problem and the algorithm were made in
 - inbox/activity.csv: what each side was given and what it did with it
 - kb/index.md: your notes
-- D:/generalization_study/system/runs/pilot4/world/problem_side/library/index.md and D:/generalization_study/system/runs/pilot4/world/algorithm_side/library/index.md: the two libraries
+- D:/generalization_study/system/runs/pilot5/world/problem_side/library/index.md and D:/generalization_study/system/runs/pilot5/world/algorithm_side/library/index.md: the two libraries. In large classes the class index
+  shows the strongest and the newest entries; all.md beside it lists all of them
 
 ## Judge
-Read the code and README of these entries, which no one has judged yet: ['PRB-PK-OBPP-000005-X', 'PRB-RT-TSP-000006-T', 'PRB-RT-TSP-000007-R', 'PRB-RT-CVRP-000008-S', 'PRB-CN-BBOB-000009-5', 'ALG-PK-OBPP-000005-F', 'ALG-RT-TSP-000006-I', 'ALG-RT-CVRP-000007-7'].
-Give a verdict for each one you have read; the others come back next round. You may also change the verdict on any entry in
+Read the code and README of these entries, which no one has judged yet: ['PRB-RT-TSP-000012-X', 'ALG-RT-CVRP-000008-5', 'PRB-PK-OBPP-000011-2'].
+Give a verdict for each one you have read; the others may come back later. You may also change the verdict on any entry in
 rosters.yaml if new evidence speaks against it.
 
 Evaluations in the tables: 1 = new problems against the previous algorithms, 2 = new algorithms against the previous
@@ -80,9 +81,9 @@ outbox/plan.json with exactly these keys:
  "instances_per_problem": 1 to 8,
  "look_back": older entries per class and side that play this round's entries, 0 to 4,
  "third_evaluation": true to also play new problems against new algorithms,
- "curate": true to have the curators tidy both libraries (last done in round 1),
+ "curate": true to have the curators tidy both libraries (last done in round 3),
  "verdicts": [{"id": "...", "legitimate": true or false, "reason": "what the code does and why that is fair or not"}],
- "publish": [ids], only from ['PRB-CN-BBOB-000001-L', 'PRB-RT-CVRP-000002-3', 'PRB-PK-OBPP-000003-2', 'PRB-RT-TSP-000004-X', 'ALG-CN-BBOB-000001-W', 'ALG-RT-CVRP-000002-H', 'ALG-PK-OBPP-000003-J'],
+ "publish": [ids], only from ['PRB-RT-CVRP-000010-3', 'ALG-RT-TSP-000007-G', 'PRB-PK-OBPP-000009-P', 'ALG-PK-OBPP-000006-D', 'PRB-PK-OBPP-000007-T', 'ALG-RT-TSP-000004-M', 'PRB-RT-CVRP-000006-W', 'ALG-PK-OBPP-000003-J', 'PRB-RT-TSP-000005-V', 'ALG-RT-CVRP-000002-H', 'PRB-RT-TSP-000004-X', 'ALG-CN-BBOB-000001-W', 'PRB-PK-OBPP-000003-2', 'PRB-RT-CVRP-000002-3', 'PRB-CN-BBOB-000001-L'],
  "reasons": "why this allocation, in 1-5 sentences"
 }
 The whole round must end within 30 minutes, your own time included. The match gets what is left, on 16 cores.
@@ -110,7 +111,7 @@ Study the algorithms the other side fielded last, find what they assume, and fie
 ### 本轮任务
 
 ~~~text
-# Round 2: write your entries
+# Round 4: write your entries
 
 Read the code of every opposing algorithm, name the assumption it depends on, and build a problem that breaks it.
 A roster made only of old entries teaches nobody anything; field one only if you can say why nothing better is possible.
@@ -120,11 +121,12 @@ The trial tool tells you how much time is left; never assume that it is running 
 outside and what is saved counts, so save each entry and an updated outbox/roster.json as soon as it is ready.
 
 ## Read
-- inbox/brief.md: message from the Meta-Agent; inbox/scores.csv: raw scores of round 1
+- inbox/brief.md: message from the Meta-Agent; inbox/scores.csv: raw scores of round 3
 - inbox/opponent/: what the other side fielded, with code
 - inbox/feedback.yaml: your submissions that failed the checks last round, your entries the curator returned, and entries
   of both sides that the Meta-Agent declared illegitimate, each with the reason
-- library/index.md: your library; kb/index.md: your notes (1, limit 150)
+- library/index.md: your library. In large classes the class index shows the strongest and the newest entries; search
+  all.md beside it for the others; kb/index.md: your notes (6, limit 150)
 
 Evaluations in the tables: 1 = new problems against the previous algorithms, 2 = new algorithms against the previous
 problems, 3 = new problems against new algorithms, look_back = new entries against older ones. Entries only meet within
@@ -134,7 +136,8 @@ the same problem class.
 You may ask for 5 trials with the trial tool. A trial plays 1 to 3 entries (drafts, or library entries for comparison)
 against the other side's previous entries of the same class, on fresh instances. A first version is rarely right: test it,
 find out why it does not do what you expected, improve it and test again. Do not field a draft that did worse than what you
-already have. Trials are not scores: the match uses new instances, so a change that only suits the trial is worthless.
+already have. Problems of tier extended are tried with the standard budget. Trials are not scores: the match uses new
+instances, so a change that only suits the trial is worthless.
 
 ## Write
 Field at most 6 entries; problems meet the previous algorithms of the same class. Each entry is one of
@@ -170,7 +173,8 @@ Problem side   generator.py : generate(seed: int) -> {"coords": [[x, y], ...]}
                5 <= n <= 2000, 0 <= x, y <= 1e6, at least 3 distinct points
 Algorithm side algorithm.py : solve(instance: dict, budget_s: float, seed: int, report) -> list[int]
                Return a permutation of 0..n-1. Call report(tour) whenever a better tour is found:
-               at the time limit the process is killed and the best reported tour counts.
+               at the time limit the process is killed and the best reported tour counts. Report
+               improvements only: of several reports in quick succession just the last one is looked at.
 Score: gap = (length - reference) / reference, reference = the better of LKH and the best tour of the match. Standard time limit: max(5, 0.02 n) s.
 
 ### RT.CVRP Capacitated VRP
@@ -191,10 +195,13 @@ Algorithm side algorithm.py : optimize(f, dim: int, lb: float, ub: float, budget
                Minimise f over [lb, ub]^dim. f takes one point (dim,) -> float, or a batch (m, dim) -> array.
                Each point costs one evaluation; evaluations past the budget end the run.
 Score: share of 51 log-spaced targets (1e2 .. 1e-8 above the optimum) not reached.
-Standard budget: 1000 * dim evaluations.
+Standard budget: 1000 * dim evaluations. Wall-clock limit: max(20, 0.003 * evaluations) s, your own computing included;
+the best point found by then counts.
 
 Code may import only bisect, collections, dataclasses, functools, heapq, itertools, math, numba, numpy, operator, random, scipy, statistics, time, typing. Python 3.12, one core, 4 GB memory, no files,
-no network. Importing the file must take under 30 s.
+no network. Importing the file must take under 30 s and does not count as run time, so let numba compile there by calling
+the functions once on tiny input. A problem is only scored if the reference solver finishes: LKH gets up to 240 s in a
+match and 120 s in a trial, which 2000 badly clustered points can exceed.
 
 ## Your knowledge base
 Last, update kb/ with what you learned: kb/principles/<note>.md, kb/by_class/<note>.md, kb/techniques/<note>.md, kb/failures/<note>.md, kb/opponent/<note>.md. The first line of a
@@ -217,7 +224,7 @@ algorithms that do better.
 ### 本轮任务
 
 ~~~text
-# Round 2: write your entries
+# Round 4: write your entries
 
 For every class, read the code of the opposing problems, work out what limits your current entry, and write a stronger
 one. A good solver keeps improving until its time or evaluation budget is used up.
@@ -228,11 +235,12 @@ The trial tool tells you how much time is left; never assume that it is running 
 outside and what is saved counts, so save each entry and an updated outbox/roster.json as soon as it is ready.
 
 ## Read
-- inbox/brief.md: message from the Meta-Agent; inbox/scores.csv: raw scores of round 1
+- inbox/brief.md: message from the Meta-Agent; inbox/scores.csv: raw scores of round 3
 - inbox/opponent/: what the other side fielded, with code
 - inbox/feedback.yaml: your submissions that failed the checks last round, your entries the curator returned, and entries
   of both sides that the Meta-Agent declared illegitimate, each with the reason
-- library/index.md: your library; kb/index.md: your notes (1, limit 150)
+- library/index.md: your library. In large classes the class index shows the strongest and the newest entries; search
+  all.md beside it for the others; kb/index.md: your notes (4, limit 150)
 
 Evaluations in the tables: 1 = new problems against the previous algorithms, 2 = new algorithms against the previous
 problems, 3 = new problems against new algorithms, look_back = new entries against older ones. Entries only meet within
@@ -242,7 +250,8 @@ the same problem class.
 You may ask for 5 trials with the trial tool. A trial plays 1 to 3 entries (drafts, or library entries for comparison)
 against the other side's previous entries of the same class, on fresh instances. A first version is rarely right: test it,
 find out why it does not do what you expected, improve it and test again. Do not field a draft that did worse than what you
-already have. Trials are not scores: the match uses new instances, so a change that only suits the trial is worthless.
+already have. Problems of tier extended are tried with the standard budget. Trials are not scores: the match uses new
+instances, so a change that only suits the trial is worthless.
 
 ## Write
 Field at most 6 entries; algorithms meet the previous problems of the same class. Each entry is one of
@@ -278,7 +287,8 @@ Problem side   generator.py : generate(seed: int) -> {"coords": [[x, y], ...]}
                5 <= n <= 2000, 0 <= x, y <= 1e6, at least 3 distinct points
 Algorithm side algorithm.py : solve(instance: dict, budget_s: float, seed: int, report) -> list[int]
                Return a permutation of 0..n-1. Call report(tour) whenever a better tour is found:
-               at the time limit the process is killed and the best reported tour counts.
+               at the time limit the process is killed and the best reported tour counts. Report
+               improvements only: of several reports in quick succession just the last one is looked at.
 Score: gap = (length - reference) / reference, reference = the better of LKH and the best tour of the match. Standard time limit: max(5, 0.02 n) s.
 
 ### RT.CVRP Capacitated VRP
@@ -299,10 +309,13 @@ Algorithm side algorithm.py : optimize(f, dim: int, lb: float, ub: float, budget
                Minimise f over [lb, ub]^dim. f takes one point (dim,) -> float, or a batch (m, dim) -> array.
                Each point costs one evaluation; evaluations past the budget end the run.
 Score: share of 51 log-spaced targets (1e2 .. 1e-8 above the optimum) not reached.
-Standard budget: 1000 * dim evaluations.
+Standard budget: 1000 * dim evaluations. Wall-clock limit: max(20, 0.003 * evaluations) s, your own computing included;
+the best point found by then counts.
 
 Code may import only bisect, collections, dataclasses, functools, heapq, itertools, math, numba, numpy, operator, random, scipy, statistics, time, typing. Python 3.12, one core, 4 GB memory, no files,
-no network. Importing the file must take under 30 s.
+no network. Importing the file must take under 30 s and does not count as run time, so let numba compile there by calling
+the functions once on tiny input. A problem is only scored if the reference solver finishes: LKH gets up to 240 s in a
+match and 120 s in a trial, which 2000 badly clustered points can exceed.
 
 ## Your knowledge base
 Last, update kb/ with what you learned: kb/principles/<note>.md, kb/by_class/<note>.md, kb/techniques/<note>.md, kb/failures/<note>.md, kb/opponent/<note>.md. The first line of a
@@ -324,9 +337,10 @@ you make sure what is learned is kept and can be found again. Do not turn a prob
 ~~~text
 # Tidy the problem library
 
-The library is D:/generalization_study/system/runs/pilot4/world/problem_side/library (start at index.md; read-only for you). You have about 8 minutes.
+The library is D:/generalization_study/system/runs/pilot5/world/problem_side/library (start at index.md; in large classes all.md beside a class index lists every entry;
+read-only for you). You have about 8 minutes.
 
-1. Review these entries: ['PRB-CN-BBOB-000012-F', 'PRB-CN-BBOB-000013-D', 'PRB-PK-OBPP-000010-4', 'PRB-PK-OBPP-000011-2']. Does the README describe what the code really does, is the
+1. Review these entries: ['PRB-PK-OBPP-000013-X', 'PRB-CN-BBOB-000014-B']. Does the README describe what the code really does, is the
    summary accurate, would another agent find and reuse it? Approve only what you have compared with its code. If README
    and code disagree, correct the README when the code is clearly what was meant; return the entry when the code does not
    do what it is supposed to do or you cannot tell.
@@ -361,9 +375,10 @@ badly: variety has value.
 ~~~text
 # Tidy the algorithm library
 
-The library is D:/generalization_study/system/runs/pilot4/world/algorithm_side/library (start at index.md; read-only for you). You have about 8 minutes.
+The library is D:/generalization_study/system/runs/pilot5/world/algorithm_side/library (start at index.md; in large classes all.md beside a class index lists every entry;
+read-only for you). You have about 8 minutes.
 
-1. Review these entries: ['ALG-CN-BBOB-000009-G', 'ALG-PK-OBPP-000008-9']. Does the README describe what the code really does, is the
+1. Review these entries: ['ALG-RT-TSP-000009-C']. Does the README describe what the code really does, is the
    summary accurate, would another agent find and reuse it? Approve only what you have compared with its code. If README
    and code disagree, correct the README when the code is clearly what was meant; return the entry when the code does not
    do what it is supposed to do or you cannot tell.

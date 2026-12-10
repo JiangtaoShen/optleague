@@ -2,6 +2,7 @@
 import pathlib
 
 from .files import write
+from .lint import EMAIL
 
 TOPICS = {"principles": "General lessons that held across many rounds",
           "by_class": "Lessons specific to one problem class",
@@ -20,7 +21,11 @@ def rebuild_index(root):
         notes = sorted(p for p in d.glob("*.md") if p.name != "index.md")
         rows = []
         for p in notes:
-            lines = p.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+            text = p.read_text(encoding="utf-8", errors="replace")
+            if EMAIL.search(text):
+                text = EMAIL.sub("[address removed]", text)
+                write(p, text)
+            lines = text.strip().splitlines()
             first = next((l.lstrip("# ").strip() for l in lines if l.strip() and l.strip() != "---"), "(empty)")
             rows.append(f"- [{p.stem}]({p.name}): {first[:80]}")
         write(d / "index.md", f"# {topic}\n\n{what}\n\n" + "\n".join(rows) + "\n")

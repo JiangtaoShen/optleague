@@ -4,9 +4,12 @@ Each stage reads the state and the files, changes them, and ends with a commit. 
 cluster or the model service is away, the run returns to the last commit and repeats that stage only.
 """
 import concurrent.futures as cf
+import dataclasses
+import itertools
 import logging
 import pathlib
 import random
+import re
 import secrets
 import time
 
@@ -17,17 +20,26 @@ from .agents import AgentsUnavailable
 from .files import empty_dir, now, read_json, write, write_yaml
 from .library import ACTIVE, CODE_FILE, REJECTED, Library, code_hash
 from .transport import ClusterUnavailable, JobFailed
-from .trial import TrialDesk
+from .trial import SEED_BELOW, TrialDesk
 
 log = logging.getLogger("seos")
 SIDES = ("problem", "algorithm")
 OTHER = {"problem": "algorithm", "algorithm": "problem"}
 STAGES = ("plan", "write", "admit", "play")
 RETRY_AGENT_S = 30
+LEAST_JOB_S = 100
+LIST_LIMIT = 20                 # entries of one kind listed in a task
 
 
 class NoScores(Exception):
     """Several rounds in a row without a single score: something is broken, so stop spending."""
+
+
+def newest(cards_by_side, limit):
+    """IDs of the latest entries, taken from both sides in turn."""
+    sides = [sorted(cards, key=lambda c: c["id"].split("-")[3], reverse=True) for cards in cards_by_side]
+    mixed = [c["id"] for pair in itertools.zip_longest(*sides) for c in pair if c]
+    return mixed[:limit]
 
 
 class System:
@@ -59,7 +71,8 @@ class System:
         plan = {k: v[0] for k, v in self.cfg["plan"].items()} | {"third_evaluation": True, "curate": False}
         self.state = self._new_round(0) | {
             "stage": "play", "plan": plan, "previous": {s: [] for s in SIDES}, "rosters": {s: sorted(self.lib[s].cards) for s in SIDES},
-            "feedback": {s: {"failed_checks": []} for s in SIDES}, "last_curation": 0, "rounds_without_scores": 0, "elapsed_s": 0.0,
+            "feedback": {s: {"failed_checks": []} for s in SIDES}, "last_curation": 0, "rounds_without_scores": 0,
+            "elapsed_s": 0.0, "snapshots_until_s": 0.0,
             "judged": [i for s in SIDES for i in self.lib[s].cards]}             # seeds are ours
         self.store.save_state(self.state)
         self.store.commit("seeded")
@@ -71,7 +84,7 @@ class System:
     def step(self):
         """Run the next stage and commit it."""
         s = self.state
-        t, stage, start, before = s["round"], s["stage"], time.time(), s["elapsed_s"]
+        t, stage, start = s["round"], s["stage"], time.time()
         self.deadline = start - s["used_s"] + self.cfg["round_minutes"] * 60       # pauses between stages do not count
         {"plan": self._plan, "write": self._write, "admit": self._admit, "play": self._play}[stage]()
         took = time.time() - start
@@ -80,7 +93,7 @@ class System:
         s["elapsed_s"] += took
         tags = []
         if stage == "play":
-            tags = self._close_round(before)
+            tags = self._close_round()
         else:
             s["stage"] = STAGES[STAGES.index(stage) + 1]
         self.store.save_state(s)
@@ -89,12 +102,13 @@ class System:
             self.store.pack(before=t + 1)
         log.info("round %d: %s done in %.1f min", t, stage, took / 60)
 
-    def _close_round(self, before):
+    def _close_round(self):
         """Evidence, indexes and records of a finished round; returns the tags for its commit."""
-        s, t, after = self.state, self.state["round"], self.state["elapsed_s"]
+        s, t, before, after = self.state, self.state["round"], self.state["snapshots_until_s"], self.state["elapsed_s"]
         self.store.record("rounds", t, [s["record"] | {"plan": s["plan"], "rosters": s["rosters"]}])
         for side in SIDES:
-            self.lib[side].set_evidence(views.evidence(self.rows, side, OTHER[side]))
+            fair = [r for r in self.rows if self.lib[OTHER[side]].playable(r[OTHER[side]])]
+            self.lib[side].set_evidence(views.evidence(fair, side, OTHER[side]))
             self.lib[side].rebuild_index()
         step = self.cfg["snapshot_every_hours"]
         marks = {*self.cfg["snapshot_hours"], *range(step, int(after / 3600) + 1, step)}
@@ -102,7 +116,7 @@ class System:
         if hours:
             self.store.record("snapshots", t, [{"version": f"hour-{h:03d}", "round": t, "hours": round(after / 3600, 2), "time": now(),
                                              **self.store.spent()} for h in hours])
-        s |= self._new_round(t + 1)
+        s |= self._new_round(t + 1) | {"snapshots_until_s": after}
         return [f"round-{t:05d}", *(f"hour-{h:03d}" for h in hours)]
 
     # ---------- shared ----------
@@ -114,13 +128,15 @@ class System:
 
     @staticmethod
     def _read_entry(side, d):
-        return (yaml.safe_load((d / "card.yaml").read_text(encoding="utf-8")),
+        return (lint.read_card(d / "card.yaml"),
                 (d / CODE_FILE[side]).read_text(encoding="utf-8"), (d / "README.md").read_text(encoding="utf-8"))
 
     def call(self, role, cwd, task, until, name=None, **options):
-        """One agent call with its prompts, transcript and cost on record. No answer is tried twice."""
+        """One agent call with its prompts, transcript and cost on record. No answer: it is tried again, and once
+        more if the service answers a simple question. If it still fails, the fault lies in this call, not in the
+        service: it counts as cut short, and the round goes on."""
         t, name = self.state["round"], name or role
-        for attempt in (1, 2):
+        for attempt in (1, 2, 3):
             d = self.store.open_call(t, name)
             res = self.agents.call(role, cwd, task, d, max(30, until - time.time()), **options)
             info = {"status": res.status, "seconds": res.seconds, "usd": res.usd, "tokens": res.tokens, "models": res.models,
@@ -130,14 +146,30 @@ class System:
             if res.status != "unavailable":
                 self.state["record"]["agents"][name] = {k: info[k] for k in ("status", "seconds", "usd")}
                 return res
-            if attempt == 2 or until - time.time() < 120 + RETRY_AGENT_S:
-                raise AgentsUnavailable(f"{name}: {res.error}")
+            if attempt == 3 or until - time.time() < 120 + RETRY_AGENT_S:
+                break
+            if attempt == 2:
+                self.check_service()
             time.sleep(RETRY_AGENT_S)
+        self.check_service()
+        self.state["record"]["agents"][name] = {"status": "cut", "seconds": res.seconds, "usd": res.usd, "error": res.error}
+        res.status = "cut"
+        return res
+
+    def check_service(self):
+        """Raises AgentsUnavailable unless the model answers a simple question."""
+        t = self.state["round"]
+        d = self.store.open_call(t, "service_check")
+        res = self.agents.call("meta", d, "Reply with the single word: ready", d, 60, writable=(), system="Answer briefly.")
+        self.store.close_call(t, d, dataclasses.asdict(res))
+        if res.status != "ok":
+            raise AgentsUnavailable(res.error)
 
     def job(self, kind, key, bundle, limit, **options):
         """One cluster job with its core hours on record. A job that breaks down is tried twice, except trials."""
         t = self.state["round"]
         for attempt in (1, 2):
+            bundle = bundle | {"deadline_s": limit}
             start, res, info = time.time(), None, {"status": "crashed", "cost_complete": False}
             record = self.store.open_job(t, kind, key, bundle)
             try:
@@ -148,7 +180,8 @@ class System:
             except (ClusterUnavailable, JobFailed) as e:
                 info = {"status": type(e).__name__, "job": e.job, "error": str(e)[-500:], "cost_complete": e.job is None}
                 log.warning("%s: %s", key, info["error"])
-                if isinstance(e, ClusterUnavailable) or kind == "trial" or attempt == 2 or self.deadline - time.time() < limit + 60:
+                limit = min(limit, self.deadline - time.time() - 60)             # what is left for the second attempt
+                if isinstance(e, ClusterUnavailable) or kind == "trial" or attempt == 2 or limit < LEAST_JOB_S:
                     raise
             finally:
                 self.store.close_job(t, record, res, seconds=round(time.time() - start, 1), **info)
@@ -166,10 +199,11 @@ class System:
         write(inbox / "activity.csv", views.activity(self.store.read("rounds"), SIDES))
         write_yaml(inbox / "rosters.yaml", played)
         kb.rebuild_index(self.meta / "kb")
-        to_judge = [i for side in SIDES for i, c in self.lib[side].cards.items()
-                    if i not in s["judged"] and c["evidence"] and self.lib[side].playable(i)][-self.cfg["judge_at_once"]:]
-        publishable = [i for side in SIDES for i, c in self.lib[side].cards.items() if i in s["judged"]
-                       and c["status"] == "reviewed" and c["evidence"].get("runs", 0) >= self.cfg["publish_min_runs"]]
+        judged, has_played = set(s["judged"]), {r[side] for r in self.rows for side in SIDES}
+        to_judge = newest([[c for i, c in self.lib[side].cards.items() if i in has_played - judged and self.lib[side].playable(i)]
+                           for side in SIDES], self.cfg["judge_at_once"])
+        publishable = newest([[c for i, c in self.lib[side].cards.items() if i in judged and c["status"] == "reviewed"
+                               and c["evidence"].get("runs", 0) >= self.cfg["publish_min_runs"]] for side in SIDES], LIST_LIMIT)
         task = tasks.meta(t, self.cfg, {side: self.lib[side].root.as_posix() for side in SIDES}, to_judge, publishable,
                           s["last_curation"])
         self.call("meta", self.meta, task, time.time() + self.cfg["minutes"]["meta"] * 60,
@@ -232,7 +266,8 @@ class System:
         write(d / "inbox" / "brief.md", brief.read_text(encoding="utf-8", errors="replace")[:8000] if brief.exists()
               else "No message from the Meta-Agent this round.\n")
         write_yaml(d / "inbox" / "feedback.yaml", s["feedback"][side] | {
-            "returned_by_curator": [{"id": i, "reason": c["returned"]} for i, c in lib.cards.items() if c["status"] == "returned"],
+            "returned_by_curator": [{"id": i, "reason": lib.cards[i]["returned"]} for i in newest(
+                [[c for c in lib.cards.values() if c["status"] == "returned"]], LIST_LIMIT)],
             "illegitimate": [{"id": v["id"], "reason": v["reason"]} for v in s["record"]["verdicts"] if not v["legitimate"]]})
         notes = kb.rebuild_index(d / "kb")
         desk = TrialDesk(self, side, s["round"], s["previous"][opp], s["plan"]["trials"], end)
@@ -290,7 +325,7 @@ class System:
                 parent = str(item.get("parent"))
             if mode not in ("refine", "create"):
                 problems.append(f"bad roster item {str(item)[:100]}")
-            elif (out / name).resolve().parent != out or name in [x["name"] for x in drafts]:
+            elif not re.fullmatch(r"\w[\w.-]{0,79}", name) or name in [x["name"] for x in drafts]:
                 problems.append(f"bad or repeated folder name {name[:60]}")
             elif parent and parent not in lib.cards:
                 problems.append(f"{name}: unknown parent {parent[:60]}")
@@ -315,7 +350,7 @@ class System:
         if not entries:
             return failed
         limit = min(240, max(60, self.deadline - time.time() - self.cfg["minutes"]["match"] * 60))
-        bundle = {"mode": "check", "deadline_s": limit, "seeds": [secrets.randbelow(2**31) for _ in range(2)],
+        bundle = {"mode": "check", "seeds": [secrets.randbelow(SEED_BELOW) for _ in range(2)],
                   "entries": [{"key": k, "side": side, "class": x["card"]["class"], "code": x["code"]}
                               for k, (side, x) in entries.items()]}
         try:
@@ -351,19 +386,23 @@ class System:
         with cf.ThreadPoolExecutor(3) as ex:
             match = ex.submit(self._match)
             if due:
-                jobs = {side: ex.submit(self._curate, side, waiting[side]) for side in SIDES}
-                try:
-                    s["record"]["curation"] = {side: j.result() for side, j in jobs.items()}
-                    s["last_curation"] = t
+                jobs, done = {side: ex.submit(self._curate, side, waiting[side]) for side in SIDES}, {}
+                for side, j in jobs.items():
+                    try:
+                        done[side] = j.result()
+                    except AgentsUnavailable as e:               # the match does not need them; due again next round
+                        log.warning("no curation: %s", e)
+                if done:
+                    s["record"]["curation"] = done
+                    s["last_curation"] = t if len(done) == len(SIDES) else s["last_curation"]
                     self.store.save_state(s)
                     self.store.commit(f"round {t}: curation")    # stays done if the match must be repeated
-                except AgentsUnavailable as e:                   # the match does not need them; due again next round
-                    log.warning("no curation: %s", e)
             rows = match.result()
         self.rows += rows
         self.store.record("results", t, rows)
         scored = any(r["status"] in views.SCORED for r in rows)
-        s["rounds_without_scores"] = 0 if scored else s["rounds_without_scores"] + 1
+        if rows:                                                 # none if the two sides have no class in common
+            s["rounds_without_scores"] = 0 if scored else s["rounds_without_scores"] + 1
         if s["rounds_without_scores"] >= 3:
             raise NoScores(f"rounds {t - 2} to {t}")
 
@@ -393,8 +432,8 @@ class System:
         if not pairs:
             return []
         limit = max(120, self.deadline - time.time() - 90)       # time for queueing and download
-        seeds = [secrets.randbelow(2**62) for _ in range(plan["instances_per_problem"])]
-        bundle = {"mode": "match", "deadline_s": limit, "seeds": seeds, "pairs": [[ev, p, a] for (p, a), ev in pairs.items()],
+        seeds = [secrets.randbelow(SEED_BELOW) for _ in range(plan["instances_per_problem"])]
+        bundle = {"mode": "match", "seeds": seeds, "pairs": [[ev, p, a] for (p, a), ev in pairs.items()],
                   "problems": {p: {"class": ids.class_of(p), "tier": lib["problem"].cards[p]["tier"], "code": lib["problem"].code(p)}
                                for p, _ in pairs},
                   "algorithms": {a: {"class": ids.class_of(a), "code": lib["algorithm"].code(a)} for _, a in pairs}}
@@ -413,7 +452,8 @@ class System:
                   writable=("outbox",), readable=[lib.root])
         actions = read_json(d / "outbox" / "actions.json", [])
         done = [a for a in (actions if isinstance(actions, list) else [])
-                if isinstance(a, dict) and a.get("id") in lib.cards and self._apply(lib, a)]
+                if isinstance(a, dict) and all(isinstance(a.get(k) or "", str) for k in ("id", "action", "by"))
+                and a.get("id") in lib.cards and self._apply(lib, a)]
         return done + self._take_readmes(side, d / "outbox", ACTIVE, "curator")
 
     @staticmethod
@@ -427,7 +467,7 @@ class System:
             lib.update(i, "curator: standards met", status="reviewed")
         elif kind == "return" and status == "checked" and why:
             lib.update(i, f"curator: {why}", status="returned", returned=why)
-        elif kind == "summary" and isinstance(text, str) and 1 <= len(text) <= 60 and "|" not in text:
+        elif kind == "summary" and lint.good_summary(text):
             lib.update(i, "curator", summary=text)
         elif kind == "archive" and why:
             lib.update(i, f"curator: {why}", status="archived")

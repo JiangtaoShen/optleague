@@ -98,7 +98,7 @@ class Slurm:
     def run(self, key, bundle, limit_s, stop_at=None, poll_s=None):
         key = f"{key}-{int(time.time())}"          # a replayed round must never read an old result
         c, d = self.cfg, f"{self.base}/jobs/{key}"
-        minutes = int(limit_s // 60) + 3
+        minutes = int(limit_s // 60) + 4
         script = f"""#!/bin/bash
 #SBATCH -J seos-{key}
 #SBATCH -p {c['partition']}
@@ -109,8 +109,10 @@ class Slurm:
 #SBATCH -o {d}/log.txt
 set -e
 export SEOS_T0=$(date +%s)
+find /tmp -mindepth 1 -maxdepth 1 -user "$(id -un)" -name 'seos_job.*' -mmin +120 -exec rm -rf {{}} + || true
 W=$(mktemp -d /tmp/seos_job.XXXXXX)
 trap 'rm -rf "$W"' EXIT
+export TMPDIR=$W
 tar xzf seos/env.tar.gz -C "$W"
 tar xf {self.base}/code.tar -C "$W"
 gunzip -c {d}/bundle.json.gz > "$W/bundle.json"
@@ -141,14 +143,16 @@ find {self.base}/jobs -mindepth 1 -maxdepth 1 -type d -mtime +2 -exec rm -rf {{}
 
     def _wait(self, job, d, stop, poll_s):
         """Looks for the result file at every poll but asks the queue only once a minute."""
-        state, asked = "PENDING", time.time()
+        state, asked, reached = "PENDING", time.time(), True
         while time.time() < stop:
             time.sleep(poll_s)
             ask = time.time() - asked >= 55
             try:
                 r = self.ssh(f"cat {d}/result.json.gz 2>/dev/null || " + (f"squeue -h -j {job} -o %T" if ask else "cat /dev/null"),
                              tries=1)
+                reached = True
             except ClusterUnavailable:
+                reached = False
                 continue
             if r[:2] == GZIP:
                 return json.loads(gzip.decompress(r))
@@ -160,4 +164,5 @@ find {self.base}/jobs -mindepth 1 -maxdepth 1 -type d -mtime +2 -exec rm -rf {{}
                     if r[:2] == GZIP:
                         return json.loads(gzip.decompress(r))
                     raise JobFailed(f"job {job} ended without a result: {r.decode(errors='replace')[-800:]}")
-        raise (ClusterUnavailable if state == "PENDING" else JobFailed)(f"job {job} not finished in time, last seen {state}")
+        raise (JobFailed if reached and state != "PENDING" else ClusterUnavailable)(
+            f"job {job} not finished in time, last seen {state}" + ("" if reached else ", cluster out of reach"))

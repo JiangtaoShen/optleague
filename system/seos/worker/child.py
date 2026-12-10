@@ -48,8 +48,8 @@ def main():
             send({"type": "instance", "value": mod.generate(job["seed"])})
         elif kind == "solve":
             res = mod.solve(job["instance"], job["budget_s"], job["seed"],
-                            lambda s: send({"type": "solution", "value": s}))
-            send({"type": "solution", "value": res})
+                            lambda s: send({"type": "report", "value": s}))
+            send({"type": "result", "value": res})
         elif kind == "online":
             packer, residuals, n = mod.Packer(job["capacity"], job["seed"]), np.zeros(1024), 0
             while True:

@@ -47,9 +47,35 @@ def test_numba_works_inside():
     assert len(host.generate(code, "RT.TSP", 1)["coords"]) == 10
 
 
-def test_children_die_with_the_run():
-    code = ("import os, time\ndef generate(seed):\n    if os.fork() == 0:\n        time.sleep(600)\n"
-            "    return {'coords': [[float(i), float(i * i)] for i in range(10)]}")
-    host.generate(code, "RT.TSP", 1)
-    left = os.popen("pgrep -u $USER -f /work/entry.py").read().split()
-    assert not left
+def test_one_process_on_one_core():
+    """Threads work; a second process or a change of core is refused."""
+    code = ("import os, subprocess, threading\ndef generate(seed):\n    found = []\n"
+            "    threading.Thread(target=found.append, args=('thread',)).start()\n"
+            "    for name, act in (('fork', os.fork), ('cores', lambda: os.sched_setaffinity(0, range(os.cpu_count()))),\n"
+            "                      ('spawn', lambda: subprocess.run(['/usr/bin/true']))):\n"
+            "        try: act(); found.append(name)\n        except OSError as e: found.append(e.errno)\n"
+            "    raise SystemError('FOUND' + str(found))")
+    with pytest.raises(host.RunError) as e:
+        host.generate(code, "RT.TSP", 1)
+    assert "FOUND['thread', 1, 1, 1]" in str(e.value), str(e.value)
+
+
+def test_nothing_survives_a_run():
+    host.generate("def generate(seed):\n    return {'coords': [[float(i), float(i * i)] for i in range(10)]}", "RT.TSP", 1)
+    assert not os.popen("pgrep -u $USER -f /work/entry.py").read().split()
+
+
+def test_reference_solvers_are_hidden():
+    code = ("import os\ndef generate(seed):\n"
+            "    files = [os.path.join(d, f) for d, _, names in os.walk('/env/lib') for f in names]\n"
+            "    assert len(files) > 1000\n"
+            "    raise SystemError('FOUND' + str([f for f in files if os.path.isfile(f) and os.path.getsize(f) and\n"
+            "                                     any(x in f.split('site-packages')[-1].lower() for x in ('/elkai', '/_elkai', '/pyvrp', '/ioh'))]))")
+    with pytest.raises(host.RunError) as e:
+        host.generate(code, "RT.TSP", 1)
+    assert "FOUND[]" in str(e.value), str(e.value)
+
+
+def test_self_test_passes_here():
+    from seos.worker import main
+    main.self_test()

@@ -15,6 +15,7 @@ PREFIX = {"problem": "PRB", "algorithm": "ALG"}
 ACTIVE = ("checked", "returned", "reviewed", "published")
 RETIRED = ("archived", "superseded")
 REJECTED = "rejected"
+INDEX_ROWS = 60                 # an index longer than this is more than an agent can read every round
 
 
 def code_hash(code):
@@ -71,12 +72,12 @@ class Library:
         self.log(f"{entry_id}: " + ", ".join(f"{k}={v}" for k, v in fields.items()) + f" - {reason}")
 
     def set_evidence(self, evidence):
-        for entry_id, e in evidence.items():
-            if entry_id in self.cards and self.cards[entry_id]["evidence"] != e:
-                self._save(self.cards[entry_id] | {"evidence": e})
+        for entry_id, card in list(self.cards.items()):
+            if card["evidence"] != evidence.get(entry_id, {}):
+                self._save(card | {"evidence": evidence.get(entry_id, {})})
 
     def log(self, line):
-        with open(self.root / "CHANGELOG.md", "a", encoding="utf-8", newline="\n") as fh:
+        with open(self.root / "CHANGELOG.md", "a", encoding="utf-8", errors="replace", newline="\n") as fh:
             fh.write(f"- {now()} {line}\n")
 
     def rebuild_index(self):
@@ -88,16 +89,27 @@ class Library:
                                key=lambda c: c["id"])
                 live = [c for c in cards if c["status"] in ACTIVE]
                 other = [c for c in cards if c not in live]
-                body = [f"# {fam.name}.{cls.name}", "", "| id | status | median gap | runs | summary |", "|---|---|---|---|---|"]
-                for c in live + other:
-                    e = c["evidence"]
-                    body.append(f"| [{c['id']}]({c['id']}/README.md) | {c['status']} | {e.get('median_gap', '-')} "
-                                f"| {e.get('runs', 0)} | {c['summary']} |")
-                write(cls / "index.md", "\n".join(body) + "\n")
+                shown, rest = live + other, ""
+                if len(shown) > INDEX_ROWS:
+                    played = [c for c in live if c["evidence"]]
+                    strongest = sorted(played, key=lambda c: c["evidence"]["median_gap"], reverse=self.side == "problem")[:INDEX_ROWS // 2]
+                    newest = [c for c in live if c not in strongest][-(INDEX_ROWS - len(strongest)):]
+                    shown = [c for c in cards if c in strongest or c in newest]
+                    rest = (f"The {len(strongest)} strongest and the {len(newest)} newest active entries. "
+                            f"All {len(cards)}: [all.md](all.md)\n\n")
+                write(cls / "all.md", f"# {fam.name}.{cls.name}: all entries\n\n" + self._table(live + other))
+                write(cls / "index.md", f"# {fam.name}.{cls.name}\n\n" + rest + self._table(shown))
                 fam_rows.append(f"- [{cls.name}]({cls.name}/index.md): {len(live)} active, {len(other)} other")
             write(fam / "index.md", f"# {fam.name}\n\n" + "\n".join(fam_rows) + "\n")
             top += [r.replace("](", f"]({fam.name}/") for r in fam_rows]
         write(self.root / "index.md", f"# {self.side.capitalize()} library\n\n" + "\n".join(top) + "\n")
+
+    @staticmethod
+    def _table(cards):
+        rows = ["| id | status | median gap | runs | summary |", "|---|---|---|---|---|"]
+        rows += [f"| [{c['id']}]({c['id']}/README.md) | {c['status']} | {c['evidence'].get('median_gap', '-')} "
+                 f"| {c['evidence'].get('runs', 0)} | {c['summary']} |" for c in cards]
+        return "\n".join(rows) + "\n"
 
     def export(self, entry_id, dest):
         """What the other side gets to see of an entry."""

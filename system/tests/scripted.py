@@ -39,9 +39,12 @@ class Scripted:
     def __init__(self):
         self.seen, self.verdicts, self.publish, self.trials, self.calls = {}, [], [], {}, []
         self.trouble = lambda role, task: None
+        self.up = lambda: True                                           # the answer to the question whether the service works
 
     def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), trial=None, system=None):
         cwd, out = pathlib.Path(cwd), pathlib.Path(cwd) / "outbox"
+        if task.startswith("Reply"):
+            return AgentResult("ok" if self.up() else "unavailable", 0.1)
         self.calls.append(role)
         (log_dir / "task.md").write_text(task, encoding="utf-8")
         self.seen.setdefault(role, []).append(

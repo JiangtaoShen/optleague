@@ -14,6 +14,7 @@ from .transport import ClusterUnavailable, JobFailed
 log = logging.getLogger("seos")
 TURNAROUND_S = 100                  # queueing, unpacking and download of one trial
 MAX_REQUESTS = 30                   # including those refused before anything ran
+SEED_BELOW = 2**31                  # for generate(seed) everywhere; numpy's older generators refuse larger seeds
 
 
 class Refused(Exception):
@@ -78,7 +79,7 @@ class TrialDesk:
         problems, algorithms = (mine, theirs) if self.side == "problem" else (theirs, mine)
         for p in problems.values():
             p["tier"] = "standard" if p["tier"] == "extended" else p["tier"]        # ten times longer does not fit
-        bundle = {"mode": "match", "deadline_s": seconds, "seeds": [secrets.randbelow(2**62) for _ in range(instances)],
+        bundle = {"mode": "match", "seeds": [secrets.randbelow(SEED_BELOW) for _ in range(instances)],
                   "pairs": [["trial", n, o] if self.side == "problem" else ["trial", o, n] for n, o in pairs],
                   "problems": {k: {f: v[f] for f in ("class", "tier", "code")} for k, v in problems.items()},
                   "algorithms": {k: {f: v[f] for f in ("class", "code")} for k, v in algorithms.items()}}
@@ -95,7 +96,7 @@ class TrialDesk:
         if d.parent != out or not d.is_dir():
             raise Refused(f"{name[:60]!r} is neither a folder in outbox/ nor an ID from your library")
         try:
-            meta = yaml.safe_load((d / "card.yaml").read_text(encoding="utf-8"))
+            meta = lint.read_card(d / "card.yaml")
             code = (d / CODE_FILE[self.side]).read_text(encoding="utf-8")
         except (OSError, ValueError, yaml.YAMLError) as e:
             raise Refused(f"{name}: cannot read card.yaml or {CODE_FILE[self.side]} ({type(e).__name__})")
@@ -116,5 +117,5 @@ class TrialDesk:
             g = [r["gap"] for r in runs if r[own] == n and r.get("gap") is not None]
             lines.append(f"# {n}: median gap {statistics.median(g):.4g} over {len(g)} runs" if g else f"# {n}: no scored run")
         if any(r.get("reference_source") == "best_found" for r in runs):
-            lines.append("# 'best run of this trial' means the reference solver was slower or worse: that gap only compares the runs here")
+            lines.append("# 'best run of this trial' means that a run here beat the reference solver")
         return "\n".join(lines)

@@ -24,11 +24,14 @@ that stage only. Entries, notes, verdicts and scores of the interrupted attempt 
 |---|---|
 | Process killed, power cut, crash | Start the same command again. Agents die with the process; the lock frees itself |
 | Cluster away, or a job does not start | Wait 1, then 10 minutes at a time, and repeat the stage. Checked before any agent is paid |
-| Model service away, usage limit | One more try after 30 s, then wait in the same way. Curators are not waited for: they are due again next round |
-| A job dies without a result | Run again once. Then entries in a check count as not accepted, and pairs in a match as `not_run` |
+| Model service away, usage limit | One more try after 30 s. If the service does not even answer a one-word question, wait in the same way until it does. Curators are not waited for: they are due again next round |
+| One agent's call keeps failing although the service answers | It counts as cut short, and the round goes on |
+| A file in `world/` is held open by another program | Wait in the same way |
+| A job dies without a result | Run again once, in the time that is left. Then entries in a check count as not accepted, and pairs in a match as `not_run` |
 | An agent reaches its time or spending limit | What it saved counts |
 | Three crashes in a row in one stage, or three rounds without any score | The run stops, because something is broken |
-| `STOP` file | The run ends after the current stage |
+| An agent writes something malformed | That entry or action is refused, with the reason if it is the generators' |
+| `STOP` file, or `--hours` or `--max-usd` reached | The run ends after the current stage |
 
 Waiting and undone work do not count as running time.
 
@@ -56,7 +59,10 @@ Transcripts may contain personal details of the account: check them before any r
     claude auth login                                          # once: the agents use the command-line login
     .venv/Scripts/python run.py NAME --rounds 1                # create or continue a run
     .venv/Scripts/python run.py NAME --rounds 0                # until runs/NAME/STOP exists
+    .venv/Scripts/python run.py NAME --rounds 0 --hours 168 --max-usd 1500    # or until it has run or cost that much
     .venv/Scripts/python run.py NEW --from NAME hour-024       # a new run from any version of another one
+
+The run does not survive a restart of the computer by itself: pause Windows Update before a long one.
 
 A run keeps the settings it was created with. It refuses to continue with changed code or prompts unless told so with
 `--accept-new-code`, which is then visible in the history.
@@ -66,12 +72,18 @@ A run keeps the settings it was created with. It refuses to continue with change
 - Agents can only read and write their own directory (`--restricted`, per-folder write rules). They cannot run code. The
   generators' `trial` tool only passes names of drafts to `seos/trial.py`, which checks them and decides what runs.
 - Scoring seeds are drawn per match and, like reference solutions, never reach an agent.
-- The algorithm's sandbox gets the instance only: no seed, reference, network, home directory or other processes.
+- The algorithm's sandbox gets the instance and a seed of its own that says nothing about the instance: no reference,
+  network, home directory or other processes. The reference solvers (LKH, PyVRP, ioh) are hidden from it. A run is
+  one process on one core; a second process or a change of core is refused by the kernel.
+- The time limit is measured outside, when a message arrives. Frequent reports neither extend a run nor end it.
+- Instances are rebuilt with proper number types before anyone sees them.
   In online packing the next item is sent only after the last one is placed; BBOB evaluations are counted outside.
 - Raw scores are attached by code; the Meta-Agent can only add a message. An entry can be published only after a verdict,
   the curator's approval and enough scored runs.
 - References: LKH for TSP, PyVRP for CVRP, or the best solution of the match if that is better; a lower bound for
-  packing; the known optimum for BBOB.
+  packing; the known optimum for BBOB. If the solver does not finish, the run is recorded as `no_reference`, unscored.
+- Evidence on an entry's card comes only from matches against legitimate opponents.
+- Class indexes show at most 60 entries (the strongest and the newest); `all.md` beside them is complete.
 - All runs use one CPU type (`constraint: epyc`), one core and the same instances and limits per problem.
 - The HPC **login node never computes**: it only receives files and submits and queries jobs. Unpacking, Python and pip
   happen inside jobs. `Slurm.ssh` refuses any other command.

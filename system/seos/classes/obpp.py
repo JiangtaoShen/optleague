@@ -4,6 +4,7 @@ import numpy as np
 from .common import finite_array, is_int, require_fields
 
 CODE, NAME, KIND = "PK.OBPP", "Online bin packing", "online"
+REFERENCE_USES_ALL_TIME = False
 MAX_ITEMS = 10000
 
 INTERFACE = """\
@@ -29,6 +30,7 @@ def validate(inst):
         raise ValueError(f"number of items must be in [1, {MAX_ITEMS}]")
     if np.any(items != np.floor(items)) or items.min() < 1 or items.max() > cap:
         raise ValueError("items must be integers in [1, capacity]")
+    return {"capacity": int(cap), "items": items.astype(int).tolist()}
 
 
 def size(inst):

@@ -1,5 +1,7 @@
 """Worker tests with trusted code and no sandbox (the sandbox itself is tested on the HPC)."""
 import pathlib
+import threading
+import time
 
 import pytest
 
@@ -53,7 +55,7 @@ def test_reference_never_worse_than_best_run(monkeypatch):
 
     class Now:
         def __init__(self, v): self.v = v
-        def get(self): return self.v
+        def get(self, timeout): return self.v
 
     class Pool:
         def apply_async(self, f, args): return Now(f(*args))
@@ -65,3 +67,80 @@ def test_reference_never_worse_than_best_run(monkeypatch):
     rows, busy = main.match(Pool(), {"problems": {"P": {"class": "RT.TSP", "tier": "fast", "code": gen}}, "algorithms": algs,
                                "seeds": [1], "pairs": [["1", "P", "A"], ["1", "P", "B"]]})
     assert [r["reference_source"] for r in rows] == ["best_found"] * 2 and rows[0]["gap"] == 0 and rows[1]["gap"] == 1
+
+
+def test_late_messages_do_not_prolong_a_run(monkeypatch):
+    """A flood of reports must neither extend the time limit nor leave a thread behind."""
+    inst = host.generate((ROOT / "problems/tsp_uniform/generator.py").read_text(), "RT.TSP", 1)
+    evaluate = host.REGISTRY["RT.TSP"].evaluate
+    monkeypatch.setattr(host.REGISTRY["RT.TSP"], "evaluate", lambda i, s: time.sleep(0.01) or evaluate(i, s))
+    before, start = threading.active_count(), time.time()
+    r = host.run("def solve(i, b, s, report):\n    while True: report(list(range(200)))", "RT.TSP", inst, "fast", 1)
+    assert r["time_s"] <= 0.5 and time.time() - start < 5 and threading.active_count() == before
+
+
+def test_frequent_reports_are_no_disadvantage():
+    """Thousands of small improvements: the run goes on, and the last one counts even if it never returns."""
+    inst = host.generate((ROOT / "problems/tsp_uniform/generator.py").read_text(), "RT.TSP", 1)
+    code = ("def solve(i, b, s, report):\n    t = list(range(200))\n    c = i['coords']\n    best = sorted(t, key=lambda k: c[k])\n"
+            "    for k in range(5000): report(t)\n    report(best)\n    while True: pass")
+    r = host.run(code, "RT.TSP", inst, "standard", 1)
+    tour = sorted(range(200), key=lambda k: inst["coords"][k])
+    assert r["objective"] == host.REGISTRY["RT.TSP"].evaluate(inst, tour) and r["time_s"] == 5.0
+    code = "def solve(i, b, s, report):\n    report(list(range(200)))\n    return None"
+    assert host.run(code, "RT.TSP", inst, "fast", 1)["objective"] > 0     # a bad last answer does not undo a report
+
+
+def test_instances_have_proper_types():
+    """An instance written with text instead of numbers would break every algorithm."""
+    good = {"coords": [[0, 0], [1, 0], [0, 1], [1, 1], [2, 2.0]], "demands": [0, 1.0, 2, 3, 4], "capacity": 5.0}
+    validate = host.REGISTRY["RT.CVRP"].validate
+    clean = validate(good)
+    assert all(type(q) is int for q in [*clean["demands"], clean["capacity"]]) and type(clean["coords"][0][0]) is float
+    for bad in ({"demands": ["0", "1", "2", "3", "4"]}, {"demands": [0, "1", 2, 3, 4]}, {"demands": [0, True, 2, 3, None]},
+                {"capacity": "5"}, {"coords": [["0", "0"]] * 5}, {"demands": [0, 10**30, 1, 1, 1]}):
+        with pytest.raises(ValueError):
+            validate(good | bad)
+
+
+def test_no_score_without_a_reference(monkeypatch):
+    from seos.worker import main
+    runs = {"status": "ok", "objective": 5.0, "objective10": None, "objective50": 5.0}
+
+    class Pool:
+        def apply_async(self, f, args):
+            return type("Job", (), {"get": lambda self, timeout: {"wall_s": 0.0} | {
+                main.make_instance: {"status": "ok", "instance": {}}, main.make_reference: {"status": "failed", "error": "slow"},
+                main.run_match: dict(runs)}[args[0]]})()
+    monkeypatch.setattr(main, "END", 1e12)
+    rows, _ = main.match(Pool(), {"problems": {"P": {"class": "RT.TSP", "tier": "fast", "code": ""}}, "algorithms": {"A": {"code": ""}},
+                                  "seeds": [1], "pairs": [["1", "P", "A"]]})
+    assert [r["status"] for r in rows] == ["no_reference"] and "gap" not in rows[0]
+
+
+def test_a_short_reference_is_refused():
+    inst = host.generate((ROOT / "problems/cvrp_uniform/generator.py").read_text(), "RT.CVRP", 1)
+    with pytest.raises(host.RunError):
+        host.reference("RT.CVRP", inst, "fast", time_left=3)
+
+
+def test_a_lost_worker_does_not_take_the_job_along(monkeypatch):
+    from seos.worker import main
+
+    class Lost:
+        def get(self, timeout): raise main.mp.TimeoutError
+    monkeypatch.setattr(main, "END", 0)
+    assert main._result(Lost())["status"] == "system_error"
+
+
+def test_algorithm_seed_says_nothing_about_the_instance():
+    from seos.worker import main
+    seeds = {main.algorithm_seed(5, a) for a in ("A", "B")}
+    assert len(seeds) == 2 and 5 not in seeds and all(0 <= s < 2**31 for s in seeds)
+
+
+def test_slow_reference_solver(monkeypatch):
+    tsp = host.REGISTRY["RT.TSP"]
+    monkeypatch.setattr(tsp, "LKH", "import time; time.sleep(60)")
+    with pytest.raises(TimeoutError, match="LKH did not finish within 1 s"):
+        tsp.reference({"coords": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]}, 1)

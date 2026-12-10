@@ -1,4 +1,5 @@
 """Every way a run can be interrupted must leave it as if the interrupted stage had never started."""
+import json
 import os
 import shutil
 import subprocess
@@ -8,10 +9,11 @@ import time
 import pytest
 
 import run
-from scripted import ROOT, Scripted, open_system
+from scripted import ROOT, TSP, Scripted, draft, open_system
 from seos import loop
 from seos.agents import AgentResult
 from seos.files import read_jsonl
+from seos.store import Store
 from seos.transport import ClusterUnavailable, JobFailed, Local
 from test_loop import archived, play_round, seeded, setup  # noqa: F401 (fixtures)
 
@@ -78,18 +80,41 @@ def test_crash_while_an_agent_works(setup, role, tmp_path):
 def test_model_service_away(setup, tmp_path):
     """Both generators lose the service: the plan is kept, nobody is blamed, the attempts stay on the books."""
     make, agents = setup
-    s, left = make(), [4]
+    s, left, checks = make(), [4], []
 
     def trouble(role, task):
         if role.endswith("_generator") and left[0]:
             left[0] -= 1
             return AgentResult("unavailable", 1.0, error="usage limit")
-    agents.trouble = trouble
+    agents.trouble, agents.up = trouble, lambda: checks.append(1) or len(checks) > 2
     run.play(s, 1, tmp_path / "STOP")
     assert agents.calls.count("meta") == 1 and s.store.read("rounds")[-1]["agents"]["problem_generator"]["status"] == "ok"
     check_complete(s, 2)
-    assert sum(r.get("status") == "unavailable" for r in read_jsonl(s.store.ledger)) == 4
-    assert sum("unavailable" in v for k, v in archived(s, 1).items() if k.endswith("result.json")) == 4
+    lost = [r for r in read_jsonl(s.store.ledger) if r.get("status") == "unavailable" and "generator" in r["name"]]
+    assert len(lost) == 4
+    assert sum("unavailable" in v for k, v in archived(s, 1).items() if k.endswith("generator/result.json")) == 4
+
+
+def test_no_stage_is_paid_while_the_service_is_away(setup, tmp_path):
+    make, agents = setup
+    s, checks = make(), []
+    agents.trouble = lambda role, task: AgentResult("unavailable", 1.0) if role == "meta" and len(checks) < 5 else None
+    agents.up = lambda: checks.append(1) or len(checks) >= 5
+    run.play(s, 1, tmp_path / "STOP")
+    assert agents.calls.count("meta") == 3 and len(checks) == 5          # tried twice, then only asked, then done
+    check_complete(s, 2)
+
+
+def test_one_agent_that_always_fails_does_not_stop_the_league(setup, tmp_path):
+    """The service works, but one side's call breaks every time: the round goes on and the other side's work counts."""
+    make, agents = setup
+    s = make()
+    agents.trouble = lambda role, task: AgentResult("unavailable", 1.0, error="prompt is too long") if role == "algorithm_generator" else None
+    run.play(s, 1, tmp_path / "STOP")
+    rec = s.store.read("rounds")[-1]
+    assert rec["agents"]["algorithm_generator"]["status"] == "cut" and "too long" in rec["agents"]["algorithm_generator"]["error"]
+    assert rec["new_entries"]["problem"] and agents.calls.count("problem_generator") == 2      # wrote once, repaired once
+    check_complete(s, 2)
 
 
 def test_curators_away(setup, tmp_path):
@@ -97,12 +122,25 @@ def test_curators_away(setup, tmp_path):
     make, agents = setup
     s = make()
     agents.trouble = lambda role, task: AgentResult("unavailable", 1.0) if "curator" in role else None
+    agents.up = lambda: False
     run.play(s, 1, tmp_path / "STOP")
     assert s.state["last_curation"] == 0 and "curation" not in s.store.read("rounds")[-1]
     check_complete(s, 2)
     agents.trouble = lambda role, task: None
     run.play(s, 1, tmp_path / "STOP")
     assert s.state["last_curation"] == 2 and all(c["status"] == "reviewed" for c in s.lib["problem"].cards.values())
+
+
+def test_one_curator_away(setup, tmp_path):
+    """What the other one did is kept and recorded; both are due again."""
+    make, agents = setup
+    s = make()
+    agents.trouble = lambda role, task: AgentResult("unavailable", 1.0) if role == "problem_curator" else None
+    agents.up = lambda: False
+    run.play(s, 1, tmp_path / "STOP")
+    assert list(s.store.read("rounds")[-1]["curation"]) == ["algorithm"] and s.state["last_curation"] == 0
+    assert any(c["status"] == "reviewed" for c in s.lib["algorithm"].cards.values())
+    check_complete(s, 2)
 
 
 def test_cluster_away(setup, tmp_path):
@@ -137,6 +175,110 @@ def test_broken_job(setup, tmp_path):
     with pytest.raises(loop.NoScores):
         run.play(s, 5, tmp_path / "STOP")
     assert make().state["round"] == 3
+
+
+def test_the_second_attempt_fits_into_the_round(setup, tmp_path):
+    """A match job that dies after some minutes is repeated with the time that is left."""
+    make, _ = setup
+    s = make()
+    limits = []
+
+    class Dies(Local):
+        def run(self, key, bundle, limit, **k):
+            if key.endswith("m"):
+                limits.append((limit, bundle["deadline_s"]))
+                if len(limits) == 1:
+                    s.deadline -= limit / 2                              # half of its time has passed
+                    raise JobFailed("node failure")
+            return super().run(key, bundle, limit, **k)
+    s.transport = Dies()
+    run.play(s, 1, tmp_path / "STOP")
+    (a, a2), (b, b2) = limits
+    assert a == a2 and b == b2 and 0.4 * a < b < 0.6 * a
+    assert {r["status"] for r in s.rows if r["round"] == 1} == {"ok"}
+
+
+def test_a_locked_file_is_waited_for(setup, tmp_path, monkeypatch):
+    make, agents = setup
+    s, restore, left = make(), type(make().store).restore, [4]
+
+    def locked(store):
+        if left[0]:
+            left[0] -= 1
+            raise RuntimeError("git reset: unable to unlink")
+        restore(store)
+    monkeypatch.setattr(type(s.store), "restore", locked)
+    first = [1]
+    agents.trouble = lambda role, task: AgentResult("unavailable", 1.0) if role == "meta" and first and first.pop() else None
+    s.transport = Flaky({("match", 1): ClusterUnavailable})
+    run.play(s, 1, tmp_path / "STOP")
+    assert left == [0]
+    check_complete(s, 2)
+
+
+def test_malformed_output_costs_only_itself(setup, tmp_path):
+    """Everything an agent may get wrong in its files. The same output would come again, so it must never be a crash."""
+    make, agents = setup
+    s = make()
+    half = '"\\ud83d rocket"'                                             # JSON and YAML escape of half a character
+
+    def trouble(role, task):
+        out = {"meta": s.meta}.get(role) or (s.side | s.desk)[role.split("_")[0]]
+        if role == "problem_generator":
+            names = []
+            for i, card in enumerate(("class: [RT.TSP]", "class: RT.TSP\ntier: {a: 1}", f"class: RT.TSP\ntier: fast\nsummary: {half}",
+                                      "a: &a [1]\nclass: *a", "- 1", "", "{" * 500, "class: RT.TSP\nname: 2024-01-01")):
+                draft(out / "outbox", f"d{i}", "RT.TSP", TSP % 9 + f"# {i}", "problem")
+                (out / "outbox" / f"d{i}" / "card.yaml").write_text(card)
+                names.append(f"d{i}")
+            (out / "outbox/d5/generator.py").write_text("x = " + "(" * 5000)
+            roster = [{"mode": "create", "dir": n} for n in [*names, "a\0b", "..", "", None, ["x"], "nope", "d1/../d2"]]
+            roster += [{"mode": "refine", "dir": "d1", "parent": ["x"]}, {"mode": "select", "id": {}}, 5, None]
+            (out / "outbox/roster.json").write_text(json.dumps(roster))
+            return AgentResult("ok", 1.0)
+        if role == "algorithm_curator":
+            i = next(iter(s.lib["algorithm"].cards))
+            (s.desk["algorithm"] / "outbox/actions.json").write_text(json.dumps([
+                {"action": "archive", "id": [i]}, {"action": ["approve"], "id": i}, {"action": "supersede", "id": i, "by": [i], "reason": "x"},
+                {"action": "summary", "id": i, "text": "a\nb"}, {"id": i}, 7, None]) [:-1]
+                + f', {{"action": "return", "id": "{i}", "reason": {half}}}, {{"action": "approve", "id": "{i}", "by": null}}]')
+            return AgentResult("ok", 1.0)
+    agents.trouble = trouble
+    s.cfg["plan"]["problem_roster"] = [40, 1, 40]
+    s.state["plan"]["problem_roster"] = 40
+    run.play(s, 1, tmp_path / "STOP")
+    rec = s.store.read("rounds")[-1]
+    assert rec["new_entries"]["problem"] == []
+    assert [a["action"] for a in rec["curation"]["algorithm"]] in (["return"], ["approve"])
+    check_complete(s, 2)
+    assert tree(make()) == tree(s)
+
+
+def test_spending_and_time_limit(setup, tmp_path):
+    make, _ = setup
+    s = make()
+    run.play(s, 0, tmp_path / "STOP", max_usd=s.store.spent()["usd"] + 0.005)
+    assert s.state["stage"] == "write" and s.state["round"] == 1         # stopped after the first call
+    run.play(s, 0, tmp_path / "STOP", hours=s.state["elapsed_s"] / 3600 + 1e-6)
+    assert s.state["stage"] == "admit" and s.state["round"] == 1         # the stage that reached the limit is complete
+
+
+def test_killed_between_commit_and_tag(setup):
+    make, _ = setup
+    s = make()
+    s.store.commit("x", ["round-00099", "hour-099"])
+    s.store._git("tag", "-d", "round-00099")
+    make()
+    assert {"round-00099", "hour-099"} <= set(s.store._git("tag").split())
+
+
+def test_killed_while_being_created(tmp_path):
+    """Git's read-only objects of an unfinished creation must not be in the way."""
+    for _ in range(2):
+        store = Store(tmp_path / "new")
+        store.create(ROOT / "config/default.yaml", ROOT / "config/sealed.yaml")
+        store._git("add", "-A")
+    assert not store.exists()
 
 
 def test_stop_and_repeated_crash(setup, tmp_path):

@@ -6,6 +6,7 @@ import numpy as np
 from .common import finite_array, is_int, require_fields
 
 CODE, NAME, KIND = "CN.BBOB", "Black-box continuous optimisation (MA-BBOB)", "blackbox"
+REFERENCE_USES_ALL_TIME = False
 MAX_DIM = 40
 TARGETS = np.logspace(2, -8, 51)
 
@@ -17,7 +18,8 @@ Algorithm side algorithm.py : optimize(f, dim: int, lb: float, ub: float, budget
                Minimise f over [lb, ub]^dim. f takes one point (dim,) -> float, or a batch (m, dim) -> array.
                Each point costs one evaluation; evaluations past the budget end the run.
 Score: share of 51 log-spaced targets (1e2 .. 1e-8 above the optimum) not reached.
-Standard budget: 1000 * dim evaluations.
+Standard budget: 1000 * dim evaluations. Wall-clock limit: max(20, 0.003 * evaluations) s, your own computing included;
+the best point found by then counts.
 """
 
 
@@ -34,6 +36,7 @@ def validate(inst):
         raise ValueError("instances must be integers in [1, 100]")
     if np.abs(x).max() > 4:
         raise ValueError("xopt must lie in [-4, 4]")
+    return {"dim": int(inst["dim"]), "weights": w.tolist(), "instances": i.astype(int).tolist(), "xopt": x.tolist()}
 
 
 def size(inst):

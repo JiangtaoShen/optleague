@@ -8,6 +8,7 @@ import numpy as np
 from .common import distances, finite_array, is_int, require_fields
 
 CODE, NAME, KIND = "RT.TSP", "Euclidean TSP", "solve"
+REFERENCE_USES_ALL_TIME = False
 MAX_N = 2000
 
 INTERFACE = """\
@@ -15,18 +16,21 @@ Problem side   generator.py : generate(seed: int) -> {"coords": [[x, y], ...]}
                5 <= n <= 2000, 0 <= x, y <= 1e6, at least 3 distinct points
 Algorithm side algorithm.py : solve(instance: dict, budget_s: float, seed: int, report) -> list[int]
                Return a permutation of 0..n-1. Call report(tour) whenever a better tour is found:
-               at the time limit the process is killed and the best reported tour counts.
+               at the time limit the process is killed and the best reported tour counts. Report
+               improvements only: of several reports in quick succession just the last one is looked at.
 Score: gap = (length - reference) / reference, reference = the better of LKH and the best tour of the match. Standard time limit: max(5, 0.02 n) s.
 """
 
 
 def validate(inst):
+    """Returns the instance with every number in its proper type, here and in the other classes."""
     require_fields(inst, ["coords"])
     c = finite_array(inst["coords"], (None, 2), "coords")
     if not 5 <= len(c) <= MAX_N:
         raise ValueError(f"n must be in [5, {MAX_N}]")
     if c.min() < 0 or c.max() > 1e6 or len(np.unique(c, axis=0)) < 3:
         raise ValueError("coords must lie in [0, 1e6] with at least 3 distinct points")
+    return {"coords": c.tolist()}
 
 
 def size(inst):
@@ -60,8 +64,11 @@ def reference(inst, time_s):
     """One LKH run. It has no time limit of its own, hence the separate process."""
     d = distances(inst["coords"])
     m = np.rint(d * (1e6 / d.max())).astype(int).tolist()
-    r = subprocess.run([sys.executable, "-c", LKH], input=json.dumps(m), capture_output=True, text=True,
-                       timeout=time_s, check=True)
+    try:
+        r = subprocess.run([sys.executable, "-c", LKH], input=json.dumps(m), capture_output=True, text=True,
+                           timeout=time_s, check=True)
+    except subprocess.TimeoutExpired:
+        raise TimeoutError(f"LKH did not finish within {time_s:.0f} s")
     return evaluate(inst, json.loads(r.stdout))
 
 

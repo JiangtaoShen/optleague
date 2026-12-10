@@ -9,7 +9,10 @@ def require_fields(inst, fields):
 
 
 def finite_array(value, shape, name):
-    a = np.asarray(value, dtype=float)
+    a = np.asarray(value)
+    if a.dtype.kind not in "iuf":                  # numbers written as text would pass here and break the algorithms
+        raise ValueError(f"{name}: must contain numbers only")
+    a = a.astype(float)
     if a.ndim != len(shape) or any(s is not None and s != d for s, d in zip(shape, a.shape)):
         raise ValueError(f"{name}: wrong shape {a.shape}")
     if not np.all(np.isfinite(a)):

@@ -131,12 +131,12 @@ class ClaudeAgents:
                 late = True
         used = round(time.time() - start, 1)
         final, tokens, models = read_transcript(d / "transcript.jsonl")
-        if late:
+        if late and models:
             return AgentResult("cut", used, tokens=tokens, models=models, cost_complete=False, error="time limit")
         if final is None:
             tail = (d / "stderr.txt").read_text(encoding="utf-8", errors="replace")[-500:]
             return AgentResult("unavailable", used, tokens=tokens, models=models, cost_complete=False,
-                               error=tail or "ended without a result")
+                               error=tail or ("no answer in time" if late else "ended without a result"))
         usd = final.get("total_cost_usd") or 0.0
         if final.get("is_error"):
             capped = str(final.get("subtype")).startswith("error_max")

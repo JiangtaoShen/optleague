@@ -28,11 +28,12 @@ def meta(t, cfg, libraries, to_judge, publishable, last_curation):
 - inbox/progress.csv: median gap by the round the problem and the algorithm were made in
 - inbox/activity.csv: what each side was given and what it did with it
 - kb/index.md: your notes
-- {libraries['problem']}/index.md and {libraries['algorithm']}/index.md: the two libraries
+- {libraries['problem']}/index.md and {libraries['algorithm']}/index.md: the two libraries. In large classes the class index
+  shows the strongest and the newest entries; all.md beside it lists all of them
 
 ## Judge
 Read the code and README of these entries, which no one has judged yet: {to_judge or 'none this round'}.
-Give a verdict for each one you have read; the others come back next round. You may also change the verdict on any entry in
+Give a verdict for each one you have read; the others may come back later. You may also change the verdict on any entry in
 rosters.yaml if new evidence speaks against it.
 
 {EVALUATIONS}
@@ -87,7 +88,8 @@ outside and what is saved counts, so save each entry and an updated outbox/roste
 - inbox/opponent/: what the other side fielded, with code
 - inbox/feedback.yaml: your submissions that failed the checks last round, your entries the curator returned, and entries
   of both sides that the Meta-Agent declared illegitimate, each with the reason
-- library/index.md: your library; kb/index.md: your notes ({notes}, limit {cfg['kb_max_notes']})
+- library/index.md: your library. In large classes the class index shows the strongest and the newest entries; search
+  all.md beside it for the others; kb/index.md: your notes ({notes}, limit {cfg['kb_max_notes']})
 
 {EVALUATIONS}
 
@@ -95,7 +97,8 @@ outside and what is saved counts, so save each entry and an updated outbox/roste
 You may ask for {plan['trials']} trials with the trial tool. A trial plays 1 to {cfg['trial']['max_entries']} entries (drafts, or library entries for comparison)
 against the other side's previous entries of the same class, on fresh instances. A first version is rarely right: test it,
 find out why it does not do what you expected, improve it and test again. Do not field a draft that did worse than what you
-already have. Trials are not scores: the match uses new instances, so a change that only suits the trial is worthless.
+already have. Problems of tier extended are tried with the standard budget. Trials are not scores: the match uses new
+instances, so a change that only suits the trial is worthless.
 
 ## Write
 Field at most {plan[f'{side}_roster']} entries; {meets} of the same class. Each entry is one of
@@ -117,7 +120,9 @@ Only these exist.
 
 {classes}
 Code may import only {', '.join(sorted(ALLOWED_IMPORTS - {'__future__'}))}. Python 3.12, one core, 4 GB memory, no files,
-no network. Importing the file must take under 30 s.
+no network. Importing the file must take under 30 s and does not count as run time, so let numba compile there by calling
+the functions once on tiny input. A problem is only scored if the reference solver finishes: LKH gets up to 240 s in a
+match and 120 s in a trial, which 2000 badly clustered points can exceed.
 
 {KNOWLEDGE}
 """
@@ -138,7 +143,8 @@ alone. Do not change roster.json.
 def curator(side, library, waiting, minutes):
     return f"""# Tidy the {side} library
 
-The library is {library} (start at index.md; read-only for you). You have about {minutes:.0f} minutes.
+The library is {library} (start at index.md; in large classes all.md beside a class index lists every entry;
+read-only for you). You have about {minutes:.0f} minutes.
 
 1. Review these entries: {waiting or 'none waiting'}. Does the README describe what the code really does, is the
    summary accurate, would another agent find and reuse it? Approve only what you have compared with its code. If README

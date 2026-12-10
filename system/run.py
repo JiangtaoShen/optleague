@@ -9,6 +9,7 @@ A run can be interrupted at any time and continued with the same command.
 import argparse
 import ctypes
 import logging
+import math
 import os
 import pathlib
 import sys
@@ -22,6 +23,10 @@ from seos.transport import ClusterUnavailable, Local, Slurm
 ROOT = pathlib.Path(__file__).resolve().parent
 WAIT_S = (60, 600)               # after the first and after every further failure in a row
 log = logging.getLogger("seos")
+
+
+class NotRestored(Exception):
+    """The files could not be taken back to the last commit."""
 
 
 def hold(path):
@@ -80,35 +85,51 @@ def open_system(store, a):
     return system
 
 
-def play(system, rounds, stop):
+def play(system, rounds, stop, max_usd=math.inf, hours=math.inf):
     """Stage by stage until enough rounds are complete. Outages are waited out; nothing is lost or scored meanwhile."""
     store, transport = system.store, system.transport
-    goal, outages, crashes, prepared = system.state["round"] + rounds, 0, 0, False
+    goal, outages, crashes = system.state["round"] + rounds, 0, 0
+    prepared, undo, ask_service = False, False, False            # what must be done before the next stage
     while (rounds == 0 or system.state["round"] < goal) and not stop.exists():
+        spent, ran = store.spent()["usd"], system.state["elapsed_s"] / 3600
+        if spent >= max_usd or ran >= hours:
+            log.warning("stopped: the run has cost $%.2f and has run for %.2f hours", spent, ran)
+            break
         try:
+            if undo:
+                try:
+                    store.restore()
+                    system.load()
+                except (OSError, RuntimeError) as e:             # e.g. another program holds a file open
+                    raise NotRestored(e)
+                undo = False
+            if ask_service:
+                system.check_service()                           # costs next to nothing, a repeated stage would not
+                ask_service = False
             if not prepared:
                 transport.prepare()
                 prepared = True
             transport.ready()                                    # before any agent is paid
+            undo = True
             system.step()
+            undo = False
             outages = crashes = 0
             continue
-        except (AgentsUnavailable, ClusterUnavailable) as e:
-            outages += 1
+        except (AgentsUnavailable, ClusterUnavailable, NotRestored) as e:
+            outages, ask_service = outages + 1, ask_service or isinstance(e, AgentsUnavailable)
             wait = WAIT_S[min(outages, 2) - 1]
             log.error("%s: %s; next try in %d s", type(e).__name__, e, wait)
         except NoScores:
             raise
         except Exception:
-            crashes, wait = crashes + 1, WAIT_S[0]
+            crashes += 1
             if crashes == 3:
                 raise
+            wait = WAIT_S[crashes - 1]
             log.exception("stage failed; going back to the last commit")
         until = time.time() + wait
         while time.time() < until and not stop.exists():
             time.sleep(1)
-        store.restore()
-        system.load()
 
 
 def main():
@@ -118,6 +139,8 @@ def main():
     ap.add_argument("--config", default=ROOT / "config" / "default.yaml", help="settings for a new run")
     ap.add_argument("--from", dest="source", nargs=2, metavar=("RUN", "VERSION"))
     ap.add_argument("--accept-new-code", action="store_true")
+    ap.add_argument("--hours", type=float, default=math.inf, help="stop once the whole run has run this long, without pauses")
+    ap.add_argument("--max-usd", type=float, default=math.inf, help="stop once the whole run has cost this much")
     a = ap.parse_args()
     store = Store(ROOT / "runs" / a.name)
     store.path.mkdir(parents=True, exist_ok=True)
@@ -129,7 +152,7 @@ def main():
         logging.StreamHandler(sys.stdout), logging.FileHandler(store.path / "run.log", encoding="utf-8")])
     system = open_system(store, a)
     log.info("%s at round %d, stage %s", a.name, system.state["round"], system.state["stage"])
-    play(system, a.rounds, stop)
+    play(system, a.rounds, stop, a.max_usd, a.hours)
     lock.close()
 
 

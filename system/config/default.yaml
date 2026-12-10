@@ -43,6 +43,6 @@ hpc:
   partition: ei-compute
   constraint: epyc             # one CPU type, so time limits mean the same in every round
   cores: 16
-  mem_gb: 64
+  mem_gb: 80                   # 4 GB for each of 16 runs, and the trusted side
   poll_s: 30
   queue_allowance_s: 300
