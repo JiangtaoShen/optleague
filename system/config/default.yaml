@@ -1,0 +1,48 @@
+round_minutes: 30              # hard limit for a whole round; pauses do not count
+
+# What the Meta-Agent decides every round: [default, lowest, highest]
+plan:
+  generation_minutes: [13, 4, 16]
+  trials: [4, 1, 8]            # test runs per side while it writes
+  problem_roster: [4, 1, 12]   # most entries a side may field
+  algorithm_roster: [4, 1, 12]
+  instances_per_problem: [2, 1, 8]
+  look_back: [1, 0, 4]         # older entries per class and side that play this round's entries
+
+minutes:                       # fixed shares of the round
+  meta: 5
+  repair: 4
+  curator: 8
+  match: 8                     # always kept free for the match
+
+agents:                        # max_usd: spending cap per call
+  meta:                {model: claude-sonnet-5-5, effort: medium, max_usd: 2}
+  problem_generator:   {model: claude-sonnet-5-5, effort: high, max_usd: 3}
+  algorithm_generator: {model: claude-sonnet-5-5, effort: high, max_usd: 3}
+  problem_curator:     {model: claude-sonnet-5-5, effort: low, max_usd: 2}
+  algorithm_curator:   {model: claude-sonnet-5-5, effort: low, max_usd: 2}
+
+trial:
+  seconds: 120                 # for the runs of one trial
+  instances: 2
+  max_entries: 3
+  max_runs: 24
+  poll_s: 15
+
+judge_at_once: 12              # new entries the Meta-Agent judges per round
+publish_min_runs: 6            # scored runs an entry needs before it can be published
+curate_every: 8                # rounds at most between two curations; the Meta-Agent may ask sooner
+curate_when_waiting: 30        # or as soon as this many entries of one side wait for review
+kb_max_notes: 150
+snapshot_hours: [0, 3, 6, 12]  # running time, then every 12 hours
+snapshot_every_hours: 12
+
+backend: slurm                 # slurm | local (no sandbox: trusted code only)
+hpc:
+  host: nbi
+  partition: ei-compute
+  constraint: epyc             # one CPU type, so time limits mean the same in every round
+  cores: 16
+  mem_gb: 64
+  poll_s: 30
+  queue_allowance_s: 300

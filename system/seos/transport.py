@@ -1,0 +1,163 @@
+"""How bundles reach a worker: a Slurm job on the HPC, or a local process for tests."""
+import gzip
+import io
+import json
+import logging
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+log = logging.getLogger("seos")
+PACKAGE = pathlib.Path(__file__).parent
+GZIP = b"\x1f\x8b"
+
+
+class ClusterUnavailable(Exception):
+    """The cluster cannot be reached or does not start the job: wait and try again."""
+    job = None                  # Slurm job id, if one was submitted
+
+
+class JobFailed(Exception):
+    """The job ran but gave no result."""
+    job = None
+
+
+class Local:
+    """Runs trusted code without a sandbox. Never use it with agent-written code."""
+
+    def __init__(self, cores=8):
+        self.cores = cores
+
+    def prepare(self):
+        pass
+
+    def ready(self):
+        pass
+
+    def run(self, key, bundle, limit_s, stop_at=None, poll_s=None):
+        with tempfile.TemporaryDirectory() as d:
+            src, dst = os.path.join(d, "b.json"), os.path.join(d, "r.json")
+            with open(src, "w", encoding="utf-8") as fh:
+                json.dump(bundle | {"cores": self.cores}, fh)
+            env = os.environ | {"SEOS_SANDBOX": "none", "PYTHONPATH": str(PACKAGE.parent)}
+            try:
+                subprocess.run([sys.executable, "-m", "seos.worker.main", src, dst], env=env, check=True, timeout=limit_s + 120)
+            except subprocess.SubprocessError as e:
+                raise JobFailed(str(e)[-500:])
+            with open(dst, encoding="utf-8") as fh:
+                return json.load(fh)
+
+
+class Slurm:
+    """One Slurm job per bundle.
+
+    The login node must never compute: it may only run the commands in LOGIN_COMMANDS. Anything else, including
+    unpacking archives, belongs in the job script, which runs on a compute node.
+    """
+
+    LOGIN_COMMANDS = {"mkdir", "cat", "ls", "sbatch", "squeue", "sacct", "scancel"}
+
+    def __init__(self, run_name, cfg):
+        self.cfg, self.base = cfg, f"seos/runs/{run_name}"
+
+    def ssh(self, command, data=None, timeout=90, tries=3):
+        for part in re.split(r"&&|\|\||[;|&\n]", command):
+            if part.split()[:1] and part.split()[0] not in self.LOGIN_COMMANDS:
+                raise ValueError(f"not allowed on the login node: {part.strip()}")
+        for attempt in range(tries):
+            try:
+                r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", self.cfg["host"], command],
+                                   input=data, capture_output=True, timeout=timeout,
+                                   **({} if data is not None else {"stdin": subprocess.DEVNULL}))
+                if r.returncode == 0:
+                    return r.stdout
+                err = r.stderr.decode(errors="replace")[-400:]
+            except subprocess.TimeoutExpired:
+                err = "ssh timed out"
+            log.warning("ssh attempt %d failed: %s", attempt + 1, err.strip())
+            if attempt + 1 < tries:
+                time.sleep(5 * 2**attempt)
+        raise ClusterUnavailable(err.strip())
+
+    def prepare(self):
+        """Upload the trusted worker code as one file; each job unpacks it on its compute node."""
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            for p in sorted(PACKAGE.rglob("*.py")):
+                tar.add(p, arcname=str(pathlib.PurePosixPath("seos", *p.relative_to(PACKAGE).parts)))
+        self.ssh(f"mkdir -p {self.base}/jobs && cat > {self.base}/code.tar", buf.getvalue())
+
+    def ready(self):
+        self.ssh("ls seos/env.tar.gz")
+
+    def run(self, key, bundle, limit_s, stop_at=None, poll_s=None):
+        key = f"{key}-{int(time.time())}"          # a replayed round must never read an old result
+        c, d = self.cfg, f"{self.base}/jobs/{key}"
+        minutes = int(limit_s // 60) + 3
+        script = f"""#!/bin/bash
+#SBATCH -J seos-{key}
+#SBATCH -p {c['partition']}
+#SBATCH -C {c['constraint']}
+#SBATCH -c {c['cores']}
+#SBATCH --mem={c['mem_gb']}G
+#SBATCH -t {minutes}
+#SBATCH -o {d}/log.txt
+set -e
+export SEOS_T0=$(date +%s)
+W=$(mktemp -d /tmp/seos_job.XXXXXX)
+trap 'rm -rf "$W"' EXIT
+tar xzf seos/env.tar.gz -C "$W"
+tar xf {self.base}/code.tar -C "$W"
+gunzip -c {d}/bundle.json.gz > "$W/bundle.json"
+rm -f {d}/bundle.json.gz
+export SEOS_ENV=$W/env SEOS_SANDBOX=bwrap PYTHONPATH=$W PYTHONWARNINGS=ignore
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+"$SEOS_ENV/bin/python3.12" -m seos.worker.main "$W/bundle.json" "$W/result.json"
+gzip "$W/result.json"
+cp "$W/result.json.gz" {d}/result.tmp
+mv {d}/result.tmp {d}/result.json.gz
+find {self.base}/jobs -mindepth 1 -maxdepth 1 -type d -mtime +2 -exec rm -rf {{}} +
+"""
+        # a retried upload must not submit twice, so upload and submit are separate and sbatch is not retried
+        self.ssh(f"mkdir -p -m 700 {d} && cat > {d}/bundle.json.gz", gzip.compress(json.dumps(bundle).encode()))
+        self.ssh(f"cat > {d}/job.sh", script.encode())
+        job = self.ssh(f"sbatch --parsable {d}/job.sh", tries=1).decode().strip().split(";")[0]
+        log.info("%s: job %s submitted", key, job)
+        try:
+            return self._wait(job, d, min(time.time() + limit_s + c["queue_allowance_s"], stop_at or 1e12),
+                              poll_s or c["poll_s"]) | {"job": job}
+        except (ClusterUnavailable, JobFailed) as e:
+            e.job = job
+            try:
+                self.ssh(f"scancel {job}", tries=1)   # only ever the job submitted above
+            except ClusterUnavailable:
+                pass
+            raise
+
+    def _wait(self, job, d, stop, poll_s):
+        """Looks for the result file at every poll but asks the queue only once a minute."""
+        state, asked = "PENDING", time.time()
+        while time.time() < stop:
+            time.sleep(poll_s)
+            ask = time.time() - asked >= 55
+            try:
+                r = self.ssh(f"cat {d}/result.json.gz 2>/dev/null || " + (f"squeue -h -j {job} -o %T" if ask else "cat /dev/null"),
+                             tries=1)
+            except ClusterUnavailable:
+                continue
+            if r[:2] == GZIP:
+                return json.loads(gzip.decompress(r))
+            if ask:
+                state, asked = r.decode(errors="replace").strip(), time.time()
+                if not state:                  # left the queue; allow for file-system delay, then give up
+                    time.sleep(5)
+                    r = self.ssh(f"cat {d}/result.json.gz 2>/dev/null || cat {d}/log.txt")
+                    if r[:2] == GZIP:
+                        return json.loads(gzip.decompress(r))
+                    raise JobFailed(f"job {job} ended without a result: {r.decode(errors='replace')[-800:]}")
+        raise (ClusterUnavailable if state == "PENDING" else JobFailed)(f"job {job} not finished in time, last seen {state}")

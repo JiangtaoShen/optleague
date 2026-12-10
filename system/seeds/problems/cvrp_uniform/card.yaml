@@ -1,0 +1,4 @@
+name: uniform-100
+class: RT.CVRP
+tier: standard
+summary: "100 uniform customers, about 10 per route"

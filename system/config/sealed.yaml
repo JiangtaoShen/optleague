@@ -1,0 +1,11 @@
+# Held-out classes. Never shown to agents: it lies outside every agent's working directory, and a match
+# only returns the generic code E17.
+patterns:
+  - 'time[ -_]?windows?'
+  - '\bVRPTW\b'
+  - '\b(ready|due)_?(time|date)s?\b'
+  - 'multi-?dimensional knapsack'
+  - '\bMKP\b'
+  - 'flow[ -_]?shop'
+  - '\bPFSP\b'
+  - '\bmakespan\b'

@@ -1,0 +1,18 @@
+# OptLeague
+
+Self-evolving optimization software: one side of LLM agents keeps writing hard optimization problems, the other keeps
+improving algorithms, and a Meta-Agent governs the contest. It runs for days without people.
+
+| Folder | Content |
+|---|---|
+| [system/](system/README.md) | the software: how it works, how to run it, what a run leaves behind |
+| [reports/](reports/) | design (`系统设计.md`), experiments (`评估方案v2.md`), full agent prompts, surveys; `旧版/` holds superseded versions |
+| [research_notes/](research_notes/) | reading notes on related work |
+
+Runs are not stored here. Each run keeps its own history and a frozen copy of the code it was started with.
+
+## How this repository is maintained
+
+- The framework changes only between runs, never while one is active, and never by the agents of the system.
+- Every change passes `python -m pytest tests` in `system/` before it is committed.
+- The version used for a main run gets a tag.

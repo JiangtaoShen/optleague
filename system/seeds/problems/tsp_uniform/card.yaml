@@ -1,0 +1,4 @@
+name: uniform-200
+class: RT.TSP
+tier: standard
+summary: "200 uniform random cities in a square"

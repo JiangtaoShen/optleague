@@ -1,0 +1,14 @@
+# Only the project itself is kept here; everything else in this folder is older or unrelated work.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/system/
+!/reports/
+!/research_notes/
+
+# Every run keeps its own history (runs/<name>/history.git) and archive. Transcripts may hold account details.
+/system/runs/
+.venv/
+__pycache__/
+.pytest_cache/

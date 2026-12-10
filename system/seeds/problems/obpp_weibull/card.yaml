@@ -1,0 +1,4 @@
+name: weibull-1000
+class: PK.OBPP
+tier: fast
+summary: "Weibull(3, 45) item sizes, capacity 100, 1000 items"

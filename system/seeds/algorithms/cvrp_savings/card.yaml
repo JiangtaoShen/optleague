@@ -1,0 +1,3 @@
+name: clarke-wright
+class: RT.CVRP
+summary: "Clarke-Wright parallel savings, no local search"

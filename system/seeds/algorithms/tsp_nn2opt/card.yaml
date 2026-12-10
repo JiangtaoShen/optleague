@@ -1,0 +1,3 @@
+name: nn-2opt
+class: RT.TSP
+summary: "Nearest neighbour start, then 2-opt"

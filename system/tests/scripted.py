@@ -1,0 +1,115 @@
+"""Scripted agents and a run that uses them instead of the model.
+
+  python tests/scripted.py RUN_DIR local|slurm ROUNDS [hang:ROLE]     play rounds; with hang, ROLE never answers
+"""
+import json
+import pathlib
+import re
+import sys
+import time
+
+import yaml
+
+ROOT = pathlib.Path(__file__).parents[1]
+sys.path.insert(0, str(ROOT))
+from seos.agents import AgentResult
+from seos.loop import System
+from seos.store import Store
+from seos.transport import Local, Slurm
+
+README = {"problem": "## Idea\nx\n## Why it is hard\nx\n## Limits\nx\n",
+          "algorithm": "## Idea\nx\n## Works well on\nx\n## Weaknesses\nx\n## Usage\nx\n"}
+TSP = ("import numpy as np\ndef generate(seed):\n"
+       "    return {'coords': np.random.default_rng(seed).uniform(0, 9, (%d, 2)).tolist()}\n")
+ALG = "def solve(instance, budget_s, seed, report):\n    return list(range(len(instance['coords'])))\n"
+
+
+def draft(out, name, cls, code, side):
+    d = out / name
+    d.mkdir(parents=True, exist_ok=True)
+    card = {"name": name, "class": cls, "summary": "test entry"} | ({"tier": "fast"} if side == "problem" else {})
+    (d / "card.yaml").write_text(yaml.safe_dump(card))
+    (d / "README.md").write_text(README[side])
+    (d / ("generator.py" if side == "problem" else "algorithm.py")).write_text(code)
+
+
+class Scripted:
+    """Plays every role and records what each agent could see. `trouble` is called before a role acts."""
+
+    def __init__(self):
+        self.seen, self.verdicts, self.publish, self.trials, self.calls = {}, [], [], {}, []
+        self.trouble = lambda role, task: None
+
+    def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), trial=None, system=None):
+        cwd, out = pathlib.Path(cwd), pathlib.Path(cwd) / "outbox"
+        self.calls.append(role)
+        (log_dir / "task.md").write_text(task, encoding="utf-8")
+        self.seen.setdefault(role, []).append(
+            {p.relative_to(cwd).as_posix(): p.read_text(encoding="utf-8") for p in cwd.rglob("*") if p.is_file()}
+            | {"task": task})
+        result = self.trouble(role, task)
+        if result:
+            return result
+        if role == "meta":
+            (out / "plan.json").write_text(json.dumps({
+                "generation_minutes": 99, "instances_per_problem": 1, "third_evaluation": True, "curate": True,
+                "reasons": "test", "verdicts": self.verdicts, "publish": self.publish}))
+            (out / "to_problem_side.md").write_text("hello problems")
+        elif task.startswith("# Repair"):
+            if role == "algorithm_generator":
+                draft(out, "broken", "RT.TSP", ALG, "algorithm")
+        elif role == "problem_generator":
+            draft(out, "small", "RT.TSP", TSP % 30, "problem")
+            draft(out, "windows", "RT.CVRP", "# time windows\n" + TSP % 9, "problem")
+            first = sorted(p.name for p in (cwd / "library").glob("PK/OBPP/PRB*"))[0]
+            (out / "roster.json").write_text(json.dumps([
+                {"mode": "create", "dir": "small"}, {"mode": "create", "dir": "windows"},
+                {"mode": "select", "id": first}, {"mode": "create", "dir": "../x"}]))
+        elif role == "algorithm_generator":
+            draft(out, "broken", "RT.TSP", "def solve(i, b, s, r):\n    return [0]\n", "algorithm")
+            (out / "roster.json").write_text(json.dumps([{"mode": "create", "dir": "broken"}]))
+            own = sorted(p.name for p in (cwd / "library").glob("RT/TSP/ALG*"))[0]
+            draft(out, "good", "RT.TSP", ALG + "# v2\n", "algorithm")
+            self.trials = {k: trial(v) for k, v in {
+                "ran": {"entries": ["broken", "good", own]}, "outside": {"entries": ["../inbox"]},
+                "foreign": {"entries": ["good"], "opponents": ["PRB-RT-TSP-000099-X"]}, "junk": "x"}.items()}
+        else:
+            waiting = re.findall(r"(?:PRB|ALG)-[\w-]+", task.split("Review these entries:")[1].split("Does the README")[0])
+            (out / "actions.json").write_text(json.dumps(
+                [{"action": "approve", "id": i} for i in waiting] + [{"action": "delete", "id": i} for i in waiting]))
+        return AgentResult("ok", 0.1, usd=0.01)
+
+
+def new_store(path):
+    store = Store(path)
+    store.create(ROOT / "config/default.yaml", ROOT / "config/sealed.yaml")
+    return store
+
+
+def open_system(path, agents, transport=None):
+    """Create the run if needed, else return to its last commit: what run.py does."""
+    store = Store(path)
+    if store.exists():
+        store.restore()
+    else:
+        store = new_store(path)
+    s = System(store, agents, transport or Local(8))
+    if s.state is None:
+        s.seed(ROOT / "seeds")
+    return s
+
+
+if __name__ == "__main__":
+    import run
+    path, backend, rounds = pathlib.Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+    path.mkdir(parents=True, exist_ok=True)
+    lock = run.hold(path / "lock")
+    run.end_children_with_me()
+    run.logging.basicConfig(level="INFO", format="%(asctime)s %(message)s")
+    agents = Scripted()
+    if len(sys.argv) > 4:
+        hang = sys.argv[4].split(":")[1]
+        agents.trouble = lambda role, task: time.sleep(600) if role == hang else None
+    cfg = yaml.safe_load((ROOT / "config/default.yaml").read_text(encoding="utf-8"))
+    s = open_system(path, agents, Slurm(path.name, cfg["hpc"]) if backend == "slurm" else None)
+    run.play(s, rounds, path / "STOP")
