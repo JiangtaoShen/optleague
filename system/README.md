@@ -37,13 +37,13 @@ Waiting and undone work do not count as running time.
 | Path | Content | Undone with a stage? |
 |---|---|---|
 | `world/meta`, `world/*_side`, `world/*_curator` | the agents' directories: inbox, outbox, knowledge base, library | yes |
-| `world/system/` | `state.json`; `results.jsonl` (every run with its seed); `rounds.jsonl` (plan, verdicts, rosters, failures, times); `snapshots.jsonl`; `setup/` (the settings, prompts and code of this run) | yes |
+| `world/system/` | `state.json`; one file per round in `results/` (every run with its seed), `rounds/` (plan, verdicts, rosters, failures, times) and `snapshots/`; `setup/` (the settings, prompts and code of this run) | yes |
 | `history.git` | every version of `world/`, one per stage. Tags: `round-00012`, `hour-024` | - |
 | `ledger.jsonl` | cost of every agent call (USD, tokens, model) and cluster job (core hours) | no |
 | `archive/round_*.tar.gz` | per agent call: prompts, transcript, settings, result; per cluster job: code and outcome | no |
 | `run.log`, `lock` | messages; held while the run is active | no |
 
-Snapshots are tags at 0, 3, 6, 12 and 24 running hours, then every 12; `snapshots.jsonl` has the cost at each.
+Snapshots are tags at 0, 3, 6, 12 and 24 running hours, then every 12; `snapshots/` has the cost at each.
 Look into any version with
 
     git --git-dir runs/NAME/history.git show hour-024:system/state.json

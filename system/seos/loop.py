@@ -92,7 +92,7 @@ class System:
     def _close_round(self, before):
         """Evidence, indexes and records of a finished round; returns the tags for its commit."""
         s, t, after = self.state, self.state["round"], self.state["elapsed_s"]
-        self.store.append("rounds", [s["record"] | {"plan": s["plan"], "rosters": s["rosters"]}])
+        self.store.record("rounds", t, [s["record"] | {"plan": s["plan"], "rosters": s["rosters"]}])
         for side in SIDES:
             self.lib[side].set_evidence(views.evidence(self.rows, side, OTHER[side]))
             self.lib[side].rebuild_index()
@@ -100,7 +100,7 @@ class System:
         marks = {*self.cfg["snapshot_hours"], *range(step, int(after / 3600) + 1, step)}
         hours = [h for h in sorted(marks) if before < h * 3600 <= after or h == t == 0]
         if hours:
-            self.store.append("snapshots", [{"version": f"hour-{h:03d}", "round": t, "hours": round(after / 3600, 2), "time": now(),
+            self.store.record("snapshots", t, [{"version": f"hour-{h:03d}", "round": t, "hours": round(after / 3600, 2), "time": now(),
                                              **self.store.spent()} for h in hours])
         s |= self._new_round(t + 1)
         return [f"round-{t:05d}", *(f"hour-{h:03d}" for h in hours)]
@@ -361,7 +361,7 @@ class System:
                     log.warning("no curation: %s", e)
             rows = match.result()
         self.rows += rows
-        self.store.append("results", rows)
+        self.store.record("results", t, rows)
         scored = any(r["status"] in views.SCORED for r in rows)
         s["rounds_without_scores"] = 0 if scored else s["rounds_without_scores"] + 1
         if s["rounds_without_scores"] >= 3:

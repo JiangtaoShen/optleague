@@ -119,22 +119,20 @@ class Store:
     def save_state(self, state):
         write(self.system / "state.json", json.dumps(state, indent=1, ensure_ascii=False))
 
+    # One file per round, because git stores a changed file as a whole: one growing file would be stored every round.
     def read(self, name):
-        return read_jsonl(self.system / f"{name}.jsonl")
+        return [r for p in sorted((self.system / name).glob("round_*.jsonl")) for r in read_jsonl(p)]
 
-    def append(self, name, records):
-        self._append(self.system / f"{name}.jsonl", records)
-
-    def _append(self, path, records):
-        text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records)
-        with self.lock, open(path, "ab+") as fh:
-            if fh.tell() and fh.seek(-1, os.SEEK_END) and fh.read(1) != b"\n":
-                text = "\n" + text                               # the last line was cut off by a crash
-            fh.write(text.encode())
+    def record(self, name, t, records):
+        write(self.system / name / f"round_{t:05d}.jsonl", "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records))
 
     # ---------- permanent records ----------
     def charge(self, **entry):
-        self._append(self.ledger, [{"time": now()} | entry])
+        line = json.dumps({"time": now()} | entry, ensure_ascii=False) + "\n"
+        with self.lock, open(self.ledger, "ab+") as fh:
+            if fh.tell() and fh.seek(-1, os.SEEK_END) and fh.read(1) != b"\n":
+                line = "\n" + line                               # the last line was cut off by a crash
+            fh.write(line.encode())
 
     def spent(self):
         rows = read_jsonl(self.ledger)
