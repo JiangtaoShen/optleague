@@ -2,7 +2,7 @@
 
 runs/<name>/
   world/                versioned: one commit per finished stage
-    meta/  problem_side/  algorithm_side/  problem_curator/  algorithm_curator/     the agents' directories
+    meta/  problem_side/  algorithm_side/                  the agents' directories
     system/             state, results, round records, snapshots list and the frozen setup; agents cannot see it
   history.git           the versions of world/
   ledger.jsonl          what every agent call and cluster job cost, including work that was undone
@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tarfile
@@ -25,7 +26,7 @@ import threading
 
 import yaml
 
-from .agents import read_transcript
+from .agents import TOKENS, read_transcript
 from .files import empty_dir, now, read_jsonl, write
 
 log = logging.getLogger("seos")
@@ -146,6 +147,20 @@ class Store:
         rows = read_jsonl(self.ledger)
         return {k: round(sum(r.get(k) or 0 for r in rows), 3) for k in ("usd", "core_hours", "busy_core_hours")} \
             | {"cost_unknown": sum(not r.get("cost_complete", True) for r in rows)}
+
+    def costs(self, t=None):
+        """Per agent: calls, USD and tokens, in the whole run or in round t. Undone work is included, because it was paid."""
+        out = {}
+        for r in read_jsonl(self.ledger):
+            if r["kind"] == "agent" and t in (None, r["round"]):
+                agent = re.sub(r"^\d+_|_(repair|again)$", "", r["name"])
+                a = out.setdefault(agent, {"calls": 0, "usd": 0.0, "price_unknown": 0} | dict.fromkeys(TOKENS, 0))
+                a["calls"] += 1
+                a["usd"] += r.get("usd") or 0
+                a["price_unknown"] += not r.get("cost_complete", True)
+                for k in TOKENS:
+                    a[k] += (r.get("tokens") or {}).get(k) or 0
+        return out
 
     def _round_dir(self, t):
         return self.archive / f"round_{t:05d}"

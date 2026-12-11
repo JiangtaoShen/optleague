@@ -73,7 +73,8 @@ problems against any algorithms of both libraries, up to {exp['max_entries']} of
 ## Judge
 Read the code and README of these entries, which no one has judged yet: {to_judge or 'none this round'}.
 Give a verdict for each one you have read; the others may come back later. You may also change the verdict on any entry in
-rosters.yaml if new evidence speaks against it.
+rosters.yaml if new evidence speaks against it. An entry whose README was corrected by its side comes back for a new verdict,
+also one you declared illegitimate: if the README was the only fault and is right now, it may play again.
 
 ## Write
 outbox/plan.json, after you have read, checked and judged. A plan made without looking at the tables is worthless. What is saved
@@ -93,7 +94,6 @@ at the time limit counts, so write it when a few minutes are left:
  "instances_per_problem": {low_high['instances_per_problem']},
  "look_back": older entries per class and side, drawn at random, also for the yardstick, {low_high['look_back']},
  "third_evaluation": true to also play new problems against new algorithms,
- "curate": true to have the curators tidy both libraries (last done in round {state['last_curation']}),
  "review_next": true if you want the next round to be a review (the last was round {state['last_review']}, at the latest every {gov['review_every']}),
  "issues": changes to your list. New, without an id: {{"symptom": "...", "evidence": "...", "cause": "what you believe and how sure
      you are", "action": "...", "expected": "what you should see if it works", "check_round": {t + 5}}}. Existing: {{"id": "I-001", and the
@@ -153,8 +153,8 @@ outside and what is saved counts, so save each entry and an updated outbox/roste
 - inbox/brief.md: message from the Meta-Agent; inbox/scores.csv: scores of the last round in which each
   of these classes was played, one line per pair of entries; inbox/yardstick.csv: see below
 - inbox/opponent/: what the other side fielded last, and older entries the Meta-Agent called back, with code
-- inbox/feedback.yaml: your submissions that failed the checks last round, your entries the curator returned, and entries
-  of both sides that the Meta-Agent declared illegitimate, each with the reason
+- inbox/feedback.yaml: what could not be accepted from you last round, and entries of both sides that the Meta-Agent
+  declared illegitimate, each with the reason
 - library/index.md: your library. In large classes the class index shows the strongest and the newest entries; search
   all.md beside it for the others; kb/index.md: your notes
 
@@ -180,8 +180,14 @@ For refine and create, make a folder outbox/<name>/ with
 outbox/roster.json lists them:
   [{{"mode": "select", "id": "<full id>"}}, {{"mode": "refine", "parent": "<full id>", "dir": "<name>"}},
    {{"mode": "create", "dir": "<name>"}}]
-An entry the curator returned can play but not be published. Correct its README in outbox/<full id>.md, or its code with
-"refine".
+
+## Keep your library
+It is yours: nobody else tidies it, and you will search it in every round to come. Whenever you field something better, or
+see two entries that do the same, retire the weaker one. It stays on file and may still be drawn as an old opponent.
+outbox/library.json lists the changes:
+  [{{"id": "<full id>", "retire": "why, and which entry does it better"}}, {{"id": "<full id>", "summary": "a better line"}}]
+outbox/<full id>.md replaces the README of an entry: the full new text. The Meta-Agent compares it with the code and judges
+the entry again. This is also the way back for an entry that was illegitimate only because of its README.
 
 ## Problem classes
 {classes}
@@ -203,30 +209,4 @@ These entries failed the automatic checks:
 
 Fix the files under outbox/ in place. You have about {minutes:.0f} minutes. Error code E17 means the entry is not accepted: leave it
 alone. Do not change roster.json.
-"""
-
-
-def curator(side, library, waiting, minutes):
-    return f"""# Tidy the {side} library
-
-The library is {library} (start at index.md; in large classes all.md beside a class index lists every entry;
-read-only for you). You have about {minutes:.0f} minutes.
-
-1. Review these entries: {waiting or 'none waiting'}. Does the README describe what the code really does, is the
-   summary accurate, would another agent find and reuse it? Approve only what you have compared with its code. If README
-   and code disagree, correct the README when the code is clearly what was meant; return the entry when the code does not
-   do what it is supposed to do or you cannot tell.
-2. Tidy: find near-duplicates and entries that no longer add anything.
-
-## Write
-outbox/actions.json, a list of
-  {{"action": "approve",   "id": "..."}}                                standards met
-  {{"action": "return",    "id": "...", "reason": "..."}}               sent back to its author: say exactly what is wrong
-  {{"action": "summary",   "id": "...", "text": "..."}}                 better one-line summary, at most 60 characters
-  {{"action": "supersede", "id": "...", "by": "...", "reason": "..."}}  near-duplicate of a better entry, same class
-  {{"action": "archive",   "id": "...", "reason": "..."}}               no longer useful in play, kept for reference
-outbox/<id>.md for every README you correct: the full new text, at most 80 lines, with the sections
-{sections(side)}.
-
-You cannot change code, and nothing is ever deleted. Whether an entry is legitimate is the Meta-Agent's decision.
 """

@@ -107,7 +107,7 @@ class ClaudeAgents:
     def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), tool=None, system=None):
         """`tool` is a name from lab_tool.py and the function that answers it."""
         c, d = self.cfg[role], pathlib.Path(log_dir)
-        system = system or "\n".join((self.prompts / f"{n}.md").read_text(encoding="utf-8") for n in ("common", c.get("prompt", role)))
+        system = system or "\n".join((self.prompts / f"{n}.md").read_text(encoding="utf-8") for n in ("common", role))
         cmd = [self.exe, "-p", "--restricted", "--strict-mcp-config", "--disable-slash-commands",
                "--no-session-persistence", "--output-format", "stream-json", "--verbose", "--model", c["model"],
                "--effort", c["effort"], "--max-budget-usd", str(c["max_usd"]), "--permission-mode", "dontAsk",

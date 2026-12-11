@@ -117,32 +117,6 @@ def test_one_agent_that_always_fails_does_not_stop_the_league(setup, tmp_path):
     check_complete(s, 2)
 
 
-def test_curators_away(setup, tmp_path):
-    """The match does not depend on the curators; they come back the next round."""
-    make, agents = setup
-    s = make()
-    agents.trouble = lambda role, task: AgentResult("unavailable", 1.0) if "curator" in role else None
-    agents.up = lambda: False
-    run.play(s, 1, tmp_path / "STOP")
-    assert s.state["last_curation"] == 0 and "curation" not in s.store.read("rounds")[-1]
-    check_complete(s, 2)
-    agents.trouble = lambda role, task: None
-    run.play(s, 1, tmp_path / "STOP")
-    assert s.state["last_curation"] == 2 and all(c["status"] == "reviewed" for c in s.lib["problem"].cards.values())
-
-
-def test_one_curator_away(setup, tmp_path):
-    """What the other one did is kept and recorded; both are due again."""
-    make, agents = setup
-    s = make()
-    agents.trouble = lambda role, task: AgentResult("unavailable", 1.0) if role == "problem_curator" else None
-    agents.up = lambda: False
-    run.play(s, 1, tmp_path / "STOP")
-    assert list(s.store.read("rounds")[-1]["curation"]) == ["algorithm"] and s.state["last_curation"] == 0
-    assert any(c["status"] == "reviewed" for c in s.lib["algorithm"].cards.values())
-    check_complete(s, 2)
-
-
 def test_cluster_away(setup, tmp_path):
     """During checks and match: the stage waits and repeats, generators are not called again and not blamed."""
     make, agents = setup
@@ -153,11 +127,10 @@ def test_cluster_away(setup, tmp_path):
     assert "not counted: the cluster" in agents.trials["ran"] and "Trials left: 4" in agents.trials["junk"]
     assert agents.calls.count("problem_generator") - agents.calls.count("problem_generator_repair") >= 2
     assert sum(t["task"].startswith("# Round") for t in agents.seen["problem_generator"]) == 1
-    assert agents.calls.count("problem_curator") == 1                    # its work survived the repeated match
     tries = {k: v for k, v in archived(s, 1).items() if k.startswith("r00001m")}
     assert len(tries) == 3 and sum('"ClusterUnavailable"' in v for v in tries.values()) == 2
     rec = s.store.read("rounds")[-1]
-    assert list(rec["first_check_failures"]["problem"]) == ["windows"] and rec["curation"]["problem"]
+    assert list(rec["first_check_failures"]["problem"]) == ["windows"]
     check_complete(s, 2)
 
 
@@ -224,7 +197,7 @@ def test_malformed_output_costs_only_itself(setup, tmp_path):
     half = '"\\ud83d rocket"'                                             # JSON and YAML escape of half a character
 
     def trouble(role, task):
-        out = {"meta": s.meta}.get(role) or (s.side | s.desk)[role.split("_")[0]]
+        out = {"meta": s.meta}.get(role) or s.side[role.split("_")[0]]
         if role == "problem_generator":
             names = []
             for i, card in enumerate(("class: [RT.TSP]", "class: RT.TSP\ntier: {a: 1}", f"class: RT.TSP\ntier: fast\nsummary: {half}",
@@ -237,12 +210,12 @@ def test_malformed_output_costs_only_itself(setup, tmp_path):
             roster += [{"mode": "refine", "dir": "d1", "parent": ["x"]}, {"mode": "select", "id": {}}, 5, None]
             (out / "outbox/roster.json").write_text(json.dumps(roster))
             return AgentResult("ok", 1.0)
-        if role == "algorithm_curator":
+        if role == "algorithm_generator":
             i = next(iter(s.lib["algorithm"].cards))
-            (s.desk["algorithm"] / "outbox/actions.json").write_text(json.dumps([
-                {"action": "archive", "id": [i]}, {"action": ["approve"], "id": i}, {"action": "supersede", "id": i, "by": [i], "reason": "x"},
-                {"action": "summary", "id": i, "text": "a\nb"}, {"id": i}, 7, None]) [:-1]
-                + f', {{"action": "return", "id": "{i}", "reason": {half}}}, {{"action": "approve", "id": "{i}", "by": null}}]')
+            (out / "outbox/library.json").write_text(json.dumps([
+                {"id": [i], "retire": "x"}, {"id": i, "retire": ["x"]}, {"id": i, "summary": "a\nb"}, {"id": i}, 7, None]))
+            (out / "outbox/replies.json").write_text('{"request": 1}')
+            (out / "outbox/roster.json").write_text("{")
             return AgentResult("ok", 1.0)
     agents.trouble = trouble
     s.cfg["plan"]["problem_roster"] = [40, 1, 40]
@@ -250,7 +223,7 @@ def test_malformed_output_costs_only_itself(setup, tmp_path):
     run.play(s, 1, tmp_path / "STOP")
     rec = s.store.read("rounds")[-1]
     assert rec["new_entries"]["problem"] == []
-    assert [a["action"] for a in rec["curation"]["algorithm"]] in (["return"], ["approve"])
+    assert rec["library_changes"]["algorithm"] == [] and len(s.state["feedback"]["algorithm"]["not_accepted"]) == 6
     check_complete(s, 2)
     assert tree(make()) == tree(s)
 
@@ -296,7 +269,7 @@ def test_stop_and_repeated_crash(setup, tmp_path):
     assert tree(make()) == tree(s) and s.state["round"] == 1
 
 
-@pytest.mark.parametrize("role", ["meta", "algorithm_generator", "problem_curator"])
+@pytest.mark.parametrize("role", ["meta", "algorithm_generator"])
 def test_killed_process(seeded, tmp_path, role):  # noqa: F811
     """The real thing: the process is killed, its lock and its children go with it, and the run continues."""
     path = tmp_path / "run"
@@ -318,7 +291,7 @@ def test_killed_process(seeded, tmp_path, role):  # noqa: F811
         fh.write('{"cut')
     lock = run.hold(path / "lock")
     s = open_system(path, Scripted())
-    assert s.state["round"] == 1 and s.state["stage"] == {"meta": "plan", "algorithm_generator": "write"}.get(role, "play")
+    assert s.state["round"] == 1 and s.state["stage"] == {"meta": "plan", "algorithm_generator": "write"}[role]
     play_round(s)
     check_complete(s, 2)
     assert any('"interrupted"' in v for v in archived(s, 1).values())

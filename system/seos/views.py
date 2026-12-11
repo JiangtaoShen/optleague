@@ -4,6 +4,7 @@ import io
 import statistics
 
 from . import ids
+from .library import IN_USE
 
 SCORED = ("ok", "failed")
 PAIR_FIELDS = ["round", "evaluation", "problem", "algorithm", "runs", "failed", "not_scored", "median_gap", "lowest_gap",
@@ -87,9 +88,9 @@ def yardstick(rows, legitimate, seeds, new_by_round):
 YARDSTICK_FIELDS = ["round", "class", "old_problems", "instances", "first_mean_gap", "previous_mean_gap", "new_mean_gap", "new_better", "new_worse"]
 
 
-def class_overview(idle, libraries, active, first):
+def class_overview(idle, libraries, first):
     rows = [{"class": c, "rounds_since_played": n - 1, "first_algorithm": " ".join(first[c])} | {f"active_{side}s": sum(
-        x["class"] == c and x["status"] in active for x in lib.cards.values()) for side, lib in libraries.items()} for c, n in idle.items()]
+        x["class"] == c and x["status"] in IN_USE for x in lib.cards.values()) for side, lib in libraries.items()} for c, n in idle.items()]
     return table(["class", "rounds_since_played", "active_problems", "active_algorithms", "first_algorithm"], rows)
 
 
@@ -135,3 +136,18 @@ def evidence(rows, side, other):
         out[entry_id] = {"runs": len(rs), "median_gap": round(statistics.median(r["gap"] for r in rs), 4),
                          "failed": sum(r["status"] == "failed" for r in rs), "lowest_gap_vs": rank[0], "highest_gap_vs": rank[-1]}
     return out
+
+
+def costs(by_agent, hours):
+    """What the agents have cost, as a table for people."""
+    total = {k: sum(a[k] for a in by_agent.values()) for k in next(iter(by_agent.values()), {})}
+    rows = [("agent", "calls", "USD", "share", "USD/hour", "new input", "cached input", "output tokens")]
+    for name, a in [*sorted(by_agent.items(), key=lambda x: -x[1]["usd"]), *([("total", total)] if total else [])]:
+        rows.append((name, str(a["calls"]), f"{a['usd']:.2f}", f"{a['usd'] / (total['usd'] or 1):.0%}",
+                     f"{a['usd'] / hours:.2f}" if hours else "-", f"{a['input_tokens'] + a['cache_creation_input_tokens']:,}",
+                     f"{a['cache_read_input_tokens']:,}", f"{a['output_tokens']:,}"))
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    lines = ["  ".join(c.ljust(w) if i == 0 else c.rjust(w) for i, (c, w) in enumerate(zip(row, widths))) for row in rows]
+    if total.get("price_unknown"):
+        lines.append(f"{total['price_unknown']} calls were stopped from outside: their price is missing here, and their tokens are a lower bound.")
+    return "\n".join(lines)

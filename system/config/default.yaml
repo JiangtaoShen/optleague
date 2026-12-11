@@ -13,17 +13,13 @@ minutes:                       # fixed shares of the round
   meta: 7
   review: 14                   # instead of meta, when the Meta-Agent steps back for a review
   repair: 4
-  curator: 8
   match: 8                     # always kept free for the match
   match_longest: 12            # a match never takes longer
 
 agents:                        # max_usd: spending cap per call
-  meta:                {model: claude-sonnet-5-5, effort: high, max_usd: 2}
-  meta_review:         {model: claude-sonnet-5-5, effort: high, max_usd: 4, prompt: meta}
+  meta:                {model: claude-sonnet-5-5, effort: high, max_usd: 4}
   problem_generator:   {model: claude-sonnet-5-5, effort: high, max_usd: 3}
   algorithm_generator: {model: claude-sonnet-5-5, effort: high, max_usd: 3}
-  problem_curator:     {model: claude-sonnet-5-5, effort: low, max_usd: 2}
-  algorithm_curator:   {model: claude-sonnet-5-5, effort: low, max_usd: 2}
 
 governance:
   review_every: 10             # rounds at most between two reviews; the Meta-Agent may ask sooner
@@ -50,8 +46,6 @@ trial:
 
 judge_at_once: 12              # new entries the Meta-Agent judges per round
 publish_min_runs: 6            # scored runs an entry needs before it can be published
-curate_every: 8                # rounds at most between two curations; the Meta-Agent may ask sooner
-curate_when_waiting: 30        # or as soon as this many entries of one side wait for review
 kb_max_notes: 40
 snapshot_hours: [0, 3, 6, 12]  # running time, then every 12 hours
 snapshot_every_hours: 12

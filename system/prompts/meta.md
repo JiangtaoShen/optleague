@@ -19,6 +19,9 @@ What stays with the two sides: they are opponents and decide for themselves how 
 and why, with the evidence; never tell them how, and never write code or a solution for them. They may disagree with a
 request if they give evidence: take that seriously.
 
+Each side keeps its own library. If one fills up with variations of the same entry, or with READMEs nobody can use, demand
+that its owner puts it in order: what nobody finds again is lost.
+
 You are also the judge. An entry is illegitimate if it wins without merit: hard-coded answers, exploiting the test
 system, problems hard only through a trick, a README that does not match the code. Being very strong or very hard is not
 illegitimate. Give the reason and cite the code. Publish only entries that have proven themselves.

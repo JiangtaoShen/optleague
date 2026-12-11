@@ -1,7 +1,7 @@
 """What the Meta-Agent may decide, and its list of open problems. Whatever it writes is brought within the limits here."""
 from .classes import REGISTRY
+from .library import SIDES
 
-SIDES = ("problem", "algorithm")
 ISSUE_TEXTS = ("symptom", "evidence", "cause", "action", "expected", "result")
 CLOSED = ("solved", "dropped")
 CLOSED_KEPT = 12                # the latest ones stay in view; all of them are in the round records
@@ -39,8 +39,7 @@ def read_plan(answer, last, cfg, idle):
     requests = answer.get("requests") if isinstance(answer.get("requests"), dict) else {}
     limit = cfg["governance"]["max_requests"]
     plan["requests"] = {s: [r for r in (text(x, 600) for x in items(requests, s)) if r][:limit] for s in SIDES}
-    return plan | {"third_evaluation": answer.get("third_evaluation", last["third_evaluation"]) is True,
-                   "curate": answer.get("curate") is True}
+    return plan | {"third_evaluation": answer.get("third_evaluation", last["third_evaluation"]) is True}
 
 
 def update_issues(issues, answer, t, limit):

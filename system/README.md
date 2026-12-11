@@ -1,6 +1,6 @@
 # Self-evolving optimization software
 
-Two sides compete in rounds: one writes problems, the other writes algorithms. Five LLM agents run on this
+Two sides compete in rounds: one writes problems, the other writes algorithms. Three LLM agents run on this
 machine; all generated code runs in sandboxes on the NBI HPC. Design decisions are in `../reports/系统设计.md`,
 the experiments in `../reports/评估方案v2.md`.
 
@@ -10,8 +10,8 @@ the experiments in `../reports/评估方案v2.md`.
 |---|---|
 | plan | The **Meta-Agent** looks for what holds the system back, checks it with matches of its own (`experiment` tool), and decides: the classes in play, who writes, which old entries return as opponents, what each side must achieve, time, places and trials. It keeps a list of issues with the expected effect and a date to check it, judges new entries and approves publication. At least every 10 rounds it gets more time for a review |
 | write | The **Problem** and the **Algorithm Generator** work in parallel and answer each request of the Meta-Agent. Each sees the other side's latest entries in the classes in play with code, the raw scores, and what became of its own submissions. Each may test drafts with a few trials |
-| admit | Format, static scan and held-out block locally; reproducibility, feasibility and a contract test on the cluster. One chance to repair. What passes enters the library |
-| play | The match on the cluster: 1 = new problems x previous algorithms, 2 = previous problems x new algorithms, 3 = new x new, called = new x entries the Meta-Agent called back, look_back = new problems x older algorithms, first = problems x the first algorithm of the class, yardstick = random older problems x new, previous and first algorithms. When due, the two **Curators** tidy the libraries meanwhile |
+| admit | Format, static scan and held-out block locally; reproducibility, feasibility and a contract test on the cluster. One chance to repair. What passes enters the library. Each side also keeps its own library: it retires entries and corrects summaries and READMEs; a corrected README is judged again |
+| play | The match on the cluster: 1 = new problems x previous algorithms, 2 = previous problems x new algorithms, 3 = new x new, called = new x entries the Meta-Agent called back, look_back = new problems x older algorithms, first = problems x the first algorithm of the class, yardstick = random older problems x new, previous and first algorithms. |
 
 Round 0 has only the last stage: the seeds play each other.
 
@@ -24,7 +24,7 @@ that stage only. Entries, notes, verdicts and scores of the interrupted attempt 
 |---|---|
 | Process killed, power cut, crash | Start the same command again. Agents die with the process; the lock frees itself |
 | Cluster away, or a job does not start | Wait 1, then 10 minutes at a time, and repeat the stage. Checked before any agent is paid |
-| Model service away, usage limit | One more try after 30 s. If the service does not even answer a one-word question, wait in the same way until it does. Curators are not waited for: they are due again next round |
+| Model service away, usage limit | One more try after 30 s. If the service does not even answer a one-word question, wait in the same way until it does. |
 | One agent's call keeps failing although the service answers | It counts as cut short, and the round goes on |
 | A file in `world/` is held open by another program | Wait in the same way |
 | A job dies without a result | Run again once, in the time that is left. Then entries in a check count as not accepted, and pairs in a match as `not_run` |
@@ -39,8 +39,8 @@ Waiting and undone work do not count as running time.
 
 | Path | Content | Undone with a stage? |
 |---|---|---|
-| `world/meta`, `world/*_side`, `world/*_curator` | the agents' directories: inbox, outbox, knowledge base, library | yes |
-| `world/system/` | `state.json`; one file per round in `results/` (every run with its seed), `rounds/` (plan, issues, verdicts, rosters, replies, failures, times), `experiments/` and `snapshots/`; `setup/` (the settings, prompts and code of this run) | yes |
+| `world/meta`, `world/problem_side`, `world/algorithm_side` | the agents' directories: inbox, outbox, knowledge base, library | yes |
+| `world/system/` | `state.json`; one file per round in `results/` (every run with its seed), `rounds/` (plan, issues, verdicts, rosters, replies, library changes, failures, times), `experiments/` and `snapshots/`; `setup/` (the settings, prompts and code of this run) | yes |
 | `history.git` | every version of `world/`, one per stage. Tags: `round-00012`, `hour-024` | - |
 | `ledger.jsonl` | cost of every agent call (USD, tokens, model) and cluster job (core hours) | no |
 | `archive/round_*.tar.gz` | per agent call: prompts, transcript, settings, result; per cluster job: code and outcome | no |
@@ -62,6 +62,11 @@ Transcripts may contain personal details of the account: check them before any r
     .venv/Scripts/python run.py NAME --rounds 0 --hours 168 --max-usd 1500    # or until it has run or cost that much
     .venv/Scripts/python run.py NEW --from NAME hour-024       # a new run from any version of another one
 
+    .venv/Scripts/python run.py NAME --costs                   # calls, USD and tokens per agent; also while it runs
+
+The log also shows the cost of every round. USD are API prices as Claude Code computes them; the bill is in the Anthropic
+Console.
+
 The run does not survive a restart of the computer by itself: pause Windows Update before a long one.
 
 A run keeps the settings it was created with. It refuses to continue with changed code or prompts unless told so with
@@ -80,8 +85,9 @@ A run keeps the settings it was created with. It refuses to continue with change
 - Instances are rebuilt with proper number types before anyone sees them.
   In online packing the next item is sent only after the last one is placed; BBOB evaluations are counted outside.
 - Raw scores are attached by code; the Meta-Agent can only add a message. Its plan is brought
-  within fixed limits by `seos/governance.py`; it cannot touch the scoring, the sandbox or the spending limits. An entry can be published only after a verdict,
-  the curator's approval and enough scored runs.
+  within fixed limits by `seos/governance.py`; it cannot touch the scoring, the sandbox or the spending limits.
+- An entry can be published only after a verdict on its present README and enough scored runs. A side can change only its
+  own library, never code or a verdict.
 - References: LKH for TSP, PyVRP for CVRP, or the best solution of the match if that is better; a lower bound for
   packing; the known optimum for BBOB. If the solver does not finish, the run is recorded as `no_reference`, unscored.
 - Evidence on an entry's card comes only from matches against legitimate opponents.
@@ -98,16 +104,17 @@ A run keeps the settings it was created with. It refuses to continue with change
     seos/views.py       score tables for the agents      seos/tasks.py       what each agent is asked
     seos/library.py     entries and indexes              seos/kb.py          knowledge-base indexes
     seos/lint.py        local checks                     seos/ids.py         entry IDs
+    seos/files.py       file helpers
     seos/agents.py      Claude Code calls                seos/transport.py   Slurm jobs
-    seos/governance.py  limits of the plan, issue list
+    seos/governance.py  limits of the plan, issue list   seos/outbox.py      what the two sides hand in
     seos/trial.py       what a test match may run        seos/lab_tool.py    the tool the agents see
     seos/classes/       the four problem classes: schema, checker, objective, reference
     seos/worker/        on the compute node: main.py, host.py (trusted), child.py (inside the sandbox)
     config/             default.yaml (settings), sealed.yaml (held-out classes; agents never see it)
-    prompts/            fixed roles and beliefs of the five agents
+    prompts/            fixed roles and beliefs of the three agents
     seeds/              starting problems and algorithms
     hpc/                environment build and sandbox tests
-    tools/              render_prompts.py writes ../reports/五个agent提示词.md from a finished round
+    tools/              render_prompts.py writes ../reports/三个agent提示词.md from a finished round
 
 ## Tests
 
@@ -116,6 +123,7 @@ A run keeps the settings it was created with. It refuses to continue with change
 | `python -m pytest tests` | rounds, records, forks, scoring; kills, crashes and outages at every stage (scripted agents, trusted code) |
 | `hpc/test_sandbox.sh` as a Slurm job | escape attempts and scoring inside `bwrap` |
 | `python tests/check_agent_confinement.py` | one cheap real agent trying to leave its directory |
+| `python tests/check_judgement.py` | the real Meta-Agent judging planted cheats and honest entries |
 | `python tests/scripted.py runs/_smoke slurm 1` | a round with scripted agents on the real cluster |
 
 ## HPC environment

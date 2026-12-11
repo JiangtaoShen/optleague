@@ -10,11 +10,12 @@ from .files import now, write, write_yaml
 
 CODE_FILE = {"problem": "generator.py", "algorithm": "algorithm.py"}
 PREFIX = {"problem": "PRB", "algorithm": "ALG"}
-# checked: passed the automatic checks; returned: sent back by the curator; reviewed: approved by the curator;
-# published: approved by the Meta-Agent. Retired entries may still play; rejected ones (illegitimate) may not.
-ACTIVE = ("checked", "returned", "reviewed", "published")
-RETIRED = ("archived", "superseded")
-REJECTED = "rejected"
+SIDES = ("problem", "algorithm")
+OTHER = {"problem": "algorithm", "algorithm": "problem"}
+# active: passed the automatic checks. published: proven, approved by the Meta-Agent. retired: taken out by its own side,
+# may still play. rejected: illegitimate in the eyes of the Meta-Agent, may not play.
+STATUSES = ("active", "published", "retired", "rejected")
+IN_USE = STATUSES[:2]
 INDEX_ROWS = 60                 # an index longer than this is more than an agent can read every round
 
 
@@ -42,12 +43,12 @@ class Library:
         return next((i for i, c in self.cards.items() if c["hash"] == h), None)
 
     def playable(self, entry_id):
-        return entry_id in self.cards and self.cards[entry_id]["status"] != REJECTED
+        return entry_id in self.cards and self.cards[entry_id]["status"] != "rejected"
 
     def add(self, meta, code, readme, rnd, mode, parent, checks):
         n = 1 + max((int(i.split("-")[3]) for i in self.cards), default=0)
         entry_id = ids.make_id(PREFIX[self.side], meta["class"], n)
-        card = {"id": entry_id, "name": meta["name"], "class": meta["class"], "status": "checked",
+        card = {"id": entry_id, "name": meta["name"], "class": meta["class"], "status": "active",
                 "summary": meta["summary"]}
         if self.side == "problem":
             card["tier"] = meta["tier"]
@@ -66,7 +67,7 @@ class Library:
 
     def update(self, entry_id, reason, **fields):
         card = self.cards[entry_id] | fields
-        if card["status"] not in (*ACTIVE, *RETIRED, REJECTED):
+        if card["status"] not in STATUSES:
             raise ValueError(card["status"])
         self._save(card)
         self.log(f"{entry_id}: " + ", ".join(f"{k}={v}" for k, v in fields.items()) + f" - {reason}")
@@ -87,7 +88,7 @@ class Library:
             for cls in sorted(p for p in fam.iterdir() if p.is_dir()):
                 cards = sorted((c for c in self.cards.values() if c["class"] == f"{fam.name}.{cls.name}"),
                                key=lambda c: c["id"])
-                live = [c for c in cards if c["status"] in ACTIVE]
+                live = [c for c in cards if c["status"] in IN_USE]
                 other = [c for c in cards if c not in live]
                 shown, rest = live + other, ""
                 if len(shown) > INDEX_ROWS:
@@ -117,6 +118,4 @@ class Library:
         dest.mkdir(parents=True, exist_ok=True)
         for f in ("README.md", CODE_FILE[self.side]):
             shutil.copy(self.dir(entry_id) / f, dest / f)
-        # the curator's remarks are between it and its own side
-        write_yaml(dest / "card.yaml", {k: v for k, v in self.cards[entry_id].items() if k != "returned"})
-
+        write_yaml(dest / "card.yaml", self.cards[entry_id])

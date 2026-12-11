@@ -19,13 +19,6 @@ def make_id(prefix: str, class_code: str, number: int) -> str:
     return f"{body}-{check_char(body)}"
 
 
-def is_valid(entry_id) -> bool:
-    if not isinstance(entry_id, str) or not PATTERN.match(entry_id):
-        return False
-    body, check = entry_id.rsplit("-", 1)
-    return check_char(body) == check
-
-
 def class_of(entry_id: str) -> str:
     m = PATTERN.match(entry_id)
     return f"{m.group(2)}.{m.group(3)}"

@@ -15,7 +15,7 @@ PAIRS = [("PK.OBPP", "obpp_weibull", "obpp_bestfit"), ("RT.TSP", "tsp_uniform", 
 
 def test_ids():
     assert ids.make_id("PRB", "RT.TSP", 45) == "PRB-RT-TSP-000045-H"
-    assert ids.is_valid("ALG-RT-TSP-000123-8") and not ids.is_valid("PRB-RT-TSP-000054-H")
+    assert ids.make_id("ALG", "RT.TSP", 123) == "ALG-RT-TSP-000123-8" and ids.make_id("PRB", "RT.TSP", 54) != "PRB-RT-TSP-000054-H"
 
 
 @pytest.mark.parametrize("cls,prob,alg", PAIRS)

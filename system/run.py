@@ -2,6 +2,7 @@
 
   python run.py NAME [--rounds N]              play N more rounds (default 1; 0 = until runs/NAME/STOP exists)
   python run.py NAME --from OTHER VERSION      create NAME from a version of another run: hour-024, round-00012, ...
+  python run.py NAME --costs                   show what each agent has cost so far, also while the run is active
   python run.py NAME --accept-new-code         continue although the code or the prompts changed since the run began
 
 A run can be interrupted at any time and continued with the same command.
@@ -15,8 +16,9 @@ import pathlib
 import sys
 import time
 
+from seos import views
 from seos.agents import AgentsUnavailable, ClaudeAgents
-from seos.loop import NoScores, System
+from seos.loop import FORMAT, NoScores, System
 from seos.store import Store, fingerprint
 from seos.transport import ClusterUnavailable, Local, Slurm
 
@@ -71,14 +73,14 @@ def open_system(store, a):
         store.fork(Store(ROOT / "runs" / a.source[0]), a.source[1])
     else:
         store.create(a.config, ROOT / "config" / "sealed.yaml")
+    if (store.load_state() or {"format": FORMAT}).get("format") != FORMAT:
+        sys.exit(f"{a.name} was made by an older version of this system and cannot go on; its records stay readable.")
     if fingerprint(store.setup) != fingerprint(ROOT):
         if not a.accept_new_code:
             sys.exit("The code or the prompts differ from those this run was started with (--accept-new-code to go on).")
         log.warning("new code or prompts accepted")
         store.freeze_code()
         store.commit("new code or prompts")
-    if (store.load_state() or {"fielded": 1}).get("fielded") is None:
-        sys.exit(f"{a.name} was made by an older version of this system and cannot go on; its records stay readable.")
     cfg, _ = store.settings()
     transport = Slurm(a.name, cfg["hpc"]) if cfg["backend"] == "slurm" else Local()
     system = System(store, ClaudeAgents(cfg["agents"], store.setup / "prompts"), transport)
@@ -143,8 +145,14 @@ def main():
     ap.add_argument("--accept-new-code", action="store_true")
     ap.add_argument("--hours", type=float, default=math.inf, help="stop once the whole run has run this long, without pauses")
     ap.add_argument("--max-usd", type=float, default=math.inf, help="stop once the whole run has cost this much")
+    ap.add_argument("--costs", action="store_true")
     a = ap.parse_args()
     store = Store(ROOT / "runs" / a.name)
+    if a.costs:
+        state = store.load_state() or sys.exit(f"there is no run {a.name}")
+        print(f"{a.name}: round {state['round']}, {state['elapsed_s'] / 3600:.1f} running hours")
+        print(views.costs(store.costs(), state["elapsed_s"] / 3600))
+        return
     store.path.mkdir(parents=True, exist_ok=True)
     lock = hold(store.path / "lock")
     end_children_with_me()

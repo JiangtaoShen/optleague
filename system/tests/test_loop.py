@@ -65,7 +65,7 @@ def test_two_rounds(setup):
     seeds = {r["seed"] for r in s.rows}
     assert seeds and not any(str(x) in everything for x in seeds)        # seeds never reach an agent
     assert "VRPTW" not in everything
-    assert all(c["status"] == "reviewed" for c in s.lib["problem"].cards.values())
+    assert all(c["status"] == "active" for c in s.lib["problem"].cards.values())
 
     s = make()                                                           # from disk; then void one entry, publish another
     bad = next(i for i in s.state["rosters"]["problem"] if "TSP" in i)
@@ -89,25 +89,60 @@ def test_feedback_reaches_the_right_agent(setup):
     make, agents = setup
     s = make()
     play_round(s)
-    lib = s.lib["algorithm"]
-    entry = next(i for i, c in lib.cards.items() if c["round"] == 1)
-    lib.update(entry, "test", status="checked")
-    assert s._apply(lib, {"id": entry, "action": "return", "reason": "README is wrong"})
-    assert not s._apply(lib, {"id": entry, "action": "approve"})         # must be corrected first
-    s.step()                                                             # plan
-    s.step()                                                             # write
-    seen = agents.seen["algorithm_generator"][-1]["inbox/feedback.yaml"]
-    assert "accepted after repair" in seen and entry in seen and "README is wrong" in seen
-    assert "E17" in agents.seen["problem_generator"][-1]["inbox/feedback.yaml"]
-    assert "README is wrong" not in "".join(agents.seen["problem_generator"][-1].values())
-
-    fix = s.side["algorithm"] / "outbox" / f"{entry}.md"
-    fix.write_text(README["algorithm"] + "corrected\n")
-    s.step()                                                             # admit
-    assert lib.cards[entry]["status"] == "checked" and "corrected" in (lib.dir(entry) / "README.md").read_text()
-    s.step()                                                             # play
+    play_round(s)
+    seen = {side: agents.seen[f"{side}_generator"][-2]["inbox/feedback.yaml"] for side in s.side}
+    assert "accepted after repair" in seen["algorithm"] and "E17" not in seen["algorithm"]
+    assert "E17" in seen["problem"] and "bad or repeated folder name" in seen["problem"]
     look = [r for r in s.rows if r["round"] == 2 and r["evaluation"] == "look_back"]
     assert look and {ids.class_of(r["problem"]) for r in look} <= {"RT.TSP", "PK.OBPP"}
+
+
+def test_each_side_keeps_its_own_library(setup):
+    """Retired entries stay playable; a new README is judged again, whatever the first verdict was; nothing else is touched."""
+    make, agents = setup
+    s = make()
+    play_round(s)
+    lib, out = s.lib["algorithm"], s.side["algorithm"] / "outbox"
+    old, bad, good = (next(i for i, c in lib.cards.items() if c["mode"] == "seed" and x in i) for x in ("TSP", "OBPP", "BBOB"))
+    lib.update(bad, "test", status="rejected")
+    lib.update(good, "test", status="published")
+    prb = next(iter(s.lib["problem"].cards))
+    s.step()
+    s.step()
+    (out / "library.json").write_text(json.dumps([
+        {"id": old, "retire": "outdone"}, {"id": bad, "retire": "hide it"}, {"id": good, "retire": "x"}, {"id": prb, "retire": "theirs"},
+        {"id": good, "summary": "a better line"}, {"id": good, "summary": "with time windows"}, {"id": [1]}, 7]))
+    for i in (bad, good):
+        (out / f"{i}.md").write_text(README["algorithm"] + "corrected\n")
+    (out / f"{old}.md").write_text("no sections")
+    (out / f"{prb}.md").write_text(README["problem"])
+    s.step()
+    assert [lib.cards[i]["status"] for i in (old, bad, good)] == ["retired", "rejected", "active"]
+    assert lib.cards[good]["summary"] == "a better line" and s.lib["problem"].cards[prb]["status"] == "active"
+    assert "corrected" in (lib.dir(bad) / "README.md").read_text() and "corrected" not in (lib.dir(old) / "README.md").read_text()
+    assert len([e for e in s.state["feedback"]["algorithm"]["not_accepted"] if e["outcome"] == "ignored"]) == 7
+    assert lib.playable(old) and old in s._seeds("algorithm", "RT.TSP") and not {bad, good} & set(s.state["judged"])
+    s.step()
+    assert len(s.store.read("rounds")[-1]["library_changes"]["algorithm"]) == 4
+    agents.verdicts = [{"id": i, "legitimate": True, "reason": "README is right now"} for i in (bad, good)]
+    s.cfg["publish_min_runs"], agents.publish = 1, [good, bad]
+    s.step()
+    assert {bad, good} <= set(s.state["judged"]) and lib.cards[bad]["status"] == "active"
+    assert bad in agents.seen["meta"][-1]["task"].split("## Judge")[1]
+    assert lib.cards[good]["status"] == "active"                         # approval needs the new verdict first
+
+
+def test_costs_per_agent(setup):
+    make, _ = setup
+    s = make()
+    play_round(s)
+    s.store.charge(round=1, kind="agent", name="09_meta_again", usd=0.5, tokens={"output_tokens": 1500}, cost_complete=False)
+    costs = s.store.costs()
+    assert set(costs) == {"meta", "problem_generator", "algorithm_generator"} and costs["problem_generator"]["calls"] == 2
+    assert abs(sum(a["usd"] for a in costs.values()) - s.store.spent()["usd"]) < 1e-6 and s.store.costs(7) == {}
+    text = views.costs(costs, 2.0)
+    assert "0.51" in text and "1,500" in text and "total" in text and "1 calls were stopped" in text
+    assert views.costs({}, 0).startswith("agent")
 
 
 def test_trials_accounts_archive(setup):
@@ -127,7 +162,7 @@ def test_trials_accounts_archive(setup):
     files = archived(s, 1)
     calls = {k.split("/")[0] for k in files if "/" in k}
     assert {c[3:] for c in calls} == {"meta", "problem_generator", "algorithm_generator", "problem_generator_repair",
-                                      "algorithm_generator_repair", "problem_curator", "algorithm_curator"}
+                                      "algorithm_generator_repair"}
     assert all(f"{c}/task.md" in files and json.loads(files[f"{c}/result.json"])["status"] == "ok" for c in calls)
     assert {"r00001c1.json", "r00001c2.json", "r00001ta1.json", "r00001m.json"} <= set(files)
     assert "# v2" in files["r00001ta1.json"]                             # the tested draft and its result are kept
@@ -239,7 +274,7 @@ def test_experiments_and_reviews(setup):
     assert not rec["review"] and "review round" not in agents.seen["meta"][-1]["task"]
     agents.experiments, agents.plan = [], {}
     rec = play_round(s)
-    seen = agents.seen["meta_review"][-1]
+    seen = agents.seen["meta"][-1]
     assert rec["review"] and s.state["last_review"] == 2 and "This is a review round" in seen["task"]
     assert "does the seed hold?" in seen["inbox/experiments.csv"] and "meta" in rec["agents"]
     assert not play_round(s)["review"]

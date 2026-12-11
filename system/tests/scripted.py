@@ -4,7 +4,6 @@
 """
 import json
 import pathlib
-import re
 import sys
 import time
 
@@ -57,7 +56,7 @@ class Scripted:
         if role.startswith("meta"):
             self.results = [tool[1](x) for x in self.experiments]
             (out / "plan.json").write_text(json.dumps({
-                "generation_minutes": 99, "instances_per_problem": 1, "third_evaluation": True, "curate": True,
+                "generation_minutes": 99, "instances_per_problem": 1, "third_evaluation": True,
                 "classes": ["PK.OBPP", "RT.TSP"], "reasons": "test", "verdicts": self.verdicts, "publish": self.publish} | self.plan))
             (out / "to_problem_side.md").write_text("hello problems")
         elif task.startswith("# Repair"):
@@ -78,10 +77,6 @@ class Scripted:
             self.trials = {k: tool[1](v) for k, v in {
                 "ran": {"entries": ["broken", "good", own]}, "outside": {"entries": ["../inbox"]},
                 "foreign": {"entries": ["good"], "opponents": ["PRB-RT-TSP-000099-X"]}, "junk": "x"}.items()}
-        else:
-            waiting = re.findall(r"(?:PRB|ALG)-[\w-]+", task.split("Review these entries:")[1].split("Does the README")[0])
-            (out / "actions.json").write_text(json.dumps(
-                [{"action": "approve", "id": i} for i in waiting] + [{"action": "delete", "id": i} for i in waiting]))
         return AgentResult("ok", 0.1, usd=0.01)
 
 
