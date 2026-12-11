@@ -128,7 +128,7 @@ def generator(side, t, plan, cfg, notes, minutes):
            "variation of a problem your library already has teaches nobody anything: look for a different kind of difficulty."
            if problem else
            "For every class, read the code of the opposing problems, work out what limits your current entry, and write a stronger\n"
-           "one. A good solver keeps improving until its time or evaluation budget is used up. Your entries also meet older problems\n"
+           "one. A good solver keeps improving until its time is used up. Your entries also meet older problems\n"
            "drawn at random, next to the first algorithm of the class: one that only answers the last problems gains nothing there.")
     meets = "problems meet the previous algorithms" if problem else "algorithms meet the previous problems"
     classes = "\n".join(f"### {m.CODE} {m.NAME}\n{m.INTERFACE}" for m in REGISTRY.values() if m.CODE in plan["classes"])

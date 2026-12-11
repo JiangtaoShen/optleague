@@ -1,6 +1,6 @@
 # Self-evolving optimization software
 
-Two sides compete in rounds: one writes problems, the other writes algorithms. Three LLM agents run on this
+Two sides compete in rounds on combinatorial problems (online bin packing, TSP, CVRP): one writes problems, the other writes algorithms. Three LLM agents run on this
 machine; all generated code runs in sandboxes on the NBI HPC. Design decisions are in `../reports/系统设计.md`,
 the experiments in `../reports/评估方案v2.md`.
 
@@ -79,17 +79,17 @@ A run keeps the settings it was created with. It refuses to continue with change
   decides what runs.
 - Scoring seeds are drawn per match and, like reference solutions, never reach an agent.
 - The algorithm's sandbox gets the instance and a seed of its own that says nothing about the instance: no reference,
-  network, home directory or other processes. The reference solvers (LKH, PyVRP, ioh) are hidden from it. A run is
+  network, home directory or other processes. The reference solvers (LKH, PyVRP) are hidden from it. A run is
   one process on one core; a second process or a change of core is refused by the kernel.
 - The time limit is measured outside, when a message arrives. Frequent reports neither extend a run nor end it.
 - Instances are rebuilt with proper number types before anyone sees them.
-  In online packing the next item is sent only after the last one is placed; BBOB evaluations are counted outside.
+  In online packing the next item is sent only after the last one is placed.
 - Raw scores are attached by code; the Meta-Agent can only add a message. Its plan is brought
   within fixed limits by `seos/governance.py`; it cannot touch the scoring, the sandbox or the spending limits.
 - An entry can be published only after a verdict on its present README and enough scored runs. A side can change only its
   own library, never code or a verdict.
 - References: LKH for TSP, PyVRP for CVRP, or the best solution of the match if that is better; a lower bound for
-  packing; the known optimum for BBOB. If the solver does not finish, the run is recorded as `no_reference`, unscored.
+  packing. If the solver does not finish, the run is recorded as `no_reference`, unscored.
 - Evidence on an entry's card comes only from matches against legitimate opponents.
 - Class indexes show at most 60 entries (the strongest and the newest); `all.md` beside them is complete.
 - All runs use one CPU type (`constraint: epyc`), one core and the same instances and limits per problem.
@@ -108,7 +108,7 @@ A run keeps the settings it was created with. It refuses to continue with change
     seos/agents.py      Claude Code calls                seos/transport.py   Slurm jobs
     seos/governance.py  limits of the plan, issue list   seos/outbox.py      what the two sides hand in
     seos/trial.py       what a test match may run        seos/lab_tool.py    the tool the agents see
-    seos/classes/       the four problem classes: schema, checker, objective, reference
+    seos/classes/       the three problem classes: schema, checker, objective, reference
     seos/worker/        on the compute node: main.py, host.py (trusted), child.py (inside the sandbox)
     config/             default.yaml (settings), sealed.yaml (held-out classes; agents never see it)
     prompts/            fixed roles and beliefs of the three agents

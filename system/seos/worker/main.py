@@ -101,8 +101,7 @@ def make_reference(prob, inst):
 
 def run_match(prob, alg, inst, seed):
     cls, factor = REGISTRY[prob["class"]], TIERS[prob["tier"]]
-    longest = (cls.wall_limit if cls.KIND == "blackbox" else cls.budget)(inst, factor)
-    if time.time() + longest > END + 60:                   # would be cut off half-way: do not start
+    if time.time() + cls.budget(inst, factor) > END + 60:                   # would be cut off half-way: do not start
         raise NotRun("not enough time left in this round")
     return host.run(alg["code"], prob["class"], inst, prob["tier"], seed)
 
@@ -160,11 +159,11 @@ def match(pool, b):
         mine = [r for r in runs if (r[1], r[3]) == k]
         found = [r[4]["objective"] for r in mine if r[4]["status"] == "ok"]
         solver = refs[k].get("reference")                  # None if the reference solver ran out of time
-        ref, source, blackbox = solver, "solver", REGISTRY[probs[k[0]]["class"]].KIND == "blackbox"
-        if not blackbox and found and solver is not None and min(found) < solver * (1 - 1e-9):
+        ref, source = solver, "solver"
+        if found and solver is not None and min(found) < solver * (1 - 1e-9):
             ref, source = min(found), "best_found"
         for ev, p, a, i, r in mine:
-            if r["status"] == "ok" and solver is None and not blackbox:
+            if r["status"] == "ok" and solver is None:
                 r |= {"status": "no_reference", "error": "not scored, no reference: " + refs[k].get("error", "")[-300:]}
             elif r["status"] == "ok":
                 r |= host.gaps(r, ref)

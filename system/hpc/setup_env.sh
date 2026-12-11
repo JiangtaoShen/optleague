@@ -18,7 +18,7 @@ PY=$W/env/bin/python3.12
 chmod u+x "$PY"
 "$PY" -m pip install -q --no-cache-dir --disable-pip-version-check --break-system-packages \
       --only-binary :all: -r "$HOME/seos/requirements.txt"
-"$PY" -c "import sys, numpy, scipy, numba, pyvrp, ioh, elkai; print('env ok', sys.version)"
+"$PY" -c "import sys, numpy, scipy, numba, pyvrp, elkai; print('env ok', sys.version)"
 tar czf "$HOME/seos/env.tmp" -C "$W" env
 mv "$HOME/seos/env.tmp" "$HOME/seos/env.tar.gz"
 ls -l "$HOME/seos/env.tar.gz"

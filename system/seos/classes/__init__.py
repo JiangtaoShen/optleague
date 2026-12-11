@@ -1,7 +1,7 @@
 """Trusted problem-class definitions: instance schema, checker, objective, reference."""
-from . import obpp, tsp, cvrp, bbob
+from . import obpp, tsp, cvrp
 
-REGISTRY = {m.CODE: m for m in (obpp, tsp, cvrp, bbob)}
+REGISTRY = {m.CODE: m for m in (obpp, tsp, cvrp)}
 GAP_CAP = 1.0
 TIERS = {"fast": 0.1, "standard": 1.0, "extended": 10.0}
 

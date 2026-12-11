@@ -11,15 +11,13 @@ import tempfile
 import threading
 import time
 
-import numpy as np
-
 from seos.classes import GAP_CAP, REGISTRY, TIERS, relative_gap
 
 CHILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "child.py")
 STARTUP_S = 30.0
 MEM_BYTES = 4 * 1024**3
-MAX_MSG = {"blackbox": 64 * 1024**2}                   # batches of points are large; all other messages are not
-HIDDEN = ("elkai", "_elkai", "pyvrp", "ioh")           # reference solvers and benchmark code, not for the entries
+MAX_MSG = 4 * 1024**2
+HIDDEN = ("elkai", "_elkai", "pyvrp")                  # reference solvers, not for the entries
 LOOKS = 200                                            # reports scored per run at most, evenly spread
 SANDBOX = os.environ.get("SEOS_SANDBOX", "bwrap")      # "none" only for trusted code in local tests
 
@@ -73,8 +71,8 @@ def syscall_filter():
 class Session:
     """One sandboxed process running one untrusted file. It is killed after life_s, whatever the host waits for."""
 
-    def __init__(self, code, life_s, max_msg=4 * 1024**2):
-        self.max_msg, self.box, self.news, self.marks, self.at = max_msg, collections.deque(), threading.Condition(), (), 0.0
+    def __init__(self, code, life_s):
+        self.box, self.news, self.marks, self.at = collections.deque(), threading.Condition(), (), 0.0
         self.dir = tempfile.mkdtemp(prefix="seos_")
         shutil.copy(CHILD, os.path.join(self.dir, "child.py"))
         with open(os.path.join(self.dir, "entry.py"), "w", encoding="utf-8") as fh:
@@ -103,7 +101,7 @@ class Session:
                 if len(head) < 4:
                     break
                 n = struct.unpack(">I", head)[0]
-                if n > self.max_msg:
+                if n > MAX_MSG:
                     break
                 self._deliver(json.loads(self.p.stdout.read(n)))
         except (ValueError, OSError, RecursionError):
@@ -174,8 +172,8 @@ class Session:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
-def open_session(code, life_s, **options):
-    s = Session(code, life_s, **options)
+def open_session(code, life_s):
+    s = Session(code, life_s)
     try:
         return s.__enter__(), s
     except RunError:
@@ -206,9 +204,6 @@ def reference(class_code, inst, tier, time_left=math.inf):
 
 
 def gaps(result, ref):
-    """Black-box runs carry their score already; the others are measured against the reference."""
-    if "gap" in result:
-        return {}
     return {g: GAP_CAP if result[o] is None else relative_gap(result[o], ref)
             for g, o in (("gap", "objective"), ("gap10", "objective10"), ("gap50", "objective50"))}
 
@@ -216,11 +211,9 @@ def gaps(result, ref):
 def run(code, class_code, inst, tier, seed):
     """One run: objective after 10, 50 and 100 % of the budget, and the time used."""
     cls, factor = REGISTRY[class_code], TIERS[tier]
-    life = (cls.wall_limit if cls.KIND == "blackbox" else cls.budget)(inst, factor)
-    entered, s = open_session(code, life, **({"max_msg": MAX_MSG[cls.KIND]} if cls.KIND in MAX_MSG else {}))
+    entered, s = open_session(code, cls.budget(inst, factor))
     try:
-        return {"solve": _solve, "online": _online, "blackbox": _blackbox}[cls.KIND](
-            s, cls, inst, factor, seed)
+        return {"solve": _solve, "online": _online}[cls.KIND](s, cls, inst, factor, seed)
     finally:
         s.__exit__()
 
@@ -281,44 +274,3 @@ def _online(s, cls, inst, factor, seed):
             bins[b] -= item
     n = float(len(bins))
     return {"objective": n, "objective10": n, "objective50": n, "time_s": time.perf_counter() - start, "note": None}
-
-
-def _blackbox(s, cls, inst, factor, seed):
-    problem, optimum = cls.build(inst)
-    total, dim = cls.budget(inst, factor), int(inst["dim"])
-    s.send({"kind": "blackbox", "dim": dim, "lb": -5.0, "ub": 5.0, "budget": total, "seed": seed})
-    start = time.perf_counter()
-    deadline, best, used, marks, note = start + cls.wall_limit(inst, factor), math.inf, 0, {}, None
-    while used < total:
-        try:
-            m = s.recv(deadline)
-        except RunError as e:
-            if not used:
-                raise
-            note = str(e)
-            break
-        if m is None:
-            note = "stopped at wall-clock limit"
-            break
-        if m.get("type") == "done":
-            break
-        x = np.asarray(m.get("value"), dtype=float)
-        if x.ndim != 2 or x.shape[1] != dim or not np.all(np.isfinite(x)):
-            raise RunError("f() needs finite points of shape (dim,) or (m, dim)")
-        x = x[:total - used]
-        inside = np.all(np.abs(x) <= 5.0, axis=1)
-        y = np.array([float(problem(list(p))) for p in x])
-        for yi, ok in zip(y, inside):        # points outside the box are evaluated but do not score
-            used += 1
-            if ok:
-                best = min(best, yi)
-            for frac in (0.1, 0.5):
-                if frac not in marks and used >= frac * total:
-                    marks[frac] = best
-        if used < total:
-            s.send({"y": y.tolist()})
-    if not used:
-        raise RunError("f() was never called")
-    return {"gap": cls.score(best, optimum), "gap10": cls.score(marks.get(0.1, best), optimum),
-            "gap50": cls.score(marks.get(0.5, best), optimum), "objective": float(best),
-            "time_s": time.perf_counter() - start, "note": note}

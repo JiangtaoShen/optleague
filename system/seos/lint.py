@@ -8,7 +8,7 @@ from .classes import REGISTRY, TIERS
 from .library import code_hash
 
 ENTRY_POINT = {("problem", None): ("generate", ast.FunctionDef), ("algorithm", "solve"): ("solve", ast.FunctionDef),
-               ("algorithm", "online"): ("Packer", ast.ClassDef), ("algorithm", "blackbox"): ("optimize", ast.FunctionDef)}
+               ("algorithm", "online"): ("Packer", ast.ClassDef)}
 ALLOWED_IMPORTS = {"numpy", "scipy", "numba", "math", "random", "time", "heapq", "bisect", "itertools", "functools",
                    "collections", "operator", "dataclasses", "typing", "statistics", "__future__"}
 BANNED_ATTRIBUTES = {"sys", "_sys", "os", "_os", "builtins", "importlib", "import_module", "subprocess"}   # reachable through others

@@ -66,13 +66,6 @@ def main():
                 elif b < n:
                     residuals[b] -= item
                 send({"type": "bin", "value": b})
-        elif kind == "blackbox":
-            def f(x):
-                x = np.asarray(x, dtype=float)
-                send({"type": "x", "value": np.atleast_2d(x).tolist()})
-                y = recv()["y"]
-                return np.asarray(y) if x.ndim == 2 else y[0]
-            mod.optimize(f, job["dim"], job["lb"], job["ub"], job["budget"], job["seed"])
         send({"type": "done"})
     except SystemExit:
         pass

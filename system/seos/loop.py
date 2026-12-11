@@ -22,7 +22,7 @@ from .transport import ClusterUnavailable, JobFailed
 from .trial import SEED_BELOW, ExperimentDesk, TrialDesk
 
 log = logging.getLogger("seos")
-FORMAT = 2                      # of the state; a run of another format cannot be continued
+FORMAT = 3                      # of the state; a run of another format cannot be continued
 STAGES = ("plan", "write", "admit", "play")
 RETRY_AGENT_S = 30
 LEAST_JOB_S = 100

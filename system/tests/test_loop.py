@@ -49,7 +49,7 @@ def archived(s, t):
 def test_two_rounds(setup):
     make, agents = setup
     s = make()
-    assert len(s.rows) == 8 and all(r["status"] == "ok" for r in s.rows), s.rows
+    assert len(s.rows) == 6 and all(r["status"] == "ok" for r in s.rows), s.rows
     rec = play_round(s)
     assert rec["plan"]["generation_minutes"] == 16                       # kept within the limits
     assert rec["first_check_failures"]["problem"]["windows"] == [NOT_ACCEPTED]
@@ -103,7 +103,7 @@ def test_each_side_keeps_its_own_library(setup):
     s = make()
     play_round(s)
     lib, out = s.lib["algorithm"], s.side["algorithm"] / "outbox"
-    old, bad, good = (next(i for i, c in lib.cards.items() if c["mode"] == "seed" and x in i) for x in ("TSP", "OBPP", "BBOB"))
+    old, bad, good = (next(i for i, c in lib.cards.items() if c["mode"] == "seed" and x in i) for x in ("TSP", "OBPP", "CVRP"))
     lib.update(bad, "test", status="rejected")
     lib.update(good, "test", status="published")
     prb = next(iter(s.lib["problem"].cards))
@@ -189,7 +189,7 @@ def test_snapshots_and_forks(setup, tmp_path):
     store = Store(tmp_path / "forked")
     store.fork(s.store, "hour-000")
     old = open_system(tmp_path / "forked", agents)
-    assert old.state["round"] == 1 and len(old.rows) == 8 and len(old.lib["algorithm"].cards) == 4
+    assert old.state["round"] == 1 and len(old.rows) == 6 and len(old.lib["algorithm"].cards) == 3
     assert old.store.spent()["usd"] == 0
     play_round(old)
     assert old.state["round"] == 2 and s.state["round"] == 2
@@ -201,13 +201,13 @@ def test_meta_agent_steers_the_round(setup):
     s = make()
     play_round(s)
     old = {side: next(i for i, c in s.lib[side].cards.items() if c["mode"] == "seed" and "TSP" in i) for side in s.lib}
-    other = next(i for i in s.lib["problem"].cards if "BBOB" in i)
+    other = next(i for i in s.lib["problem"].cards if "CVRP" in i)
     agents.plan = {"classes": ["RT.TSP", "XX", 5], "writers": ["algorithm"], "opponents": [old["problem"], old["algorithm"], other, "PRB-X", {}],
                    "requests": {"algorithm": ["beat the first algorithm", " ", 7, "b", "c", "d"], "problem": ["never asked"]}, "problem_roster": 0}
 
     def trouble(role, task):
         if role == "algorithm_generator" and task.startswith("# Round"):
-            assert "1. beat the first algorithm" in task and "### CN.BBOB" not in task and "never asked" not in task
+            assert "1. beat the first algorithm" in task and "### RT.CVRP" not in task and "never asked" not in task
             (s.side["algorithm"] / "outbox/replies.json").write_text(json.dumps([{"request": 1, "done": True, "note": "yes"}, {"request": "2"}, 3]))
     agents.trouble = trouble
     writers = len(agents.seen["problem_generator"])
@@ -226,7 +226,7 @@ def test_meta_agent_steers_the_round(setup):
     assert old["problem"] in seen["inbox/last_plan.yaml"]
     assert "note: 'yes'" in seen["inbox/replies.yaml"] and seen["inbox/replies.yaml"].count("no answer") == 2
     assert "algorithm" in seen["inbox/activity.csv"] and "2,problem,0,0,0,0,0,0,,paused" in seen["inbox/activity.csv"]
-    assert set(s.state["plan"]["classes"]) == {"RT.CVRP", "CN.BBOB"}     # no usable choice: those that waited longest
+    assert set(s.state["plan"]["classes"]) == {"RT.CVRP", "PK.OBPP"}     # no usable choice: those that waited longest
 
 
 def test_meta_agent_is_sent_back_once(setup):

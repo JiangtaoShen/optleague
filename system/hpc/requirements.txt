@@ -2,6 +2,5 @@ numpy==2.5.5
 scipy==1.18.1
 numba==0.68.1
 pyvrp==0.14.1
-ioh==0.4.2
 elkai==2.0.1
 pytest==9.2.0

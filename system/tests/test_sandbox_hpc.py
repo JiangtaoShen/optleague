@@ -70,7 +70,7 @@ def test_reference_solvers_are_hidden():
             "    files = [os.path.join(d, f) for d, _, names in os.walk('/env/lib') for f in names]\n"
             "    assert len(files) > 1000\n"
             "    raise SystemError('FOUND' + str([f for f in files if os.path.isfile(f) and os.path.getsize(f) and\n"
-            "                                     any(x in f.split('site-packages')[-1].lower() for x in ('/elkai', '/_elkai', '/pyvrp', '/ioh'))]))")
+            "                                     any(x in f.split('site-packages')[-1].lower() for x in ('/elkai', '/_elkai', '/pyvrp'))]))")
     with pytest.raises(host.RunError) as e:
         host.generate(code, "RT.TSP", 1)
     assert "FOUND[]" in str(e.value), str(e.value)

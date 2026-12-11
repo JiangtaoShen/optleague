@@ -10,7 +10,7 @@ from seos.worker import host
 
 ROOT = pathlib.Path(__file__).parents[1] / "seeds"
 PAIRS = [("PK.OBPP", "obpp_weibull", "obpp_bestfit"), ("RT.TSP", "tsp_uniform", "tsp_nn2opt"),
-         ("RT.CVRP", "cvrp_uniform", "cvrp_savings"), ("CN.BBOB", "bbob_mixed", "bbob_de")]
+         ("RT.CVRP", "cvrp_uniform", "cvrp_savings")]
 
 
 def test_ids():
