@@ -1,4 +1,5 @@
-"""The generators' only tool besides file access: an MCP server that passes trial requests to the round loop.
+"""The agents' only tool besides file access: an MCP server that passes requests for test matches to the round loop.
+Generators get `trial`, the Meta-Agent gets `experiment`.
 
 It holds no rights of its own: it writes the request into a spool folder the agent cannot see and waits for the
 answer. What may run is decided in trial.py. Standard library only.
@@ -10,7 +11,7 @@ import sys
 import threading
 import time
 
-TOOL = {
+TRIAL = {
     "name": "trial",
     "description": "Test drafts on the cluster before you submit them. Each entry plays the other side's previous entries "
                    "of its class on fresh instances. Returns gaps, run times and errors. Takes about 1 to 3 minutes.",
@@ -23,6 +24,20 @@ TOOL = {
             "opponents": {"type": "array", "items": {"type": "string"},
                           "description": "optional: full IDs from inbox/opponent/; default: all of the same class"}},
         "required": ["entries"]}}
+EXPERIMENT = {
+    "name": "experiment",
+    "description": "Play a match of your own choice between entries of the two libraries, on fresh instances: every named problem "
+                   "against every named algorithm of the same class. Not counted as scores. Returns gaps per pair and the mean "
+                   "of each algorithm. Takes about 1 to 4 minutes.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "question": {"type": "string", "description": "what you want to find out, in one sentence; it is kept with the result"},
+            "problems": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "full IDs of problems"},
+            "algorithms": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "full IDs of algorithms"},
+            "instances": {"type": "integer", "minimum": 1, "description": "instances per problem; default 2"}},
+        "required": ["question", "problems", "algorithms"]}}
+TOOLS = {t["name"]: t for t in (TRIAL, EXPERIMENT)}
 OUT = threading.Lock()
 
 
@@ -41,7 +56,7 @@ def call(spool, number, msg):
     reply(msg["id"], result={"content": [{"type": "text", "text": answer.read_text(encoding="utf-8")}]})
 
 
-def main(spool):
+def main(spool, tool):
     number = 0
     for line in sys.stdin:
         if not line.strip():
@@ -54,8 +69,8 @@ def main(spool):
             reply(msg["id"], result={"protocolVersion": msg["params"].get("protocolVersion", "2025-06-18"),
                                      "capabilities": {"tools": {}}, "serverInfo": {"name": "lab", "version": "1"}})
         elif method == "tools/list":
-            reply(msg["id"], result={"tools": [TOOL]})
-        elif method == "tools/call" and msg["params"].get("name") == "trial":
+            reply(msg["id"], result={"tools": [TOOLS[tool]]})
+        elif method == "tools/call" and msg["params"].get("name") == tool:
             number += 1
             threading.Thread(target=call, args=(spool, number, msg), daemon=True).start()
         elif method == "ping":
@@ -65,4 +80,4 @@ def main(spool):
 
 
 if __name__ == "__main__":
-    main(pathlib.Path(sys.argv[1]))
+    main(pathlib.Path(sys.argv[1]), sys.argv[2])

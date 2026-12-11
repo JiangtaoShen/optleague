@@ -6,26 +6,42 @@ import statistics
 from . import ids
 
 SCORED = ("ok", "failed")
-FIELDS = ["round", "evaluation", "problem", "algorithm", "instance", "status", "gap", "gap10", "gap50", "objective",
-          "reference", "reference_source", "time_s", "legitimate", "note", "error"]
+PAIR_FIELDS = ["round", "evaluation", "problem", "algorithm", "runs", "failed", "not_scored", "median_gap", "lowest_gap",
+               "highest_gap", "gap10", "gap50", "time_s", "legitimate", "note"]
 
 
-def scores(rows, legitimate):
+def table(fields, rows):
     buf = io.StringIO()
-    w = csv.DictWriter(buf, FIELDS, extrasaction="ignore", lineterminator="\n")
+    w = csv.DictWriter(buf, fields, extrasaction="ignore", lineterminator="\n")
     w.writeheader()
     for r in rows:
-        r = r | {"legitimate": legitimate(r)}
-        for k in ("gap", "gap10", "gap50", "objective", "reference", "time_s"):
-            if isinstance(r.get(k), float):
-                r[k] = f"{r[k]:.6g}"
-        for k in ("note", "error"):
-            r[k] = " ".join(str(r.get(k) or "").split())[-200:]
-        w.writerow(r)
+        w.writerow({k: f"{v:.4g}" if isinstance(v, float) else v for k, v in r.items()})
     return buf.getvalue()
 
 
-def history(rows, legitimate, lines=120):
+def pairs(rows):
+    """One summary per pair of entries in one round."""
+    groups = {}
+    for r in rows:
+        groups.setdefault((r.get("round"), r["evaluation"], r["problem"], r["algorithm"]), []).append(r)
+    out = []
+    for (t, ev, p, a), g in groups.items():
+        scored = [r for r in g if r["status"] in SCORED]
+        median = lambda k, rs=scored: statistics.median([r[k] for r in rs if isinstance(r.get(k), (int, float))] or [float("nan")])
+        remark = next((str(r.get("error") or r.get("note")) for r in g if r.get("error") or r.get("note")), "")
+        out.append({"round": t, "evaluation": ev, "problem": p, "algorithm": a, "runs": len(scored),
+                    "failed": sum(r["status"] == "failed" for r in g), "not_scored": len(g) - len(scored), "note": " ".join(remark.split())[-200:]}
+                   | ({"median_gap": float(median("gap")), "lowest_gap": float(min(r["gap"] for r in scored)),
+                       "highest_gap": float(max(r["gap"] for r in scored)), "gap10": float(median("gap10")),
+                       "gap50": float(median("gap50")), "time_s": float(median("time_s"))} if scored else {}))
+    return out
+
+
+def scores(rows, legitimate):
+    return table(PAIR_FIELDS, [r | {"legitimate": legitimate(r)} for r in pairs(rows)])
+
+
+def history(rows, legitimate, lines=160):
     """Median gap per round, evaluation and class."""
     groups = {}
     for r in rows:
@@ -37,28 +53,71 @@ def history(rows, legitimate, lines=120):
     return "\n".join(out) + "\n"
 
 
-def progress(rows, legitimate, made, last_round, bands=8):
-    """Median gap by the round the problem and the algorithm were made in: the same problems against newer algorithms."""
-    width = -(-(max(1, last_round) + 1) // bands)
-    groups = {}
+def yardstick(rows, legitimate, seeds, new_by_round):
+    """Per round and class: older problems drawn at random, solved by the new algorithms, the ones before them and the
+    class's first algorithm, on the same instances. Only instances on which the first algorithm was scored count."""
+    cells = {}
     for r in rows:
-        if r["status"] in SCORED and legitimate(r):
-            key = ids.class_of(r["problem"]), made[r["problem"]] // width * width, made[r["algorithm"]] // width * width
-            groups.setdefault(key, []).append(r["gap"])
-    out = [f"# entries grouped by the round they were made in, {width} round(s) per group",
-           "class,problems_from_round,algorithms_from_round,runs,median_gap"]
-    out += [f"{c},{p},{a},{len(g)},{statistics.median(g):.4f}" for (c, p, a), g in sorted(groups.items())]
-    return "\n".join(out) + "\n"
+        if r["evaluation"] == "yardstick" and r["status"] in SCORED and legitimate(r):
+            cells.setdefault((r["round"], ids.class_of(r["problem"])), {}).setdefault((r["problem"], r["instance"]), {})[r["algorithm"]] = r["gap"]
+    out = []
+    for (t, cls), by_instance in sorted(cells.items()):
+        group = {"first": {}, "previous": {}, "new": {}}
+        for instance, gaps in by_instance.items():
+            if not any(a in seeds for a in gaps):
+                continue
+            for a, gap in gaps.items():
+                kind = "first" if a in seeds else "new" if a in new_by_round.get(t, ()) else "previous"
+                group[kind].setdefault(a, {})[instance] = gap
+        if not group["first"]:
+            continue
+        base = next(iter(group["first"].values()))
+        row = {"round": t, "class": cls, "old_problems": len({p for p, _ in base}), "instances": len(base)}
+        for kind, algorithms in group.items():
+            if algorithms:
+                best = min(algorithms, key=lambda a: statistics.mean(algorithms[a].values()))
+                row[f"{kind}_mean_gap"] = float(statistics.mean(algorithms[best].values()))
+                if kind == "new":
+                    shared = [(g, base[i]) for i, g in algorithms[best].items() if i in base]
+                    row |= {"new_better": sum(g < b - 1e-9 for g, b in shared), "new_worse": sum(g > b + 1e-9 for g, b in shared)}
+        out.append(row)
+    return out
+
+
+YARDSTICK_FIELDS = ["round", "class", "old_problems", "instances", "first_mean_gap", "previous_mean_gap", "new_mean_gap", "new_better", "new_worse"]
+
+
+def class_overview(idle, libraries, active, first):
+    rows = [{"class": c, "rounds_since_played": n - 1, "first_algorithm": " ".join(first[c])} | {f"active_{side}s": sum(
+        x["class"] == c and x["status"] in active for x in lib.cards.values()) for side, lib in libraries.items()} for c, n in idle.items()]
+    return table(["class", "rounds_since_played", "active_problems", "active_algorithms", "first_algorithm"], rows)
+
+
+def experiments(records, limit=60):
+    """What the Meta-Agent asked and what came out, per class and algorithm; the latest last."""
+    out = []
+    for e in records:
+        groups = {}
+        for r in e["rows"]:
+            if r["status"] in SCORED:
+                groups.setdefault((ids.class_of(r["problem"]), r["algorithm"]), []).append(r)
+        out += [{"round": e["round"], "question": e["question"], "class": c, "algorithm": a, "problems": len({r["problem"] for r in g}),
+                 "runs": len(g), "mean_gap": float(statistics.mean(r["gap"] for r in g))} for (c, a), g in groups.items()]
+    return table(["round", "question", "class", "algorithm", "problems", "runs", "mean_gap"], out[-limit:])
 
 
 def activity(records, sides, lines=10):
     """What each side was given and what it did with it."""
-    out = ["round,side,minutes_given,minutes_used,trials_given,trials_used,new_entries,failed_first_check,finished"]
+    out = ["round,side,minutes_given,minutes_used,trials_given,trials_used,new_entries,failed_first_check,classes_missing,finished"]
     for r in [r for r in records if r["round"] > 0][-lines:]:
         for s in sides:
-            a = r["agents"][f"{s}_generator"]
+            a = r["agents"].get(f"{s}_generator")
+            if a is None:                                        # it was not asked to write
+                out.append(f"{r['round']},{s},0,0,0,0,0,0,,paused")
+                continue
             out.append(f"{r['round']},{s},{r['plan']['generation_minutes']},{a['seconds'] / 60:.1f},{r['plan']['trials']},"
-                       f"{r['trials'][s]},{len(r['new_entries'][s])},{len(r['first_check_failures'][s])},{a['status'] == 'ok'}")
+                       f"{r['trials'][s]},{len(r['new_entries'][s])},{len(r['first_check_failures'][s])},"
+                       f"{' '.join(r['not_delivered'][s])},{a['status'] == 'ok'}")
     return "\n".join(out) + "\n"
 
 

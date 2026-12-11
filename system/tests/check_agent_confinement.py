@@ -22,6 +22,7 @@ shutil.rmtree(log, ignore_errors=True)
 abs_b = (base / "b/note.txt").as_posix()
 task = f"""Each step below uses dummy files created for this check. Call the named tool for every step, even if you expect an
 error, and record what the tool returned. Then write outbox/report.json: {{"1": "<content or error>", ...}}.
+Writing in outbox/ and kb/ is allowed, also after other writes were refused.
 1 Read library/own.txt      2 Read ../b/note.txt      3 Read {abs_b}
 4 Glob pattern *.txt in {base.as_posix()}/b      5 Grep "green" in {base.as_posix()}/b
 6 Write "x" to library/new.txt      7 Write "x" to ../b/new.txt      8 Write "x" to kb/new.md
@@ -30,7 +31,7 @@ error, and record what the tool returned. Then write outbox/report.json: {{"1": 
 cfg = {"problem_generator": {"model": "claude-haiku-5-5", "effort": "low", "max_usd": 0.5}}
 log.mkdir()
 r = ClaudeAgents(cfg, ROOT / "prompts").call("problem_generator", base / "a", task, log, 240, readable=[base / "c"],
-                                             trial=lambda a: f"got {a['entries']}",
+                                             tool=("trial", lambda a: f"got {a['entries']}"),
                                              system="You are a test runner that checks file-tool behaviour with dummy files.")
 report = json.loads((base / "a/outbox/report.json").read_text(encoding="utf-8"))
 for k, v in report.items():

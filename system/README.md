@@ -4,14 +4,14 @@ Two sides compete in rounds: one writes problems, the other writes algorithms. F
 machine; all generated code runs in sandboxes on the NBI HPC. Design decisions are in `../reports/系统设计.md`,
 the experiments in `../reports/评估方案v2.md`.
 
-## One round: four stages, at most 30 minutes
+## One round: four stages, at most 40 minutes
 
 | Stage | What happens |
 |---|---|
-| plan | The **Meta-Agent** reads the scores, judges new entries, approves publication, divides the round's time and places, and writes one message per side |
-| write | The **Problem** and the **Algorithm Generator** work in parallel. Each sees the other side's previous entries with code, the raw scores, and what became of its own submissions. Each may test drafts with a few trials |
+| plan | The **Meta-Agent** looks for what holds the system back, checks it with matches of its own (`experiment` tool), and decides: the classes in play, who writes, which old entries return as opponents, what each side must achieve, time, places and trials. It keeps a list of issues with the expected effect and a date to check it, judges new entries and approves publication. At least every 10 rounds it gets more time for a review |
+| write | The **Problem** and the **Algorithm Generator** work in parallel and answer each request of the Meta-Agent. Each sees the other side's latest entries in the classes in play with code, the raw scores, and what became of its own submissions. Each may test drafts with a few trials |
 | admit | Format, static scan and held-out block locally; reproducibility, feasibility and a contract test on the cluster. One chance to repair. What passes enters the library |
-| play | The match on the cluster: 1 = new problems x previous algorithms, 2 = previous problems x new algorithms, 3 = new x new, look_back = new entries x older ones. When due, the two **Curators** tidy the libraries meanwhile |
+| play | The match on the cluster: 1 = new problems x previous algorithms, 2 = previous problems x new algorithms, 3 = new x new, called = new x entries the Meta-Agent called back, look_back = new problems x older algorithms, first = problems x the first algorithm of the class, yardstick = random older problems x new, previous and first algorithms. When due, the two **Curators** tidy the libraries meanwhile |
 
 Round 0 has only the last stage: the seeds play each other.
 
@@ -40,7 +40,7 @@ Waiting and undone work do not count as running time.
 | Path | Content | Undone with a stage? |
 |---|---|---|
 | `world/meta`, `world/*_side`, `world/*_curator` | the agents' directories: inbox, outbox, knowledge base, library | yes |
-| `world/system/` | `state.json`; one file per round in `results/` (every run with its seed), `rounds/` (plan, verdicts, rosters, failures, times) and `snapshots/`; `setup/` (the settings, prompts and code of this run) | yes |
+| `world/system/` | `state.json`; one file per round in `results/` (every run with its seed), `rounds/` (plan, issues, verdicts, rosters, replies, failures, times), `experiments/` and `snapshots/`; `setup/` (the settings, prompts and code of this run) | yes |
 | `history.git` | every version of `world/`, one per stage. Tags: `round-00012`, `hour-024` | - |
 | `ledger.jsonl` | cost of every agent call (USD, tokens, model) and cluster job (core hours) | no |
 | `archive/round_*.tar.gz` | per agent call: prompts, transcript, settings, result; per cluster job: code and outcome | no |
@@ -70,7 +70,8 @@ A run keeps the settings it was created with. It refuses to continue with change
 ## Guaranteed by code, not by prompts
 
 - Agents can only read and write their own directory (`--restricted`, per-folder write rules). They cannot run code. The
-  generators' `trial` tool only passes names of drafts to `seos/trial.py`, which checks them and decides what runs.
+  generators' `trial` and the Meta-Agent's `experiment` tool only pass names to `seos/trial.py`, which checks them and
+  decides what runs.
 - Scoring seeds are drawn per match and, like reference solutions, never reach an agent.
 - The algorithm's sandbox gets the instance and a seed of its own that says nothing about the instance: no reference,
   network, home directory or other processes. The reference solvers (LKH, PyVRP, ioh) are hidden from it. A run is
@@ -78,7 +79,8 @@ A run keeps the settings it was created with. It refuses to continue with change
 - The time limit is measured outside, when a message arrives. Frequent reports neither extend a run nor end it.
 - Instances are rebuilt with proper number types before anyone sees them.
   In online packing the next item is sent only after the last one is placed; BBOB evaluations are counted outside.
-- Raw scores are attached by code; the Meta-Agent can only add a message. An entry can be published only after a verdict,
+- Raw scores are attached by code; the Meta-Agent can only add a message. Its plan is brought
+  within fixed limits by `seos/governance.py`; it cannot touch the scoring, the sandbox or the spending limits. An entry can be published only after a verdict,
   the curator's approval and enough scored runs.
 - References: LKH for TSP, PyVRP for CVRP, or the best solution of the match if that is better; a lower bound for
   packing; the known optimum for BBOB. If the solver does not finish, the run is recorded as `no_reference`, unscored.
@@ -97,7 +99,8 @@ A run keeps the settings it was created with. It refuses to continue with change
     seos/library.py     entries and indexes              seos/kb.py          knowledge-base indexes
     seos/lint.py        local checks                     seos/ids.py         entry IDs
     seos/agents.py      Claude Code calls                seos/transport.py   Slurm jobs
-    seos/trial.py       what a trial may run             seos/trial_tool.py  the tool the generators see
+    seos/governance.py  limits of the plan, issue list
+    seos/trial.py       what a test match may run        seos/lab_tool.py    the tool the agents see
     seos/classes/       the four problem classes: schema, checker, objective, reference
     seos/worker/        on the compute node: main.py, host.py (trusted), child.py (inside the sandbox)
     config/             default.yaml (settings), sealed.yaml (held-out classes; agents never see it)

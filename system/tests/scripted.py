@@ -38,10 +38,11 @@ class Scripted:
 
     def __init__(self):
         self.seen, self.verdicts, self.publish, self.trials, self.calls = {}, [], [], {}, []
+        self.plan, self.experiments, self.results = {}, [], []           # added to plan.json; asked of the tool; its answers
         self.trouble = lambda role, task: None
         self.up = lambda: True                                           # the answer to the question whether the service works
 
-    def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), trial=None, system=None):
+    def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), tool=None, system=None):
         cwd, out = pathlib.Path(cwd), pathlib.Path(cwd) / "outbox"
         if task.startswith("Reply"):
             return AgentResult("ok" if self.up() else "unavailable", 0.1)
@@ -53,16 +54,17 @@ class Scripted:
         result = self.trouble(role, task)
         if result:
             return result
-        if role == "meta":
+        if role.startswith("meta"):
+            self.results = [tool[1](x) for x in self.experiments]
             (out / "plan.json").write_text(json.dumps({
                 "generation_minutes": 99, "instances_per_problem": 1, "third_evaluation": True, "curate": True,
-                "reasons": "test", "verdicts": self.verdicts, "publish": self.publish}))
+                "classes": ["PK.OBPP", "RT.TSP"], "reasons": "test", "verdicts": self.verdicts, "publish": self.publish} | self.plan))
             (out / "to_problem_side.md").write_text("hello problems")
         elif task.startswith("# Repair"):
             if role == "algorithm_generator":
-                draft(out, "broken", "RT.TSP", ALG, "algorithm")
+                draft(out, "broken", "RT.TSP", ALG + f"# {len(self.calls)}\n", "algorithm")      # new code every round
         elif role == "problem_generator":
-            draft(out, "small", "RT.TSP", TSP % 30, "problem")
+            draft(out, "small", "RT.TSP", TSP % 30 + f"# {len(self.calls)}\n", "problem")
             draft(out, "windows", "RT.CVRP", "# time windows\n" + TSP % 9, "problem")
             first = sorted(p.name for p in (cwd / "library").glob("PK/OBPP/PRB*"))[0]
             (out / "roster.json").write_text(json.dumps([
@@ -73,7 +75,7 @@ class Scripted:
             (out / "roster.json").write_text(json.dumps([{"mode": "create", "dir": "broken"}]))
             own = sorted(p.name for p in (cwd / "library").glob("RT/TSP/ALG*"))[0]
             draft(out, "good", "RT.TSP", ALG + "# v2\n", "algorithm")
-            self.trials = {k: trial(v) for k, v in {
+            self.trials = {k: tool[1](v) for k, v in {
                 "ran": {"entries": ["broken", "good", own]}, "outside": {"entries": ["../inbox"]},
                 "foreign": {"entries": ["good"], "opponents": ["PRB-RT-TSP-000099-X"]}, "junk": "x"}.items()}
         else:

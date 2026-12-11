@@ -5,6 +5,8 @@ from .common import finite_array, is_int, require_fields, vrp_reference
 
 CODE, NAME, KIND = "RT.CVRP", "Capacitated VRP", "solve"
 REFERENCE_USES_ALL_TIME = True
+SCALE = ("0.05 = routes 5 % longer than the reference. Savings without local search reach about 0.05, a good solver stays below "
+         "0.01, so 0.03 is far from solved.")
 MAX_N = 1001
 
 INTERFACE = """\

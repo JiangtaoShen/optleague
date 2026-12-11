@@ -7,6 +7,7 @@ from .common import finite_array, is_int, require_fields
 
 CODE, NAME, KIND = "CN.BBOB", "Black-box continuous optimisation (MA-BBOB)", "blackbox"
 REFERENCE_USES_ALL_TIME = False
+SCALE = ("0.5 = half of the 51 precision targets not reached. This is not a relative error: do not compare it with other classes.")
 MAX_DIM = 40
 TARGETS = np.logspace(2, -8, 51)
 

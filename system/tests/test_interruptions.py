@@ -50,7 +50,7 @@ class Flaky(Local):
         self.faults, self.count = faults, {}
 
     def run(self, key, bundle, *a, **k):
-        kind = {"c": "check", "m": "match", "t": "trial"}[key[6]]
+        kind = {"c": "check", "m": "match", "t": "trial", "x": "experiment"}[key[6]]
         self.count[kind] = self.count.get(kind, 0) + 1
         fault = self.faults.get((kind, self.count[kind]))
         if fault:
@@ -181,6 +181,7 @@ def test_the_second_attempt_fits_into_the_round(setup, tmp_path):
     """A match job that dies after some minutes is repeated with the time that is left."""
     make, _ = setup
     s = make()
+    s.cfg["minutes"]["match_longest"] = 99                               # only the round's end counts here
     limits = []
 
     class Dies(Local):

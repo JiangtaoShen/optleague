@@ -10,8 +10,8 @@ import pytest
 import yaml
 
 from scripted import ALG, README, Scripted, open_system
-from seos import ids, kb, lint, loop, views
-from seos.agents import read_transcript, trial_tool
+from seos import governance, ids, kb, lint, loop, views
+from seos.agents import lab_tool, read_transcript
 from seos.files import read_jsonl
 from seos.lint import NOT_ACCEPTED, check_draft
 from seos.store import Store
@@ -56,7 +56,7 @@ def test_two_rounds(setup):
     assert "tour must be" in str(rec["first_check_failures"]["algorithm"]["broken"])
     assert len(rec["rosters"]["problem"]) == 2 and len(rec["rosters"]["algorithm"]) == 1     # the repaired entry is in
     evaluations = {(ids.class_of(r["problem"]), r["evaluation"]) for r in s.rows if r["round"] == 1}
-    assert evaluations == {("RT.TSP", "1"), ("RT.TSP", "2"), ("RT.TSP", "3"), ("PK.OBPP", "1")}
+    assert evaluations == {("RT.TSP", "1"), ("RT.TSP", "2"), ("RT.TSP", "3"), ("RT.TSP", "first"), ("PK.OBPP", "1")}
 
     for side, opp in (("algorithm", "PRB"), ("problem", "ALG")):         # symmetric visibility, with code
         seen = agents.seen[f"{side}_generator"][0]
@@ -108,9 +108,6 @@ def test_feedback_reaches_the_right_agent(setup):
     s.step()                                                             # play
     look = [r for r in s.rows if r["round"] == 2 and r["evaluation"] == "look_back"]
     assert look and {ids.class_of(r["problem"]) for r in look} <= {"RT.TSP", "PK.OBPP"}
-    s.step()
-    progress = agents.seen["meta"][-1]["inbox/progress.csv"]
-    assert "RT.TSP,0,0," in progress and "RT.TSP,0,1," in progress
 
 
 def test_trials_accounts_archive(setup):
@@ -163,9 +160,149 @@ def test_snapshots_and_forks(setup, tmp_path):
     assert old.state["round"] == 2 and s.state["round"] == 2
 
 
+def test_meta_agent_steers_the_round(setup):
+    """Classes, a pause, opponents called back and requests all take effect, and the sides' answers come back."""
+    make, agents = setup
+    s = make()
+    play_round(s)
+    old = {side: next(i for i, c in s.lib[side].cards.items() if c["mode"] == "seed" and "TSP" in i) for side in s.lib}
+    other = next(i for i in s.lib["problem"].cards if "BBOB" in i)
+    agents.plan = {"classes": ["RT.TSP", "XX", 5], "writers": ["algorithm"], "opponents": [old["problem"], old["algorithm"], other, "PRB-X", {}],
+                   "requests": {"algorithm": ["beat the first algorithm", " ", 7, "b", "c", "d"], "problem": ["never asked"]}, "problem_roster": 0}
+
+    def trouble(role, task):
+        if role == "algorithm_generator" and task.startswith("# Round"):
+            assert "1. beat the first algorithm" in task and "### CN.BBOB" not in task and "never asked" not in task
+            (s.side["algorithm"] / "outbox/replies.json").write_text(json.dumps([{"request": 1, "done": True, "note": "yes"}, {"request": "2"}, 3]))
+    agents.trouble = trouble
+    writers = len(agents.seen["problem_generator"])
+    rec = play_round(s)
+    assert rec["plan"]["classes"] == ["RT.TSP"] and rec["plan"]["problem_roster"] == 1
+    assert rec["called"] == {"problem": [old["problem"]], "algorithm": [old["algorithm"]]}
+    assert len(agents.seen["problem_generator"]) == writers and rec["rosters"]["problem"] == [] and rec["new_entries"]["problem"] == []
+    assert s.state["fielded"]["problem"]["RT.TSP"] and s.state["fielded"]["problem"]["PK.OBPP"]        # a pause loses nothing
+    rows = [r for r in s.rows if r["round"] == 2]
+    assert {ids.class_of(r["problem"]) for r in rows} == {"RT.TSP"}
+    assert any(r["evaluation"] == "called" and r["problem"] == old["problem"] for r in rows)
+    assert any(k.startswith(f"inbox/opponent/{old['problem']}") for k in agents.seen["algorithm_generator"][-2])
+    agents.trouble, agents.plan = lambda role, task: None, {"classes": "x"}
+    s.step()
+    seen = agents.seen["meta"][-1]
+    assert old["problem"] in seen["inbox/last_plan.yaml"]
+    assert "note: 'yes'" in seen["inbox/replies.yaml"] and seen["inbox/replies.yaml"].count("no answer") == 2
+    assert "algorithm" in seen["inbox/activity.csv"] and "2,problem,0,0,0,0,0,0,,paused" in seen["inbox/activity.csv"]
+    assert set(s.state["plan"]["classes"]) == {"RT.CVRP", "CN.BBOB"}     # no usable choice: those that waited longest
+
+
+def test_meta_agent_is_sent_back_once(setup):
+    """It may not skip the verdicts or a check that is due; what it has saved stays."""
+    make, agents = setup
+    s = make()
+    agents.plan = {"issues": [{"symptom": "a", "action": "b", "check_round": 2}]}
+    assert "meta_again" not in play_round(s)["agents"]                   # nothing to judge, nothing due
+    agents.plan, calls = {}, len(agents.seen["meta"])
+    rec = play_round(s)
+    first, second = agents.seen["meta"][calls:]
+    assert second["task"].startswith("# You stopped") and "due for I-001" in second["task"] and "verdicts on" in second["task"]
+    assert "outbox/plan.json" in second and "meta_again" in rec["agents"]
+    fair = [{"id": i, "legitimate": True, "reason": "x"} for side in s.lib for i, c in s.lib[side].cards.items() if i not in s.state["judged"]]
+    agents.verdicts, agents.plan = fair, {"issues": [{"id": "I-001", "status": "solved", "result": "yes"}]}
+    assert "meta_again" not in play_round(s)["agents"] and s.state["issues"]["closed"]
+
+
+def test_missing_class_is_reported_not_fatal(setup):
+    """A side that ignores a class in play, or fields a class that is not, hears of it; the class keeps its opponents."""
+    make, agents = setup
+    s = make()
+    agents.plan = {"classes": ["RT.CVRP", "PK.OBPP"]}
+    rec = play_round(s)
+    assert rec["not_delivered"] == {"problem": ["RT.CVRP"], "algorithm": ["PK.OBPP", "RT.CVRP"]}
+    assert "not in play" in str(rec["first_check_failures"]["problem"]["small"]) and rec["rosters"]["algorithm"] == []
+    agents.plan = {"classes": ["RT.TSP"]}
+    play_round(s)
+    assert {r["evaluation"] for r in s.rows if r["round"] == 2} >= {"1", "2"}
+
+
+def test_experiments_and_reviews(setup):
+    make, agents = setup
+    s = make()
+    p, a = (next(i for i in s.lib[side].cards if "TSP" in i) for side in ("problem", "algorithm"))
+    ask = {"question": "does the seed hold?", "problems": [p], "algorithms": [a], "instances": 1}
+    agents.experiments = [ask, ask | {"question": ""}, ask | {"problems": ["PRB-RT-TSP-000099-X"]}, ask | {"algorithms": []}, "x",
+                          ask | {"instances": 99}, ask]
+    agents.plan = {"review_next": True}
+    rec = play_round(s)
+    ran = agents.results
+    assert f"# {a}: mean gap" in ran[0] and "best or equal best on 1" in ran[0] and "Experiments left: 1" in ran[0]
+    assert all("not counted" in x for x in ran[1:5]) and "over 4 runs" in ran[5] and "no experiments left" in ran[6]
+    assert rec["experiments"] == 2 and not any(r["evaluation"] == "experiment" for r in s.rows)
+    assert not rec["review"] and "review round" not in agents.seen["meta"][-1]["task"]
+    agents.experiments, agents.plan = [], {}
+    rec = play_round(s)
+    seen = agents.seen["meta_review"][-1]
+    assert rec["review"] and s.state["last_review"] == 2 and "This is a review round" in seen["task"]
+    assert "does the seed hold?" in seen["inbox/experiments.csv"] and "meta" in rec["agents"]
+    assert not play_round(s)["review"]
+    s.state["last_review"] = s.state["round"] - 10
+    assert play_round(s)["review"]
+    assert "Not played for a long time" not in seen["task"]
+    s.state["round"] += 5
+    s.step()
+    assert re.search(r"Not played for a long time:.* RT.CVRP \(9 rounds\)", agents.seen["meta"][-1]["task"])
+
+
+def test_opponents_in_either_form():
+    assert governance.opponents({"opponents": ["a", 1, {}]}) == ["a"]
+    assert governance.opponents({"opponents": {"problem": ["a"], "algorithm": ["b", None], "x": "c"}}) == ["a", "b"]
+    assert governance.opponents({"opponents": "a"}) == governance.opponents({}) == []
+
+
+def test_issue_list():
+    new = {"symptom": "only one class", "action": "play all", "check_round": 500}
+    issues, changes = governance.update_issues({"open": [], "closed": [], "count": 0}, {"issues": [
+        new, {"symptom": "no action"}, 5, {"id": "I-009", **new}, {**new, "check_round": True}]}, 7, 12)
+    assert [i["id"] for i in issues["open"]] == ["I-001", "I-002"] == [c["id"] for c in changes]
+    assert issues["open"][0]["check_round"] == 37 and issues["open"][1]["check_round"] == 12
+    issues, _ = governance.update_issues(issues, {"issues": [{"id": "I-001", "status": "solved"}]}, 8, 12)
+    assert len(issues["open"]) == 2                              # closed only with a result
+    issues, changes = governance.update_issues(issues, {"issues": [{"id": "I-001", "status": "solved", "result": "gap halved"}, *[new] * 20]}, 9, 3)
+    assert [i["id"] for i in issues["closed"]] == ["I-001"] and issues["closed"][0]["closed_round"] == 9
+    assert [i["id"] for i in issues["open"]] == ["I-002", "I-003", "I-004"] and len(changes) == 3
+    for t in range(10, 40):
+        issues, _ = governance.update_issues(issues, {"issues": [{"id": i["id"], "status": "dropped", "result": "x"} for i in issues["open"]] + [new]}, t, 3)
+    assert len(issues["closed"]) == 12 and issues["count"] == 34 and issues["closed"][-1]["closed_round"] == 39
+
+
+def test_yardstick_compares_on_the_same_instances():
+    p, seed, prev, best, weak = "PRB-RT-TSP-000001-X", "S", "P", "N1", "N2"
+    row = lambda a, i, gap, ev="yardstick", status="ok": {"round": 4, "evaluation": ev, "problem": p, "algorithm": a, "instance": i, "status": status, "gap": gap}
+    rows = [row(seed, 0, .2), row(seed, 1, .4), row(prev, 0, .1), row(prev, 1, .3), row(best, 0, .1), row(best, 1, .5),
+            row(weak, 0, .9), row(weak, 1, 1.0, status="failed"), row(best, 2, 0.0), row(seed, 0, 1.0, "1"), row(seed, 2, None, status="no_reference")]
+    (out,) = views.yardstick(rows, lambda r: True, {seed}, {4: {best, weak}})
+    assert out["instances"] == 2 and abs(out["first_mean_gap"] - .3) < 1e-9 and abs(out["previous_mean_gap"] - .2) < 1e-9
+    assert abs(out["new_mean_gap"] - .3) < 1e-9 and (out["new_better"], out["new_worse"]) == (1, 1)     # instance 2 has no comparison
+
+
+def test_yardstick_in_a_run(setup):
+    make, agents = setup
+    s = make()
+    for _ in range(3):
+        play_round(s)
+    s.step()
+    assert re.search(r"\n3,RT.TSP,\d+,\d+,0\.", agents.seen["meta"][-1]["inbox/yardstick.csv"])
+    assert agents.seen["algorithm_generator"][-1]["inbox/yardstick.csv"].startswith("round,class")
+
+
+def test_emptied_notes_are_deleted(tmp_path):
+    (tmp_path / "failures").mkdir()
+    (tmp_path / "failures/a.md").write_text(" \n")
+    (tmp_path / "failures/b.md").write_text("kept")
+    assert kb.rebuild_index(tmp_path) == 1 and not (tmp_path / "failures/a.md").exists()
+
+
 def test_trial_tool_protocol():
     asked = []
-    with trial_tool(lambda a: asked.append(a) or "gap 0.1") as mcp:
+    with lab_tool("trial", lambda a: asked.append(a) or "gap 0.1") as mcp:
         server = mcp["mcpServers"]["lab"]
         p = subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         for m in ({"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},

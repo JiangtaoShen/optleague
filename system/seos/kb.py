@@ -12,7 +12,7 @@ TOPICS = {"principles": "General lessons that held across many rounds",
 
 
 def rebuild_index(root):
-    """Returns the number of notes."""
+    """Returns the number of notes. An emptied note is a deleted one, because agents cannot remove files."""
     root, total = pathlib.Path(root), 0
     top = ["# Knowledge base", ""]
     for topic, what in TOPICS.items():
@@ -20,8 +20,12 @@ def rebuild_index(root):
         d.mkdir(parents=True, exist_ok=True)
         notes = sorted(p for p in d.glob("*.md") if p.name != "index.md")
         rows = []
-        for p in notes:
+        for p in list(notes):
             text = p.read_text(encoding="utf-8", errors="replace")
+            if not text.strip():
+                p.unlink()
+                notes.remove(p)
+                continue
             if EMAIL.search(text):
                 text = EMAIL.sub("[address removed]", text)
                 write(p, text)

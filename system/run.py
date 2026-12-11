@@ -77,6 +77,8 @@ def open_system(store, a):
         log.warning("new code or prompts accepted")
         store.freeze_code()
         store.commit("new code or prompts")
+    if (store.load_state() or {"fielded": 1}).get("fielded") is None:
+        sys.exit(f"{a.name} was made by an older version of this system and cannot go on; its records stay readable.")
     cfg, _ = store.settings()
     transport = Slurm(a.name, cfg["hpc"]) if cfg["backend"] == "slurm" else Local()
     system = System(store, ClaudeAgents(cfg["agents"], store.setup / "prompts"), transport)

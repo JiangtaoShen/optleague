@@ -42,17 +42,17 @@ class AgentResult:
 
 
 @contextlib.contextmanager
-def trial_tool(handler):
-    """Answers the requests of trial_tool.py with handler(arguments); yields the MCP configuration."""
-    spool = pathlib.Path(tempfile.mkdtemp(prefix="seos_trial_"))
+def lab_tool(name, handler):
+    """Answers the requests of lab_tool.py with handler(arguments); yields the MCP configuration."""
+    spool = pathlib.Path(tempfile.mkdtemp(prefix="seos_lab_"))
     stop = threading.Event()
 
     def answer(request):
         try:
             text = handler(json.loads(request.read_text(encoding="utf-8")))
         except Exception:
-            log.exception("trial failed")
-            text = "The trial could not be run. Continue without it."
+            log.exception("%s failed", name)
+            text = f"The {name} could not be run. Continue without it."
         write(request.with_suffix(".answer"), text)
 
     def watch():
@@ -67,7 +67,7 @@ def trial_tool(handler):
     thread.start()
     try:
         yield {"mcpServers": {"lab": {"command": sys.executable, "args": [
-            "-I", str(pathlib.Path(__file__).with_name("trial_tool.py")), str(spool)]}}}
+            "-I", str(pathlib.Path(__file__).with_name("lab_tool.py")), str(spool), name]}}}
     finally:
         stop.set()
         thread.join()
@@ -104,16 +104,17 @@ class ClaudeAgents:
         self.version = subprocess.run([self.exe, "--version"], capture_output=True, text=True, env=agent_env(),
                                       stdin=subprocess.DEVNULL).stdout.strip()
 
-    def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), trial=None, system=None):
+    def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), tool=None, system=None):
+        """`tool` is a name from lab_tool.py and the function that answers it."""
         c, d = self.cfg[role], pathlib.Path(log_dir)
-        system = system or "\n".join((self.prompts / f"{n}.md").read_text(encoding="utf-8") for n in ("common", role))
+        system = system or "\n".join((self.prompts / f"{n}.md").read_text(encoding="utf-8") for n in ("common", c.get("prompt", role)))
         cmd = [self.exe, "-p", "--restricted", "--strict-mcp-config", "--disable-slash-commands",
                "--no-session-persistence", "--output-format", "stream-json", "--verbose", "--model", c["model"],
                "--effort", c["effort"], "--max-budget-usd", str(c["max_usd"]), "--permission-mode", "dontAsk",
                "--tools", "Read,Glob,Grep,Write,Edit", "--system-prompt", system,
                "--allowedTools", "Read", "Glob", "Grep", *(f"Edit(./{w}/**)" for w in writable)]
-        if trial:
-            cmd.append("mcp__lab__trial")
+        if tool:
+            cmd.append(f"mcp__lab__{tool[0]}")
         for r in readable:
             cmd += ["--add-dir", str(r)]
         write(d / "system.md", system)
@@ -121,7 +122,7 @@ class ClaudeAgents:
         write(d / "call.json", json.dumps({"model": c["model"], "effort": c["effort"], "max_usd": c["max_usd"],
                                            "limit_s": round(seconds), "claude_code": self.version}))
         start, late = time.time(), False
-        with trial_tool(trial) if trial else contextlib.nullcontext() as mcp, \
+        with lab_tool(*tool) if tool else contextlib.nullcontext() as mcp, \
                 open(d / "transcript.jsonl", "wb") as out, open(d / "stderr.txt", "wb") as err:
             if mcp:
                 cmd += ["--mcp-config", json.dumps(mcp)]
