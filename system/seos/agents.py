@@ -39,6 +39,7 @@ class AgentResult:
     models: list = dataclasses.field(default_factory=list)
     cost_complete: bool = True      # False: stopped from outside, so usd is missing and tokens are a lower bound
     error: str = ""
+    read: list = dataclasses.field(default_factory=list)     # paths it opened with Read or searched with Grep
 
 
 @contextlib.contextmanager
@@ -96,6 +97,24 @@ def read_transcript(path):
     return None, {k: sum(u.get(k) or 0 for u in usage.values()) for k in TOKENS}, sorted(set(filter(None, models)))
 
 
+def paths_read(path):
+    """The files and folders a call opened with Read or searched with Grep, as written in its transcript."""
+    found = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or d.get("type") != "assistant" or not isinstance(d.get("message"), dict):
+            continue
+        for c in d["message"].get("content") or []:
+            if isinstance(c, dict) and c.get("type") == "tool_use" and isinstance(c.get("input"), dict):
+                x = c["input"].get({"Read": "file_path", "Grep": "path"}.get(c.get("name"), ""))
+                if isinstance(x, str) and x:
+                    found.append(x)
+    return found
+
+
 class ClaudeAgents:
     def __init__(self, cfg, prompts):
         self.cfg, self.prompts, self.exe = cfg, pathlib.Path(prompts), shutil.which("claude")
@@ -132,8 +151,9 @@ class ClaudeAgents:
                 late = True
         used = round(time.time() - start, 1)
         final, tokens, models = read_transcript(d / "transcript.jsonl")
+        read = paths_read(d / "transcript.jsonl")
         if late and models:
-            return AgentResult("cut", used, tokens=tokens, models=models, cost_complete=False, error="time limit")
+            return AgentResult("cut", used, tokens=tokens, models=models, cost_complete=False, error="time limit", read=read)
         if final is None:
             tail = (d / "stderr.txt").read_text(encoding="utf-8", errors="replace")[-500:]
             return AgentResult("unavailable", used, tokens=tokens, models=models, cost_complete=False,
@@ -142,5 +162,5 @@ class ClaudeAgents:
         if final.get("is_error"):
             capped = str(final.get("subtype")).startswith("error_max")
             return AgentResult("cut" if capped else "unavailable", used, usd, tokens, models,
-                               error=f"{final.get('subtype')}: {final.get('result')}"[:500])
-        return AgentResult("ok", used, usd, tokens, models)
+                               error=f"{final.get('subtype')}: {final.get('result')}"[:500], read=read)
+        return AgentResult("ok", used, usd, tokens, models, read=read)

@@ -50,6 +50,15 @@ def main():
             res = mod.solve(job["instance"], job["budget_s"], job["seed"],
                             lambda s: send({"type": "report", "value": s}))
             send({"type": "result", "value": res})
+        elif kind == "rules":                  # of a problem type an agent defined
+            mod.check_instance(job["instance"])
+            send({"type": "checked"})
+            while True:
+                solution = recv()["solution"]
+                try:
+                    send({"type": "value", "value": mod.evaluate(job["instance"], solution)})
+                except Exception as e:
+                    send({"type": "invalid", "value": f"{type(e).__name__}: {e}"[:500]})
         elif kind == "online":
             packer, residuals, n = mod.Packer(job["capacity"], job["seed"]), np.zeros(1024), 0
             while True:

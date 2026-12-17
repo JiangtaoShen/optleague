@@ -1,12 +1,12 @@
 # OptLeague
 
-Self-evolving optimization software: one side of LLM agents keeps writing hard optimization problems, the other keeps
-improving algorithms, and a Meta-Agent governs the contest. It runs for days without people.
+Self-evolving optimization software: one side keeps inventing hard combinatorial problems, the other keeps improving
+algorithms for them, and a Meta-Agent governs the contest (three LLM agents in all). It runs for days without people.
 
 | Folder | Content |
 |---|---|
 | [system/](system/README.md) | the software: how it works, how to run it, what a run leaves behind |
-| [reports/](reports/) | design (`系统设计.md`), experiments (`评估方案v2.md`), full agent prompts, surveys; `旧版/` holds superseded versions |
+| [reports/](reports/) | design (`系统设计.md`), experiments (`评估方案v4.md`), full agent prompts, surveys; `旧版/` holds superseded versions |
 | [research_notes/](research_notes/) | reading notes on related work |
 
 Runs are not stored here. Each run keeps its own history and a frozen copy of the code it was started with.

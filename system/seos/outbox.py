@@ -7,14 +7,26 @@ import re
 import yaml
 
 from . import ids, lint
+from .classes import REGISTRY
 from .files import read_json, write
 from .governance import text
-from .library import CODE_FILE
+from .library import CODE_FILE, SOLVER
+
+TYPE_FILES = ("statement.md", "rules.py", "simple.py")
 
 
-def read_entry(side, d):
-    return (lint.read_card(d / "card.yaml"),
-            (d / CODE_FILE[side]).read_text(encoding="utf-8"), (d / "README.md").read_text(encoding="utf-8"))
+def read_draft(side, d, lib=None, parent=None, readme=True):
+    """{card, files, readme}. A problem of an existing type may leave out its solver: then it gets that of its parent, or the
+    latest one of the type."""
+    card, files = lint.read_card(d / "card.yaml"), {CODE_FILE[side]: (d / CODE_FILE[side]).read_text(encoding="utf-8")}
+    if side == "problem" and isinstance(card, dict) and str(card.get("class")) not in REGISTRY:
+        wanted = (SOLVER, *TYPE_FILES) if "type" in card else (SOLVER,)
+        files |= {f: (d / f).read_text(encoding="utf-8") for f in wanted if (d / f).exists()}
+        if SOLVER not in files and "type" not in card and lib is not None:
+            earlier = [i for i in lib.cards if ids.class_of(i) == card.get("class") and lib.playable(i)]
+            solver = next(filter(None, map(lib.solver, [*([parent] if parent in earlier else []), *sorted(earlier, reverse=True)])), None)
+            files |= {SOLVER: solver} if solver else {}
+    return {"card": card, "files": files, "readme": (d / "README.md").read_text(encoding="utf-8") if readme else None}
 
 
 def read_roster(side, out, lib, plan):
@@ -25,7 +37,7 @@ def read_roster(side, out, lib, plan):
         item = item if isinstance(item, dict) else {}
         mode, name, parent = item.get("mode"), str(item.get("dir")), None
         if mode == "select":
-            if lib.playable(str(item.get("id"))) and ids.class_of(item["id"]) in plan["classes"]:
+            if lib.playable(str(item.get("id"))):
                 selected.append(item["id"])
             else:
                 problems.append(f"cannot select {str(item.get('id'))[:60]}")
@@ -40,8 +52,11 @@ def read_roster(side, out, lib, plan):
             problems.append(f"{name}: unknown parent {parent[:60]}")
         else:
             try:
-                card, code, readme = read_entry(side, out / name)
-                drafts.append({"name": name, "mode": mode, "parent": parent, "card": card, "code": code, "readme": readme})
+                draft = {"name": name, "mode": mode, "parent": parent} | read_draft(side, out / name, lib, parent)
+                cls = draft["card"].get("class") if isinstance(draft["card"], dict) and "type" in draft["card"] else None
+                if cls and cls in [x["card"]["class"] for x in drafts if isinstance(x["card"], dict) and "type" in x["card"]]:
+                    raise ValueError("another entry of this roster defines the same type")
+                drafts.append(draft)
             except (OSError, ValueError, yaml.YAMLError) as e:
                 problems.append(f"{name}: {type(e).__name__}: {str(e)[:200]}")
     return selected, drafts, problems
@@ -56,6 +71,12 @@ def read_replies(out, requests):
             for n, r in enumerate(requests, 1)]
 
 
+def read_message(out):
+    """What a side wants the league to know."""
+    p = out / "to_league.md"
+    return p.read_text(encoding="utf-8", errors="replace")[:4000] if p.is_file() else ""
+
+
 def tidy(side, out, lib, sealed):
     """A side keeps its own library: it retires entries and corrects summaries and READMEs.
     Returns (what was done, problems)."""
@@ -67,7 +88,7 @@ def tidy(side, out, lib, sealed):
         if why and entry_id in lib.cards and lib.cards[entry_id]["status"] == "active":
             lib.update(entry_id, why, status="retired")
             done.append({"id": entry_id, "retired": why})
-        elif entry_id in lib.cards and lint.good_summary(summary) and not lint.sealed_text(summary, sealed):
+        elif entry_id in lib.cards and lint.good_line(summary) and not lint.sealed_text(summary, sealed):
             lib.update(entry_id, "corrected by its side", summary=summary)
             done.append({"id": entry_id, "summary": summary})
         else:

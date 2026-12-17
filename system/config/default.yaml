@@ -1,13 +1,15 @@
 round_minutes: 40              # hard limit for a whole round; pauses do not count
 
+new_types: true                # the problem side may define problem types of its own; false: only those in seos/classes
+
 # What the Meta-Agent decides every round: [default, lowest, highest]
 plan:
-  generation_minutes: [12, 4, 16]
+  generation_minutes: [15, 4, 18]
   trials: [4, 1, 8]            # test runs per side while it writes
-  problem_roster: [4, 1, 12]   # most entries a side may field, never less than the classes in play
+  problem_roster: [4, 1, 12]   # most entries a side may field
   algorithm_roster: [4, 1, 12]
   instances_per_problem: [2, 1, 8]
-  look_back: [2, 1, 6]         # older entries drawn at random per class and side
+  look_back: [2, 1, 6]         # older entries drawn at random per type and side
 
 minutes:                       # fixed shares of the round
   meta: 7
@@ -18,12 +20,11 @@ minutes:                       # fixed shares of the round
 
 agents:                        # max_usd: spending cap per call
   meta:                {model: claude-sonnet-5-5, effort: high, max_usd: 4}
-  problem_generator:   {model: claude-sonnet-5-5, effort: high, max_usd: 3}
+  problem_generator:   {model: claude-sonnet-5-5, effort: high, max_usd: 4}
   algorithm_generator: {model: claude-sonnet-5-5, effort: high, max_usd: 3}
 
 governance:
   review_every: 10             # rounds at most between two reviews; the Meta-Agent may ask sooner
-  idle_rounds: 5               # a class not played for this long is pointed out to the Meta-Agent
   max_opponents: 8             # entries per side the Meta-Agent may call back as opponents
   max_requests: 3              # per side and round
   max_issues: 12               # open at the same time
@@ -59,3 +60,11 @@ hpc:
   mem_gb: 80                   # 4 GB for each of 16 runs, and the trusted side
   poll_s: 30
   queue_allowance_s: 300
+
+# Read-only folders the problem side may read while it writes: problems to learn from, combine or pose in its own words.
+# Paths are relative to system/; a folder that does not exist is left out. The data stay outside git (licences, size).
+shelf:
+  - path: ../shelf/co-bench
+    about: "CO-Bench: 36 operations-research problems, each with a description, starter code and evaluation code"
+  - path: ../shelf/ale-bench
+    about: "ALE-Bench: AtCoder Heuristic Contest problems with their statements"

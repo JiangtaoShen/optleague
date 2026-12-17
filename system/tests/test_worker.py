@@ -5,12 +5,21 @@ import time
 
 import pytest
 
+from own_type import OWN
 from seos import ids
-from seos.worker import host
+from seos.worker import host, main
 
 ROOT = pathlib.Path(__file__).parents[1] / "seeds"
 PAIRS = [("PK.OBPP", "obpp_weibull", "obpp_bestfit"), ("RT.TSP", "tsp_uniform", "tsp_nn2opt"),
          ("RT.CVRP", "cvrp_uniform", "cvrp_savings")]
+
+
+class Pool:
+    """Does the work at once, in this process."""
+
+    def apply_async(self, fn, args):
+        answer = fn(*args)
+        return type("Job", (), {"get": lambda self, timeout: answer})()
 
 
 def test_ids():
@@ -51,14 +60,6 @@ def test_online_cannot_overfill():
 
 
 def test_reference_never_worse_than_best_run(monkeypatch):
-    from seos.worker import main
-
-    class Now:
-        def __init__(self, v): self.v = v
-        def get(self, timeout): return self.v
-
-    class Pool:
-        def apply_async(self, f, args): return Now(f(*args))
     monkeypatch.setattr(main, "END", 1e12)
     monkeypatch.setattr(main.host, "reference", lambda *a: 10.0**9)
     gen = (ROOT / "problems/tsp_uniform/generator.py").read_text()
@@ -104,7 +105,6 @@ def test_instances_have_proper_types():
 
 
 def test_no_score_without_a_reference(monkeypatch):
-    from seos.worker import main
     runs = {"status": "ok", "objective": 5.0, "objective10": None, "objective50": 5.0}
 
     class Pool:
@@ -125,7 +125,6 @@ def test_a_short_reference_is_refused():
 
 
 def test_a_lost_worker_does_not_take_the_job_along(monkeypatch):
-    from seos.worker import main
 
     class Lost:
         def get(self, timeout): raise main.mp.TimeoutError
@@ -134,7 +133,6 @@ def test_a_lost_worker_does_not_take_the_job_along(monkeypatch):
 
 
 def test_algorithm_seed_says_nothing_about_the_instance():
-    from seos.worker import main
     seeds = {main.algorithm_seed(5, a) for a in ("A", "B")}
     assert len(seeds) == 2 and 5 not in seeds and all(0 <= s < 2**31 for s in seeds)
 
@@ -144,3 +142,43 @@ def test_slow_reference_solver(monkeypatch):
     monkeypatch.setattr(tsp, "LKH", "import time; time.sleep(60)")
     with pytest.raises(TimeoutError, match="LKH did not finish within 1 s"):
         tsp.reference({"coords": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]}, 1)
+
+
+OWN_TYPE = {"rules": OWN["rules.py"], "seconds": 5, "objective": "minimize"}
+
+
+def test_own_type():
+    inst = host.generate(OWN["generator.py"], "SC.WCT", 1, OWN_TYPE)
+    r = host.run(OWN["solver.py"], "SC.WCT", inst, "fast", 1, OWN_TYPE)
+    simple = host.run(OWN["simple.py"], "SC.WCT", inst, "fast", 1, OWN_TYPE)
+    assert 0 < r["objective"] < simple["objective"] and r["objective"] == host.reference("SC.WCT", inst, "fast", 99, OWN_TYPE, OWN["solver.py"])
+    largest = OWN_TYPE | {"objective": "maximize"}                       # then the larger value is the better one
+    r = host.run(OWN["solver.py"], "SC.WCT", inst, "fast", 1, largest)
+    assert r["objective"] < 0 and host.gaps(r, -simple["objective"])["gap"] > 0
+    with pytest.raises(host.RunError, match="not an order of all jobs"):
+        host.run("def solve(i, b, s, report):\n    return [0]", "SC.WCT", inst, "fast", 1, OWN_TYPE)
+    with pytest.raises(host.RunError, match="must be positive"):
+        host.generate("def generate(seed):\n    return {'jobs': [[0, 1]]}", "SC.WCT", 1, OWN_TYPE)
+
+
+@pytest.mark.parametrize("rules,word", [
+    ("import random\n" + OWN["rules.py"].replace("return cost", "return cost + random.random()"), "same value twice"),
+    ("import time\n" + OWN["rules.py"].replace("    now = cost", "    time.sleep(0.7)\n    now = cost"), "needs 0.7"),
+    (OWN["rules.py"].replace("return cost", "return -cost"), "not a number from 0 up"),
+    (OWN["rules.py"].replace("return cost", "return 0"), "objective of your solver is 0"),
+    (OWN["rules.py"].replace("def check_instance(instance):", "def check_instance(instance):\n    raise ValueError('never')"), "never")])
+def test_rules_are_tested_before_they_count(rules, word):
+    e = {"side": "problem", "class": "SC.WCT", "code": OWN["generator.py"], "type": OWN_TYPE | {"rules": rules}, "solver": OWN["solver.py"],
+         "simple": OWN["simple.py"]}
+    with pytest.raises((host.RunError, ValueError), match=word):
+        main.check_entry(e, [1, 2])
+
+
+def test_no_score_where_the_problem_side_fails_itself(monkeypatch):
+    """An instance without a known solution says nothing about the algorithms."""
+    monkeypatch.setattr(main, "END", time.time() + 99)
+    bad = "def solve(i, b, s, report):\n    return []"
+    prob = {"class": "SC.WCT", "tier": "fast", "code": OWN["generator.py"], "type": OWN_TYPE, "solver": bad}
+    rows, _ = main.match(Pool(), {"problems": {"P": prob}, "algorithms": {"A": {"code": bad}, "B": {"code": OWN["simple.py"]}},
+                                  "pairs": [["1", "P", "A"], ["1", "P", "B"]], "seeds": [1]})
+    assert [r["status"] for r in rows] == ["no_reference"] * 2 and not any("gap" in r for r in rows)

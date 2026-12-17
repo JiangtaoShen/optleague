@@ -1,5 +1,4 @@
 """What the Meta-Agent may decide, and its list of open problems. Whatever it writes is brought within the limits here."""
-from .classes import REGISTRY
 from .library import SIDES
 
 ISSUE_TEXTS = ("symptom", "evidence", "cause", "action", "expected", "result")
@@ -23,18 +22,13 @@ def text(value, limit):
     return " ".join(value.split())[:limit] if isinstance(value, str) else ""
 
 
-def read_plan(answer, last, cfg, idle):
-    """The round as the Meta-Agent wants it. Numbers it leaves out stay as they were. Without a usable choice of
-    classes, the two that have waited longest are played."""
+def read_plan(answer, last, cfg):
+    """The round as the Meta-Agent wants it. Numbers it leaves out stay as they were."""
     plan = {}
     for k, (_, low, high) in cfg["plan"].items():
         v = answer.get(k)
         usable = isinstance(v, (int, float)) and not isinstance(v, bool) and v == v
         plan[k] = int(min(high, max(low, v))) if usable else last[k]
-    classes = [c for c in REGISTRY if c in items(answer, "classes")]
-    plan["classes"] = classes or sorted(idle, key=idle.get, reverse=True)[:2]
-    for side in SIDES:
-        plan[f"{side}_roster"] = max(plan[f"{side}_roster"], len(plan["classes"]))
     plan["writers"] = [s for s in SIDES if s in items(answer, "writers")] or list(SIDES)
     requests = answer.get("requests") if isinstance(answer.get("requests"), dict) else {}
     limit = cfg["governance"]["max_requests"]

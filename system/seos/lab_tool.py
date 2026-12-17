@@ -13,8 +13,8 @@ import time
 
 TRIAL = {
     "name": "trial",
-    "description": "Test drafts on the cluster before you submit them. Each entry plays the other side's previous entries "
-                   "of its class on fresh instances. Returns gaps, run times and errors. Takes about 1 to 3 minutes.",
+    "description": "Test drafts on the cluster before you submit them. Each entry plays the other side's latest entries "
+                   "of its type on fresh instances; a draft that defines a new type plays its own simple.py, measured against its solver.py. Returns gaps, run times and errors. Takes about 1 to 3 minutes.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -22,12 +22,13 @@ TRIAL = {
                         "description": "folder names under outbox/ (card.yaml and the code must exist), or full IDs from "
                                        "your own library, e.g. to compare a draft with its parent"},
             "opponents": {"type": "array", "items": {"type": "string"},
-                          "description": "optional: full IDs from inbox/opponent/; default: all of the same class"}},
+                          "description": "optional: full IDs of entries of the other side; default: those in inbox/opponent/ of the same type, "
+                                         "or else the latest of that type"}},
         "required": ["entries"]}}
 EXPERIMENT = {
     "name": "experiment",
     "description": "Play a match of your own choice between entries of the two libraries, on fresh instances: every named problem "
-                   "against every named algorithm of the same class. Not counted as scores. Returns gaps per pair and the mean "
+                   "against every named algorithm of the same type. Not counted as scores. Returns gaps per pair and the mean "
                    "of each algorithm. Takes about 1 to 4 minutes.",
     "inputSchema": {
         "type": "object",

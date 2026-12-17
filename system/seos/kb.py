@@ -5,10 +5,10 @@ from .files import write
 from .lint import EMAIL
 
 TOPICS = {"principles": "General lessons that held across many rounds",
-          "by_class": "Lessons specific to one problem class",
-          "techniques": "Reusable techniques and when they pay off",
+          "structures": "What works for one kind of structure, in whatever problem it occurs, and where that was seen to hold or fail",
+          "techniques": "Reusable techniques, with code if short, and when they pay off",
           "failures": "What went wrong, and why",
-          "opponent": "How the other side (for the Meta-Agent: each side) behaves"}
+          "opponent": "How the opponents behave"}
 
 
 def rebuild_index(root):

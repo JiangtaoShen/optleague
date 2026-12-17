@@ -1,26 +1,43 @@
 """The task text each agent receives. Roles and beliefs are in prompts/ and stay fixed during a run."""
 import json
+import re
 
-from .classes import REGISTRY
+from .catalogue import SECONDS
 from .kb import TOPICS
 from .library import CODE_FILE
 from .lint import ALLOWED_IMPORTS, README_HEADINGS
 
 EVALUATIONS = """Evaluations in the tables: 1 = new problems against the previous algorithms, 2 = new algorithms against the previous
-problems, 3 = new problems against new algorithms, called = entries the Meta-Agent called back against new ones, look_back =
-new problems against older algorithms, first = problems of this round against the first algorithm of the class, yardstick =
-older problems drawn at random, against the new, the previous and the first algorithm. Entries only meet within a class."""
+problems, 3 = new problems against new algorithms, called = entries {caller} called back against new ones, look_back =
+new problems against older algorithms, first = problems of this round against the first algorithm of the type, yardstick =
+older problems drawn at random, against the new, the previous and the first algorithm. Entries only meet within a type."""
+
+
+def as_league(text):
+    """The two sides know only the league: any name of the Meta-Agent in what reaches them becomes the league."""
+    return re.sub(r"\b(?:the\s+)?meta[\s_-]*agent\b", "the league", str(text), flags=re.I)
+
+
+def evaluations(caller):
+    return EVALUATIONS.format(caller=caller)
 YARDSTICK = """inbox/yardstick.csv is the fairest view of the algorithm side's progress: older problems drawn at random, and on the same
-instances the mean gap of the class's first algorithm (a simple textbook method), of the best previous one and of the best
-new one; new_better and new_worse count the instances on which the best new one beats or loses to the first."""
+instances the mean gap of the type's first algorithm (a simple method), of the best previous one and of the best new one;
+new_better and new_worse count the instances on which the best new one beats or loses to the first."""
+TYPES = """inbox/types.csv lists every problem type there is, with its structure, how much there is of it, and the gaps of its first algorithm,
+of the algorithm side's first own answer and of its latest; inbox/types/<type>.md is the full statement of a type, and
+inbox/types/<type>.rules.py the code that decides what is valid and what it costs."""
+REFERENCES = """A gap is measured against a reference: a lower bound in PK.OBPP, LKH in RT.TSP, PyVRP in RT.CVRP, and in a type the problem side
+defined its own solver.py, which runs under the same rules with twice the time. Whenever a run of the match is better than
+that, the best run is the reference. So a gap above 0 means that a better solution is known; 0 does not mean optimal."""
 
 
 def knowledge(notes, limit):
     return f"""## Your knowledge base
 You have {notes} notes; the limit is {limit}. Last, update kb/ with what you learned: {', '.join(f'kb/{k}/<note>.md' for k in TOPICS)}.
 The first line of a note is its one-line summary. A note is worth keeping if it will still help in fifty rounds: a cause, a
-technique that works and where, a mistake not to repeat. The tables already record what happened in a round, so never write
-a note about a single round: correct or extend the note on that subject instead. To delete a note, write an empty
+technique that works and where, a mistake not to repeat. Write it so that it helps with a problem you have not met yet:
+name the structure it depends on, not only the type it came from, and the types where it held or failed. The tables already
+record what happened in a round, so never write a note about a single round: correct or extend the note on that subject instead. To delete a note, write an empty
 file in its place. The index.md files are generated.{" You are over the limit: merge notes first." if notes > limit else ""}"""
 
 
@@ -28,19 +45,17 @@ def sections(side):
     return ", ".join(f'"## {h}"' for h in README_HEADINGS[side])
 
 
-def scales():
-    return "\n".join(f"- {m.CODE} {m.NAME}: {m.SCALE}" for m in REGISTRY.values())
-
-
-def meta(t, cfg, libraries, to_judge, publishable, state, review, alerts, experiments, minutes, notes):
+def meta(t, cfg, libraries, to_judge, publishable, state, review, experiments, minutes, notes):
     low_high = {k: f"{lo} to {hi}" for k, (_, lo, hi) in cfg["plan"].items()}
     gov, exp = cfg["governance"], cfg["experiment"]
     due = [i["id"] for i in state["issues"]["open"] if i["check_round"] <= t]
     step_back = f"""
 ## This is a review round
 Step back from the last round and look at the whole run. You have more time and more experiments than usual.
-- Is the system better than at the last review (round {state['last_review']})? In which classes, and how do you know? Test it: play today's
-  best algorithms, those of earlier rounds and the first one of the class on the same problems, old and new.
+- Is the system better than at the last review (round {state['last_review']})? In which types, and how do you know? Test it: play today's
+  best algorithms, those of earlier rounds and the first one of the type on the same problems, old and new.
+- Does experience carry over? Compare the algorithm side's first answers to new types early and late in the run (types.csv).
+- What kinds of problems has nobody posed yet?
 - Go through all your issues. Which actions worked, which did not, and what did you overlook?
 - Which of your habits should change? Put the answer into your knowledge base, and merge its notes.
 """ if review else ""
@@ -50,21 +65,22 @@ You have {minutes:.0f} minutes and {experiments} experiments.
 {step_back}
 ## Read
 - inbox/issues.yaml: your own list of open problems, with what you expected and when to check; the latest closed ones too
-- inbox/yardstick.csv: see below; inbox/classes.csv: how long each class has waited and what there is
-- inbox/scores.csv: round {t - 1}, one line per pair of entries; inbox/history.csv: median gap per round, evaluation and class
+- inbox/yardstick.csv and inbox/types.csv: see below
+- inbox/scores.csv: round {t - 1}, one line per pair of entries; inbox/history.csv: median gap per round, evaluation and type
 - inbox/experiments.csv: your earlier experiments
-- inbox/activity.csv: what each side was given and did with it; inbox/replies.yaml: their answers to your requests
+- inbox/activity.csv: what each side was given and did with it; inbox/replies.yaml: their answers to your requests;
+  inbox/from_problem_side.md and inbox/from_algorithm_side.md: what they want you to know
 - inbox/last_plan.yaml: your last plan as it took effect within the limits; inbox/rosters.yaml: the entries that played; kb/index.md: your notes
-- {libraries['problem']}/index.md and {libraries['algorithm']}/index.md: the two libraries. In large classes the class index
+- {libraries['problem']}/index.md and {libraries['algorithm']}/index.md: the two libraries, by type. In large types the index
   shows the strongest and the newest entries; all.md beside it lists all of them
 
-{EVALUATIONS}
+{evaluations('you')}
 {YARDSTICK}
+{TYPES}
 Both sides change every round, so a rising or falling gap in history.csv is not progress by itself.
 
-What the gaps mean differs between the classes:
-{scales()}
-{alerts}
+{REFERENCES}
+
 ## Diagnose, test, follow up
 Issues due for a check now: {due or 'none'}. Say for each whether the action worked, with numbers.
 Then ask what holds the system back most at present. If you suspect something, test it with the experiment tool: any
@@ -75,15 +91,17 @@ Read the code and README of these entries, which no one has judged yet: {to_judg
 Give a verdict for each one you have read; the others may come back later. You may also change the verdict on any entry in
 rosters.yaml if new evidence speaks against it. An entry whose README was corrected by its side comes back for a new verdict,
 also one you declared illegitimate: if the README was the only fault and is right now, it may play again.
+An entry that defines a type brings statement.md and rules.py in the folder type/ beside it, and its solver.py: judge them too. The rules
+must say exactly what the statement says, the problem must be a real optimisation problem, and it must differ from the other
+types in what is decided or what is allowed, not only in its data or its name. If the rules themselves are wrong or can be
+tricked, give a verdict on the type, with the type code as id and legitimate false: it is closed for good, with all its entries.
 
 ## Write
 outbox/plan.json, after you have read, checked and judged. A plan made without looking at the tables is worthless. What is saved
 at the time limit counts, so write it when a few minutes are left:
 {{
- "classes": which of {list(REGISTRY)} are played this round, 1 to {len(REGISTRY)}. Both sides must field something in each of them.
-     Fewer classes mean more work on each; a class that is never played cannot improve,
  "writers": ["problem", "algorithm"], or only one of them: the other side then pauses and its last entries stay in play,
- "opponents": [full IDs of older entries of both sides, in one list] that the new entries must also face, at most {gov['max_opponents']} per side.
+ "opponents": [full IDs of older entries of both sides, in one list, of any type] that the new entries must also face, at most {gov['max_opponents']} per side.
      The other side sees their code. The latest entries of both sides are opponents anyway: naming them here changes nothing,
  "requests": {{"problem": [...], "algorithm": [...]}}, at most {gov['max_requests']} per side: what must be reached this round and why, as a result
      that can be checked, never how to do it. The side must fulfil it or explain with evidence why not,
@@ -92,7 +110,7 @@ at the time limit counts, so write it when a few minutes are left:
  "problem_roster": most entries the problem side may field, {low_high['problem_roster']},
  "algorithm_roster": most entries the algorithm side may field, {low_high['algorithm_roster']},
  "instances_per_problem": {low_high['instances_per_problem']},
- "look_back": older entries per class and side, drawn at random, also for the yardstick, {low_high['look_back']},
+ "look_back": older entries per type and side, drawn at random, also for the yardstick, {low_high['look_back']},
  "third_evaluation": true to also play new problems against new algorithms,
  "review_next": true if you want the next round to be a review (the last was round {state['last_review']}, at the latest every {gov['review_every']}),
  "issues": changes to your list. New, without an id: {{"symptom": "...", "evidence": "...", "cause": "what you believe and how sure
@@ -121,80 +139,157 @@ about {minutes:.0f} minutes. This was the task:
 """
 
 
-def generator(side, t, plan, cfg, notes, minutes):
-    problem = side == "problem"
-    tier = ", tier (fast | standard | extended = 0.1x, 1x, 10x the standard budget)" if problem else ""
-    aim = ("Read the code of every opposing algorithm, name the assumption it depends on, and build a problem that breaks it. Another\n"
-           "variation of a problem your library already has teaches nobody anything: look for a different kind of difficulty."
-           if problem else
-           "For every class, read the code of the opposing problems, work out what limits your current entry, and write a stronger\n"
-           "one. A good solver keeps improving until its time is used up. Your entries also meet older problems\n"
-           "drawn at random, next to the first algorithm of the class: one that only answers the last problems gains nothing there.")
-    meets = "problems meet the previous algorithms" if problem else "algorithms meet the previous problems"
-    classes = "\n".join(f"### {m.CODE} {m.NAME}\n{m.INTERFACE}" for m in REGISTRY.values() if m.CODE in plan["classes"])
-    asked = "\n".join(f"{n}. {r}" for n, r in enumerate(plan["requests"][side], 1))
+OWN_TYPES = f"""## Your own problem types
+The types in inbox/types.csv are where the league started and what you added since. They are not a boundary. You may pose any
+combinatorial optimisation problem that can be stated on paper: other decisions, other constraints, other costs, or
+several of them entangled, as in real planning. A type nobody has posed yet, whose difficulty you can explain, is worth more
+than new data for an old one. Take what you know of hard problems, and combine it in ways no textbook solver fits.
+What has to hold: the whole instance is known at the start, the solution is a JSON value, every instance has a feasible
+solution, and somebody can do better than the obvious method. You must show that: you bring your own solver.
+
+A folder that defines a type holds, besides README.md and generator.py:
+  card.yaml     as above, with a new class code XX.YYYY (two letters for the family, 2 to 8 letters or digits for the type;
+                the code is also in the IDs), tier fast or standard, and
+                type: {{title: "...", structure: "...", objective: minimize or maximize, seconds: {SECONDS[0]} to {SECONDS[1]},
+                       sources: [...]}}
+                structure, in at most 160 characters: what is decided (a sequence, groups, a selection, an assignment, times, ...),
+                what constrains it and what it costs. The algorithm side uses it to find problems it already understands.
+                seconds is the standard time limit of a run. sources: up to 8 problems on the shelf that it draws on,
+                each as <shelf>/<folder>, such as "co-bench/Aircraft landing" or "ale-bench/ahc005"; [] only if you have
+                no shelf
+  statement.md  everything the algorithm side needs, at most 120 lines: instance format with all fields and limits, solution
+                format, constraints, objective, a tiny example with its cost
+  rules.py      check_instance(instance): raises ValueError if an instance breaks a limit of the statement;
+                evaluate(instance, solution) -> number from 0 up: raises ValueError, with the reason, if the solution breaks a
+                constraint. It must check everything, give the same value every time, take under 0.5 s, and not change the instance
+  simple.py     solve(instance, budget_s, seed, report): the obvious method, written honestly. It becomes the first
+                algorithm of the type and stays its yardstick
+  solver.py     solve(instance, budget_s, seed, report): the best you can do. It gives the reference, with twice the time, and
+                the other side never sees it. It must beat simple.py by at least 1 % or the type is refused
+solve() returns a solution and calls report(solution) for every better one it finds on the way: at the time limit the process is
+killed and the best reported one counts.
+Once a type is in, it does not change. More problems of it need only card.yaml (without type), README.md and generator.py; add a solver.py
+when you have a better one, otherwise the last one is used. When the algorithms beat your solver, the gap shows nothing
+any more: then improve the solver, or pose something else.
+A trial of a new type plays simple.py against solver.py.
+"""
+NEW_KIND = """- Pose a kind of problem the algorithm side has no answer to yet. It will have to think from the structure of the problem,
+  not from an entry it can patch. See "Your own problem types".
+"""
+SOLVE = """## What you write
+For every type except PK.OBPP: algorithm.py with solve(instance: dict, budget_s: float, seed: int, report). It returns a
+solution in the format of the statement, and calls report(solution) whenever it has found a better one: at the time limit
+the process is killed and the best reported solution counts. Report improvements only: of several reports in quick
+succession just the last one is looked at. PK.OBPP has its own interface, see its statement.
+"""
+
+
+def shelf_text(shelf):
+    if not shelf:
+        return ""
+    return "\n".join(f"- {p.as_posix()}/: {about}" for p, about in shelf) + """
+  These are public benchmarks, there to be read and searched, not to be confined by: pose one of their problems in your
+  own words, combine several, carry a constraint or a source of difficulty from one to another, or use them to see what
+  has been posed already. Write the statement, the rules and the code yourself; never copy their text or data files.
+  Before you define a new type, open and read the statements of the shelf problems it draws on, in this round; a list of
+  folders is not enough. Name them in type.sources as <shelf>/<folder>, at least one: code checks against your own reads
+  that you opened each, and refuses the type otherwise. Nobody can run code there.
+"""
+
+
+def waiting_list(waiting):
+    return "\n".join(f"- {c} {title}: {structure}. {'' if answered else 'NEW TO YOU. '}Problems: {', '.join(entries)}"
+                     for c, title, structure, answered, entries in waiting) or "- none"
+
+
+def generator(side, t, plan, cfg, notes, minutes, waiting, shelf=()):
+    problem, new_types = side == "problem", cfg["new_types"]
+    tier = ", tier (fast | standard | extended = 0.1x, 1x, 10x the standard time limit)" if problem else ""
+    asked = "\n".join(f"{n}. {as_league(r)}" for n, r in enumerate(plan["requests"][side], 1))
+    if problem:
+        start = f"""You decide what to pose{'' if new_types else ', within the types in inbox/types.csv'}. Two ways to win:
+{NEW_KIND if new_types else ''}- Break an algorithm it has. Read the code, name the assumption it depends on, and build instances that violate it.
+Another variation of a problem your library already has teaches nobody anything: look for a different kind of difficulty.
+Not every entry has to be harder than the last: fielding an old problem again, even an easy one (mode select), is a fair way
+to find out whether the newest algorithms still do what the old ones could.
+Look at types.csv before you start: which structures has nobody posed, and which are solved by now?"""
+    else:
+        start = f"""These problems were fielded last. You decide which of them to answer and how; you may also improve on any other type in
+inbox/types.csv.
+{waiting_list(waiting)}
+
+Work like someone who has designed algorithms for many problems:
+1. Read the statement and name the structure: what is decided, what constrains it, what makes an instance hard, and how the
+   effect of a small change of a solution can be computed without computing everything again.
+2. Ask where you have met that structure before, in whatever type. Search kb/ and your whole library for it, not only the
+   entries of the same type: a routing algorithm may hold the idea a scheduling problem needs.
+3. Note at least two designs that differ in kind, not in parameters, and try them against each other. Improving the latest entry
+   is one way among several: if the last versions gained little, the design itself is the limit.
+A good solver keeps improving until its time is used up. Your entries also meet older problems drawn at random, next to the
+first algorithm of the type, and the problem side may bring back any old problem, easy ones too: one that only answers the
+last problems gains nothing there. Grow like an expert: what you learn on one problem should make the next one quicker."""
+    meets = "new problems meet the latest algorithms" if problem else "new algorithms meet the latest problems"
     return f"""# Round {t}: write your entries
 
-{aim}
-A roster made only of old entries teaches nobody anything; field one only if you can say why nothing better is possible.
+{start}
 
-Classes in play this round: {', '.join(plan['classes'])}. Field at least one entry in each of them; entries of other classes are refused.
-
-## What the Meta-Agent asks of you
+## What the league asks of you
 {asked or 'Nothing in particular this round.'}
 {"Fulfil each request, or show with evidence why it is wrong or impossible. How you do it is your decision. Answer in outbox/replies.json:" if asked else ""}
 {'[{"request": 1, "done": true or false, "note": "what you did, or the evidence against it, in 1-2 sentences"}]' if asked else ""}
+If there is something the league should know, such as rules that contradict their statement, write it to outbox/to_league.md.
 
-You have {minutes:.0f} minutes. That is ample: reading takes about a minute, writing a full entry one or two, a trial one to three.
+You have {minutes:.0f} minutes. Reading takes about a minute, writing an entry one to three, a trial one to three.
 The trial tool tells you how much time is left; never assume that it is running out. At the limit you are stopped from
 outside and what is saved counts, so save each entry and an updated outbox/roster.json as soon as it is ready.
 
 ## Read
-- inbox/brief.md: message from the Meta-Agent; inbox/scores.csv: scores of the last round in which each
-  of these classes was played, one line per pair of entries; inbox/yardstick.csv: see below
-- inbox/opponent/: what the other side fielded last, and older entries the Meta-Agent called back, with code
-- inbox/feedback.yaml: what could not be accepted from you last round, and entries of both sides that the Meta-Agent
+- inbox/brief.md: message from the league; inbox/scores.csv: the latest scores of the types in play, one line per pair
+- inbox/types.csv, inbox/types/ and inbox/yardstick.csv: see below
+- inbox/opponent/: what the other side fielded last, and older entries the league called back, with code
+- inbox/feedback.yaml: what could not be accepted from you last round, and entries of both sides that the league
   declared illegitimate, each with the reason
-- library/index.md: your library. In large classes the class index shows the strongest and the newest entries; search
+- library/index.md: your library, by type. In large types the index shows the strongest and the newest entries; search
   all.md beside it for the others; kb/index.md: your notes
-
-{EVALUATIONS}
+{shelf_text(shelf)}
+{TYPES}
+{REFERENCES}
+{evaluations('the league')}
 {YARDSTICK}
 
 ## Test
 You may ask for {plan['trials']} trials with the trial tool. A trial plays 1 to {cfg['trial']['max_entries']} entries (drafts, or library entries for comparison)
-against the entries in inbox/opponent/ of the same class, on fresh instances. A first version is rarely right: test it,
+against entries of the other side of the same type, on fresh instances. A first version is rarely right: test it,
 find out why it does not do what you expected, improve it and test again. Do not field a draft that did worse than what you
-already have. Problems of tier extended are tried with the standard budget. Trials are not scores: the match uses new
+already have. Problems of tier extended are tried with the standard time limit. Trials are not scores: the match uses new
 instances, so a change that only suits the trial is worthless.
 
 ## Write
-Field at most {plan[f'{side}_roster']} entries; {meets} of the same class. Each entry is one of
+Field 1 to {plan[f'{side}_roster']} entries, of any types; {meets} of the same type. A few good ones are better than many. Each entry is one of
   select  an existing entry of your library, unchanged
   refine  a new version of an existing entry
   create  something new
 For refine and create, make a folder outbox/<name>/ with
-  card.yaml   name (3-40 characters: a-z 0-9 -), class, summary (one line, at most 60 characters){tier}
+  card.yaml   name (3-40 characters: a-z 0-9 -), class (the type code), summary (one line, at most 60 characters){tier}
   README.md   at most 80 lines, with the sections {sections(side)}
   {CODE_FILE[side]}
 outbox/roster.json lists them:
   [{{"mode": "select", "id": "<full id>"}}, {{"mode": "refine", "parent": "<full id>", "dir": "<name>"}},
    {{"mode": "create", "dir": "<name>"}}]
 
+{(OWN_TYPES if new_types else '') if problem else SOLVE}
+Code may import only {', '.join(sorted(ALLOWED_IMPORTS - {'__future__'}))}. Python 3.12, one core, 4 GB memory, no files,
+no network. Importing the file must take under 30 s and does not count as run time, so let numba compile there by calling
+the functions once on tiny input. In RT.TSP a problem is only scored if LKH finishes, within 240 s in a match and 120 s in
+a trial, which 2000 badly clustered points can exceed.
+
 ## Keep your library
 It is yours: nobody else tidies it, and you will search it in every round to come. Whenever you field something better, or
 see two entries that do the same, retire the weaker one. It stays on file and may still be drawn as an old opponent.
 outbox/library.json lists the changes:
   [{{"id": "<full id>", "retire": "why, and which entry does it better"}}, {{"id": "<full id>", "summary": "a better line"}}]
-outbox/<full id>.md replaces the README of an entry: the full new text. The Meta-Agent compares it with the code and judges
+outbox/<full id>.md replaces the README of an entry: the full new text. The league compares it with the code and judges
 the entry again. This is also the way back for an entry that was illegitimate only because of its README.
-
-## Problem classes
-{classes}
-Code may import only {', '.join(sorted(ALLOWED_IMPORTS - {'__future__'}))}. Python 3.12, one core, 4 GB memory, no files,
-no network. Importing the file must take under 30 s and does not count as run time, so let numba compile there by calling
-the functions once on tiny input. A problem is only scored if the reference solver finishes: LKH gets up to 240 s in a
-match and 120 s in a trial, which 2000 badly clustered points can exceed.
 
 {knowledge(notes, cfg['kb_max_notes'])}
 """

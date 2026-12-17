@@ -1,5 +1,7 @@
 """Trusted side: starts sandboxes, scores what comes out. Runs on a compute node."""
 import collections
+import contextlib
+import functools
 import json
 import math
 import os
@@ -19,6 +21,10 @@ MEM_BYTES = 4 * 1024**3
 MAX_MSG = 4 * 1024**2
 HIDDEN = ("elkai", "_elkai", "pyvrp")                  # reference solvers, not for the entries
 LOOKS = 200                                            # reports scored per run at most, evenly spread
+MAX_INSTANCE = 2 * 1024**2                             # characters, for types defined by an agent
+RULES_S = 10.0                                         # for one evaluation, while the algorithm uses the same core
+RULES_ALONE_S = 0.5                                    # the same in the contract test
+NONSENSE = ([], {}, 0, "", [0], [[]], [-1], [[0]])
 SANDBOX = os.environ.get("SEOS_SANDBOX", "bwrap")      # "none" only for trusted code in local tests
 
 
@@ -172,6 +178,73 @@ class Session:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
+class OwnType:
+    """A problem type that the problem side defined. Its rules are no more trusted than any other entry, so they run in
+    a sandbox of their own. Inside the system every objective is minimised: one to be maximised changes its sign."""
+    KIND, REFERENCE_USES_ALL_TIME = "solve", True
+
+    def __init__(self, spec, strict=False):
+        self.rules, self.seconds, self.sign = spec["rules"], spec["seconds"], -1 if spec["objective"] == "maximize" else 1
+        self.strict = strict                           # contract test: rules must be quick and repeatable
+
+    def validate(self, inst):
+        if not isinstance(inst, dict) or not inst:
+            raise ValueError("generate() must return a dict")
+        if len(json.dumps(inst, allow_nan=False)) > MAX_INSTANCE:
+            raise ValueError(f"the instance is longer than {MAX_INSTANCE} characters")
+        with self.referee(inst, 30):
+            return inst
+
+    def size(self, inst):
+        return len(json.dumps(inst))
+
+    def budget(self, inst, factor):
+        return self.seconds * factor
+
+    def reference_time(self, inst, factor):
+        return 2 * self.budget(inst, factor)
+
+    @contextlib.contextmanager
+    def referee(self, inst, life_s):
+        _, s = open_session(self.rules, life_s)
+        try:
+            s.send({"kind": "rules", "instance": inst})
+            if s.recv(time.perf_counter() + 30) is None:
+                raise RunError("check_instance() did not finish within 30 s")
+            yield functools.partial(self._evaluate, s)
+        finally:
+            s.__exit__()
+
+    def _evaluate(self, s, solution):
+        answers = []
+        for _ in range(2 if self.strict else 1):
+            start = time.perf_counter()
+            s.send({"solution": solution})
+            m = s.recv(start + RULES_S)
+            if m is None:
+                raise RunError("evaluate() did not answer within 10 s")
+            if self.strict and s.at - start > RULES_ALONE_S:
+                raise RunError(f"evaluate() needs {s.at - start:.2f} s for one solution; {RULES_ALONE_S} s is the limit")
+            answers.append(m)
+        if answers[0] != answers[-1]:
+            raise RunError("evaluate() does not give the same value twice")
+        v = m.get("value")
+        if m["type"] == "invalid":
+            raise ValueError(v)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v < math.inf:
+            raise ValueError(f"evaluate() returned {str(v)[:40]}, not a number from 0 up")
+        return self.sign * float(v)
+
+
+def type_of(class_code, spec=None, strict=False):
+    return OwnType(spec, strict) if spec else REGISTRY[class_code]
+
+
+def referee(cls, inst, life_s):
+    """Gives a function that returns the objective of a solution, or raises ValueError if it breaks a rule."""
+    return cls.referee(inst, life_s) if isinstance(cls, OwnType) else contextlib.nullcontext(functools.partial(cls.evaluate, inst))
+
+
 def open_session(code, life_s):
     s = Session(code, life_s)
     try:
@@ -181,7 +254,7 @@ def open_session(code, life_s):
         raise
 
 
-def generate(code, class_code, seed):
+def generate(code, class_code, seed, spec=None):
     entered, s = open_session(code, 30)
     try:
         s.send({"kind": "generate", "seed": seed})
@@ -191,15 +264,19 @@ def generate(code, class_code, seed):
         inst = m.get("value")
     finally:
         s.__exit__()
-    return REGISTRY[class_code].validate(inst)
+    return type_of(class_code, spec).validate(inst)
 
 
-def reference(class_code, inst, tier, time_left=math.inf):
-    """The reference objective. A reference that was cut short would make every gap look small, so there is none then."""
-    cls = REGISTRY[class_code]
+def reference(class_code, inst, tier, time_left=math.inf, spec=None, solver=None):
+    """The reference objective. A reference that was cut short would make every gap look small, so there is none then.
+    In a type of its own the problem side must show what can be reached: its solver runs under the same rules, with
+    twice the time."""
+    cls = type_of(class_code, spec)
     needed = cls.reference_time(inst, TIERS[tier])
     if cls.REFERENCE_USES_ALL_TIME and time_left < needed:
         raise RunError("no time left for the reference")
+    if spec:
+        return play(solver, cls, inst, 2 * TIERS[tier], 0)["objective"]
     return cls.reference(inst, min(time_left, needed))
 
 
@@ -208,17 +285,28 @@ def gaps(result, ref):
             for g, o in (("gap", "objective"), ("gap10", "objective10"), ("gap50", "objective50"))}
 
 
-def run(code, class_code, inst, tier, seed):
+def run(code, class_code, inst, tier, seed, spec=None):
+    return play(code, type_of(class_code, spec), inst, TIERS[tier], seed)
+
+
+def play(code, cls, inst, factor, seed):
     """One run: objective after 10, 50 and 100 % of the budget, and the time used."""
-    cls, factor = REGISTRY[class_code], TIERS[tier]
-    entered, s = open_session(code, cls.budget(inst, factor))
-    try:
-        return {"solve": _solve, "online": _online}[cls.KIND](s, cls, inst, factor, seed)
-    finally:
-        s.__exit__()
+    life = cls.budget(inst, factor)
+    if cls.KIND == "online":
+        _, s = open_session(code, life)
+        try:
+            return _online(s, cls, inst, factor, seed)
+        finally:
+            s.__exit__()
+    with referee(cls, inst, life + 2 * STARTUP_S) as evaluate:
+        _, s = open_session(code, life)
+        try:
+            return _solve(s, evaluate, cls, inst, factor, seed)
+        finally:
+            s.__exit__()
 
 
-def _solve(s, cls, inst, factor, seed):
+def _solve(s, evaluate, cls, inst, factor, seed):
     limit = cls.budget(inst, factor)
     s.send({"kind": "solve", "instance": inst, "budget_s": limit, "seed": seed})
     start = time.perf_counter()
@@ -237,14 +325,16 @@ def _solve(s, cls, inst, factor, seed):
         if m.get("type") == "done":
             used = s.at - start
             break
+        looked = time.perf_counter()
         try:
-            obj = cls.evaluate(inst, m.get("value"))
+            obj = evaluate(m.get("value"))
         except (ValueError, TypeError, OverflowError) as e:
             bad, obj = str(e), math.inf
         if obj < best:
             best = obj
             trace.append((s.at - start, obj))
-        time.sleep(max(0.0, min(limit / LOOKS, end - time.perf_counter())))      # the algorithm needs this core
+        now = time.perf_counter()                                # the algorithm needs this core: take a tenth of it at most
+        time.sleep(max(0.0, min(max(limit / LOOKS, 9 * (now - looked)), end - now)))
     if not trace:
         raise RunError("no feasible solution: " + (bad or note or "nothing returned"))
 

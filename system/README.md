@@ -1,19 +1,56 @@
 # Self-evolving optimization software
 
-Two sides compete in rounds on combinatorial problems (online bin packing, TSP, CVRP): one writes problems, the other writes algorithms. Three LLM agents run on this
+Two sides compete in rounds on combinatorial problems: one poses problems, the other writes algorithms. The league starts
+with online bin packing, TSP and CVRP; from then on the problem side defines problem types of its own. Three LLM agents run on this
 machine; all generated code runs in sandboxes on the NBI HPC. Design decisions are in `../reports/系统设计.md`,
-the experiments in `../reports/评估方案v2.md`.
+the experiments in `../reports/评估方案v4.md`.
 
 ## One round: four stages, at most 40 minutes
 
 | Stage | What happens |
 |---|---|
-| plan | The **Meta-Agent** looks for what holds the system back, checks it with matches of its own (`experiment` tool), and decides: the classes in play, who writes, which old entries return as opponents, what each side must achieve, time, places and trials. It keeps a list of issues with the expected effect and a date to check it, judges new entries and approves publication. At least every 10 rounds it gets more time for a review |
-| write | The **Problem** and the **Algorithm Generator** work in parallel and answer each request of the Meta-Agent. Each sees the other side's latest entries in the classes in play with code, the raw scores, and what became of its own submissions. Each may test drafts with a few trials |
-| admit | Format, static scan and held-out block locally; reproducibility, feasibility and a contract test on the cluster. One chance to repair. What passes enters the library. Each side also keeps its own library: it retires entries and corrects summaries and READMEs; a corrected README is judged again |
-| play | The match on the cluster: 1 = new problems x previous algorithms, 2 = previous problems x new algorithms, 3 = new x new, called = new x entries the Meta-Agent called back, look_back = new problems x older algorithms, first = problems x the first algorithm of the class, yardstick = random older problems x new, previous and first algorithms. |
+| plan | The **Meta-Agent** looks for what holds the system back, checks it with matches of its own (`experiment` tool), and decides: who writes, which old entries return as opponents, what each side must achieve, time, places and trials. It keeps a list of issues with the expected effect and a date to check it, judges new entries and approves publication. At least every 10 rounds it gets more time for a review |
+| write | The **Problem** and the **Algorithm Generator** work in parallel and answer each request of the Meta-Agent, which they know only as "the league": code replaces any name of the Meta-Agent in what reaches them, and they write to it in `outbox/to_league.md`. The problem side poses what it likes, of old types or new ones; the algorithm side chooses what to answer. Each sees the other side's latest entries with code (except `solver.py`), the statements of all types, the raw scores, and what became of its own submissions. Each may test drafts with a few trials |
+| admit | Format and static scan locally; reproducibility, feasibility and a contract test on the cluster. One chance to repair. What passes enters the library. Each side also keeps its own library: it retires entries and corrects summaries and READMEs; a corrected README is judged again |
+| play | The match on the cluster: 1 = new problems x previous algorithms, 2 = previous problems x new algorithms, 3 = new x new, called = new x entries the Meta-Agent called back, look_back = new problems x older algorithms, first = problems x the first algorithm of the type, yardstick = random older problems x new, previous and first algorithms. |
 
 Round 0 has only the last stage: the seeds play each other.
+
+## Problem types
+
+A type says what an instance and a solution look like, which solutions are valid and what they cost. Three are built in
+(`seos/classes/`) and have outside reference solvers. The problem side defines all others, by handing in an entry with
+
+| File | Content |
+|---|---|
+| `card.yaml` with `type:` | code, title, structure in one line, minimise or maximise, time limit (5 to 20 s) |
+| `statement.md` | all the algorithm side needs |
+| `rules.py` | `check_instance(instance)`, `evaluate(instance, solution)` |
+| `generator.py` | `generate(seed)` |
+| `simple.py` | the obvious method; becomes the first algorithm of the type and its yardstick |
+| `solver.py` | the problem side's own best solver; gives the reference with twice the time; never shown to the other side |
+
+Before a type is accepted, the cluster checks that instances are reproducible, rules are quick, repeatable and refuse
+nonsense, the solver solves its own instances, and it beats `simple.py` by at least 1 %. The Meta-Agent then judges
+whether rules and statement agree and whether the type is really new; it can close a faulty type for good. An accepted
+type never changes. Limits: the whole instance is known at the start, and a solution is a JSON value.
+
+`new_types: false` in the settings gives the closed league with the three built-in types only.
+
+**The shelf.** While it writes, the problem side may read the folders listed under `shelf` in the settings: public
+benchmarks to learn from, combine, or pose in its own words. A new type names at least one problem it drew on in
+`type.sources`, as `<shelf>/<folder>` (e.g. `co-bench/Aircraft landing`), and only problems the problem side opened in
+that round: code checks the names against the shelf and against the files the side read or searched, taken from its
+transcripts (`agents.paths_read`), and refuses the type otherwise. The data stay
+outside git, in `../shelf/` (CO-Bench has no licence; ALE-Bench data are CC BY-ND 4.0), so a release must leave them out,
+and types drawn from ALE-Bench need a look before they are published. To fill the shelf:
+
+    uvx --from huggingface_hub hf download CO-Bench/CO-Bench --repo-type dataset --local-dir ../shelf/co-bench
+    uvx --from huggingface_hub hf download SakanaAI/ALE-Bench --repo-type dataset --local-dir ../shelf/_downloads/ale-bench-zips
+
+On Windows the CO-Bench folder `Vehicle routing: period routing` cannot be written and has to be fetched under another
+name; the ALE-Bench zips are unpacked into `../shelf/ale-bench/<problem>/` (English statement, examples, images, and the
+Rust sources of the official generator), since the agents cannot open zip files.
 
 ## Interruptions
 
@@ -78,6 +115,8 @@ A run keeps the settings it was created with. It refuses to continue with change
   generators' `trial` and the Meta-Agent's `experiment` tool only pass names to `seos/trial.py`, which checks them and
   decides what runs.
 - Scoring seeds are drawn per match and, like reference solutions, never reach an agent.
+- Rules and solvers written by the problem side are as untrusted as any entry: each runs in a sandbox of its own, apart from
+  the algorithm.
 - The algorithm's sandbox gets the instance and a seed of its own that says nothing about the instance: no reference,
   network, home directory or other processes. The reference solvers (LKH, PyVRP) are hidden from it. A run is
   one process on one core; a second process or a change of core is refused by the kernel.
@@ -88,10 +127,10 @@ A run keeps the settings it was created with. It refuses to continue with change
   within fixed limits by `seos/governance.py`; it cannot touch the scoring, the sandbox or the spending limits.
 - An entry can be published only after a verdict on its present README and enough scored runs. A side can change only its
   own library, never code or a verdict.
-- References: LKH for TSP, PyVRP for CVRP, or the best solution of the match if that is better; a lower bound for
-  packing. If the solver does not finish, the run is recorded as `no_reference`, unscored.
+- References: LKH for TSP, PyVRP for CVRP, the problem side's solver in its own types, or the best solution of the match
+  if that is better; a lower bound for online packing. If the solver does not finish, the run is recorded as `no_reference`, unscored.
 - Evidence on an entry's card comes only from matches against legitimate opponents.
-- Class indexes show at most 60 entries (the strongest and the newest); `all.md` beside them is complete.
+- Indexes of a type show at most 60 entries (the strongest and the newest); `all.md` beside them is complete.
 - All runs use one CPU type (`constraint: epyc`), one core and the same instances and limits per problem.
 - The HPC **login node never computes**: it only receives files and submits and queries jobs. Unpacking, Python and pip
   happen inside jobs. `Slurm.ssh` refuses any other command.
@@ -108,9 +147,10 @@ A run keeps the settings it was created with. It refuses to continue with change
     seos/agents.py      Claude Code calls                seos/transport.py   Slurm jobs
     seos/governance.py  limits of the plan, issue list   seos/outbox.py      what the two sides hand in
     seos/trial.py       what a test match may run        seos/lab_tool.py    the tool the agents see
-    seos/classes/       the three problem classes: schema, checker, objective, reference
+    seos/classes/       the three built-in types: schema, checker, objective, reference
+    seos/catalogue.py   all types, built-in and defined by the problem side
     seos/worker/        on the compute node: main.py, host.py (trusted), child.py (inside the sandbox)
-    config/             default.yaml (settings), sealed.yaml (held-out classes; agents never see it)
+    config/             default.yaml (settings), sealed.yaml (names an entry may not mention; empty now)
     prompts/            fixed roles and beliefs of the three agents
     seeds/              starting problems and algorithms
     hpc/                environment build and sandbox tests

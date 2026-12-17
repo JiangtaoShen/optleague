@@ -88,10 +88,29 @@ def yardstick(rows, legitimate, seeds, new_by_round):
 YARDSTICK_FIELDS = ["round", "class", "old_problems", "instances", "first_mean_gap", "previous_mean_gap", "new_mean_gap", "new_better", "new_worse"]
 
 
-def class_overview(idle, libraries, first):
-    rows = [{"class": c, "rounds_since_played": n - 1, "first_algorithm": " ".join(first[c])} | {f"active_{side}s": sum(
-        x["class"] == c and x["status"] in IN_USE for x in lib.cards.values()) for side, lib in libraries.items()} for c, n in idle.items()]
-    return table(["class", "rounds_since_played", "active_problems", "active_algorithms", "first_algorithm"], rows)
+TYPE_FIELDS = ["type", "title", "structure", "since_round", "rounds_since_played", "problems", "algorithms", "first_algorithm", "first_gap",
+               "first_answer", "first_answer_gap", "latest_answer", "latest_answer_gap"]
+
+
+def types(catalogue, libraries, rows, t):
+    """Every open type: what there is of it and how far the algorithm side has come. first = the simple method it started
+    with, first_answer = the algorithm side's own first entry, latest_answer = its newest. Gaps are medians over all runs."""
+    last = {}
+    for r in rows:
+        last[ids.class_of(r["problem"])] = r["round"]
+    out = []
+    for c in catalogue.open():
+        row = {"type": c, "title": catalogue.title(c), "structure": catalogue.structure(c),
+               "since_round": catalogue.own[c]["round"] if c in catalogue.own else 0, "rounds_since_played": t - 1 - last.get(c, 0)}
+        mine = {side: [x for x in lib.cards.values() if x["class"] == c and x["status"] != "rejected"] for side, lib in libraries.items()}
+        row |= {f"{side}s": sum(x["status"] in IN_USE and x["mode"] != "seed" for x in cards) for side, cards in mine.items()}
+        answers = sorted((x for x in mine["algorithm"] if x["mode"] != "seed"), key=lambda x: x["id"])
+        for name, x in (("first_algorithm", next((x for x in mine["algorithm"] if x["mode"] == "seed"), None)),
+                        ("first_answer", answers[0] if answers else None), ("latest_answer", answers[-1] if answers else None)):
+            if x:
+                row |= {name: x["id"], "first_gap" if name == "first_algorithm" else f"{name}_gap": x["evidence"].get("median_gap", "")}
+        out.append(row)
+    return table(TYPE_FIELDS, out)
 
 
 def experiments(records, limit=60):
@@ -109,16 +128,17 @@ def experiments(records, limit=60):
 
 def activity(records, sides, lines=10):
     """What each side was given and what it did with it."""
-    out = ["round,side,minutes_given,minutes_used,trials_given,trials_used,new_entries,failed_first_check,classes_missing,finished"]
+    out = ["round,side,minutes_given,minutes_used,trials_given,trials_used,new_entries,failed_first_check,new_types,types_fielded,finished"]
     for r in [r for r in records if r["round"] > 0][-lines:]:
         for s in sides:
             a = r["agents"].get(f"{s}_generator")
             if a is None:                                        # it was not asked to write
-                out.append(f"{r['round']},{s},0,0,0,0,0,0,,paused")
+                out.append(f"{r['round']},{s},0,0,0,0,0,0,,,paused")
                 continue
             out.append(f"{r['round']},{s},{r['plan']['generation_minutes']},{a['seconds'] / 60:.1f},{r['plan']['trials']},"
                        f"{r['trials'][s]},{len(r['new_entries'][s])},{len(r['first_check_failures'][s])},"
-                       f"{' '.join(r['not_delivered'][s])},{a['status'] == 'ok'}")
+                       f"{' '.join(r['new_types']) if s == 'problem' else ''},{' '.join(sorted({ids.class_of(i) for i in r['rosters'][s]}))},"
+                       f"{a['status'] == 'ok'}")
     return "\n".join(out) + "\n"
 
 

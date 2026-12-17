@@ -11,8 +11,8 @@ import time
 
 import yaml
 
-from . import ids, lint, views
-from .library import CODE_FILE
+from . import ids, lint, outbox, views
+from .library import CODE_FILE, OTHER
 from .transport import ClusterUnavailable, JobFailed
 
 log = logging.getLogger("seos")
@@ -66,12 +66,10 @@ class Desk:
         return seconds
 
     def _play(self, number, letters, pairs, problems, algorithms, instances, seconds):
-        for p in problems.values():
-            p["tier"] = "standard" if p["tier"] == "extended" else p["tier"]        # ten times longer does not fit
+        problems = {k: v | {"tier": "standard" if v["tier"] == "extended" else v["tier"]} for k, v in problems.items()}     # ten times longer does not fit
         bundle = {"mode": "match", "seeds": [secrets.randbelow(SEED_BELOW) for _ in range(instances)],
                   "pairs": [[self.kind, p, a] for p, a in pairs],
-                  "problems": {k: {f: v[f] for f in ("class", "tier", "code")} for k, v in problems.items()},
-                  "algorithms": {k: {f: v[f] for f in ("class", "code")} for k, v in algorithms.items()}}
+                  "problems": problems, "algorithms": algorithms}
         return self.sys.job(self.kind, f"r{self.t:05d}{letters}{number}", bundle, seconds, stop_at=self.end,
                             poll_s=self.cfg["poll_s"])["runs"]
 
@@ -86,19 +84,26 @@ class TrialDesk(Desk):
         if not isinstance(names, list) or not 1 <= len(names) <= self.cfg["max_entries"] or len(set(map(str, names))) < len(names):
             raise Refused(f"give 1 to {self.cfg['max_entries']} different entries")
         mine = {n: self._entry(n) for n in map(str, names)}
-        asked = args.get("opponents") or self.opponents
-        if not isinstance(asked, list) or any(i not in self.opponents for i in asked):
-            raise Refused(f"opponents must come from {self.opponents}")
-        pairs = [(n, o) for n, e in mine.items() for o in dict.fromkeys(asked) if ids.class_of(o) == e["class"]]
+        asked, other = args.get("opponents") or [], OTHER[self.side]
+        if not isinstance(asked, list) or not all(isinstance(i, str) and self.sys.lib[other].playable(i) for i in asked):
+            raise Refused("opponents must be full IDs of entries of the other side")
+        theirs, pairs = {}, []
+        for n, e in mine.items():
+            if "simple" in e:                                    # a new type: nothing else can play it yet
+                theirs[f"simple.py of {n}"] = {"class": e["class"], "type": e["type"], "code": e.pop("simple")}
+                pairs.append((n, f"simple.py of {n}"))
+                continue
+            known = [i for i in self.opponents if ids.class_of(i) == e["class"]] or self.sys.latest(other, [e["class"]]) \
+                or [i for i in [self.sys.newest(other, e["class"])] if i]
+            pairs += [(n, o) for o in dict.fromkeys([i for i in asked if ids.class_of(i) == e["class"]] or known)]
         if not pairs:
-            raise Refused("no opponent of the same class; the entry will still get its contract test after you finish")
+            raise Refused("the other side has nothing of this type; the entry will still get its contract test after you finish")
         instances = self.cfg["instances"]
         if len(pairs) * instances > self.cfg["max_runs"]:
             raise Refused(f"{len(pairs)} pairs x {instances} instances is more than {self.cfg['max_runs']} runs; name fewer entries "
                           "or opponents")
         seconds = self._seconds()
-        lib = self.sys.lib["algorithm" if self.side == "problem" else "problem"]
-        theirs = {o: {"class": ids.class_of(o), "code": lib.code(o), "tier": lib.cards[o].get("tier")} for _, o in pairs}
+        theirs |= {o: self.sys.bundle(other, o) for _, o in pairs if o not in theirs}
         problems, algorithms = (mine, theirs) if self.side == "problem" else (theirs, mine)
         runs = self._play(number, f"t{self.side[0]}", [(n, o) if self.side == "problem" else (o, n) for n, o in pairs],
                           problems, algorithms, instances, seconds)
@@ -106,21 +111,21 @@ class TrialDesk(Desk):
 
     def _entry(self, name):
         lib = self.sys.lib[self.side]
-        if name in lib.cards:
-            return {"class": ids.class_of(name), "code": lib.code(name), "tier": lib.cards[name].get("tier")}
+        if lib.playable(name):
+            return self.sys.bundle(self.side, name)
         out = (self.sys.side[self.side] / "outbox").resolve()
         d = (out / name).resolve()
         if d.parent != out or not d.is_dir():
             raise Refused(f"{name[:60]!r} is neither a folder in outbox/ nor an ID from your library")
         try:
-            meta = lint.read_card(d / "card.yaml")
-            code = (d / CODE_FILE[self.side]).read_text(encoding="utf-8")
+            draft = outbox.read_draft(self.side, d, lib, readme=False)
         except (OSError, ValueError, yaml.YAMLError) as e:
             raise Refused(f"{name}: cannot read card.yaml or {CODE_FILE[self.side]} ({type(e).__name__})")
-        errors = lint.check_draft(self.side, meta, code, None, lib, self.sys.sealed)
+        errors = lint.check_draft(self.side, draft, lib, self.sys.types, self.sys.sealed, self.sys.cfg["new_types"],
+                                 self.sys.shelf_check(self.side, during_call=True))
         if errors:
             raise Refused(f"{name}: " + "; ".join(errors))
-        return {"class": meta["class"], "code": code, "tier": meta.get("tier")}
+        return self.sys.draft_bundle(self.side, draft)
 
     def _report(self, runs, pairs):
         lines = ["entry,opponent,instance,status,gap,gap10,gap50,time_s,measured_against,note"]
@@ -168,7 +173,7 @@ class ExperimentDesk(Desk):
         unknown = [n[:60] for n in names if not lib.playable(n)]
         if unknown:
             raise Refused(f"not in the {side} library, or illegitimate: {', '.join(unknown)}")
-        return {n: {"class": ids.class_of(n), "code": lib.code(n), "tier": lib.cards[n].get("tier")} for n in names}
+        return {n: self.sys.bundle(side, n) for n in names}
 
     @staticmethod
     def _report(rows):

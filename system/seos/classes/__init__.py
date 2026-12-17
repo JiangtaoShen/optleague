@@ -1,4 +1,7 @@
-"""Trusted problem-class definitions: instance schema, checker, objective, reference."""
+"""The problem types the system starts with: instance schema, checker, objective and an outside reference solver.
+
+Types the problem side defines later are in catalogue.py; the worker plays them as host.OwnType.
+"""
 from . import obpp, tsp, cvrp
 
 REGISTRY = {m.CODE: m for m in (obpp, tsp, cvrp)}

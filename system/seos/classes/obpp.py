@@ -4,6 +4,7 @@ import numpy as np
 from .common import finite_array, is_int, require_fields
 
 CODE, NAME, KIND = "PK.OBPP", "Online bin packing", "online"
+STRUCTURE = "grouping under one capacity, decided item by item without knowing the future"
 REFERENCE_USES_ALL_TIME = False
 SCALE = ("0.05 = 5 % more bins than a lower bound that knows all items in advance. An online algorithm cannot reach 0 on every "
          "stream, so what counts is the difference between algorithms on the same streams.")

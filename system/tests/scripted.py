@@ -5,12 +5,14 @@
 import json
 import pathlib
 import sys
+import tempfile
 import time
 
 import yaml
 
 ROOT = pathlib.Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
+from own_type import OWN, TYPE
 from seos.agents import AgentResult
 from seos.loop import System
 from seos.store import Store
@@ -21,6 +23,15 @@ README = {"problem": "## Idea\nx\n## Why it is hard\nx\n## Limits\nx\n",
 TSP = ("import numpy as np\ndef generate(seed):\n"
        "    return {'coords': np.random.default_rng(seed).uniform(0, 9, (%d, 2)).tolist()}\n")
 ALG = "def solve(instance, budget_s, seed, report):\n    return list(range(len(instance['coords'])))\n"
+
+
+def define(out, name, cls, files=OWN, **about):
+    """A folder that defines a new problem type."""
+    draft(out, name, cls, files["generator.py"], "problem")
+    for f, text in files.items():
+        (out / name / f).write_text(text)
+    card = yaml.safe_load((out / name / "card.yaml").read_text()) | {"type": TYPE | about}
+    (out / name / "card.yaml").write_text(yaml.safe_dump(card))
 
 
 def draft(out, name, cls, code, side):
@@ -36,8 +47,9 @@ class Scripted:
     """Plays every role and records what each agent could see. `trouble` is called before a role acts."""
 
     def __init__(self):
-        self.seen, self.verdicts, self.publish, self.trials, self.calls = {}, [], [], {}, []
-        self.plan, self.experiments, self.results = {}, [], []           # added to plan.json; asked of the tool; its answers
+        self.seen, self.verdicts, self.publish, self.trials, self.calls, self.reads = {}, [], [], {}, [], {}
+        self.readable = {}                                               # role -> the folders of every call it may read
+        self.plan, self.experiments, self.results, self.brief = {}, [], [], "hello problems"           # added to plan.json; asked of the tool; its answers
         self.trouble = lambda role, task: None
         self.up = lambda: True                                           # the answer to the question whether the service works
 
@@ -46,25 +58,27 @@ class Scripted:
         if task.startswith("Reply"):
             return AgentResult("ok" if self.up() else "unavailable", 0.1)
         self.calls.append(role)
+        self.readable.setdefault(role, []).append(list(readable))
         (log_dir / "task.md").write_text(task, encoding="utf-8")
         self.seen.setdefault(role, []).append(
             {p.relative_to(cwd).as_posix(): p.read_text(encoding="utf-8") for p in cwd.rglob("*") if p.is_file()}
             | {"task": task})
         result = self.trouble(role, task)
         if result:
+            result.read = self.reads.get(role, [])
             return result
         if role.startswith("meta"):
             self.results = [tool[1](x) for x in self.experiments]
             (out / "plan.json").write_text(json.dumps({
                 "generation_minutes": 99, "instances_per_problem": 1, "third_evaluation": True,
-                "classes": ["PK.OBPP", "RT.TSP"], "reasons": "test", "verdicts": self.verdicts, "publish": self.publish} | self.plan))
-            (out / "to_problem_side.md").write_text("hello problems")
+                "reasons": "test", "verdicts": self.verdicts, "publish": self.publish} | self.plan))
+            (out / "to_problem_side.md").write_text(self.brief)
         elif task.startswith("# Repair"):
             if role == "algorithm_generator":
                 draft(out, "broken", "RT.TSP", ALG + f"# {len(self.calls)}\n", "algorithm")      # new code every round
         elif role == "problem_generator":
             draft(out, "small", "RT.TSP", TSP % 30 + f"# {len(self.calls)}\n", "problem")
-            draft(out, "windows", "RT.CVRP", "# time windows\n" + TSP % 9, "problem")
+            draft(out, "windows", "RT.CVRP", "# as in TSPLIB\n" + TSP % 9, "problem")
             first = sorted(p.name for p in (cwd / "library").glob("PK/OBPP/PRB*"))[0]
             (out / "roster.json").write_text(json.dumps([
                 {"mode": "create", "dir": "small"}, {"mode": "create", "dir": "windows"},
@@ -77,12 +91,20 @@ class Scripted:
             self.trials = {k: tool[1](v) for k, v in {
                 "ran": {"entries": ["broken", "good", own]}, "outside": {"entries": ["../inbox"]},
                 "foreign": {"entries": ["good"], "opponents": ["PRB-RT-TSP-000099-X"]}, "junk": "x"}.items()}
-        return AgentResult("ok", 0.1, usd=0.01)
+        return AgentResult("ok", 0.1, usd=0.01, read=self.reads.get(role, []))
+
+
+def config_without_shelf():
+    """The settings of a run, without a shelf: a test that wants one says so."""
+    cfg = yaml.safe_load((ROOT / "config/default.yaml").read_text(encoding="utf-8")) | {"shelf": []}
+    path = pathlib.Path(tempfile.gettempdir()) / "seos_test_config.yaml"
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    return path
 
 
 def new_store(path):
     store = Store(path)
-    store.create(ROOT / "config/default.yaml", ROOT / "config/sealed.yaml")
+    store.create(config_without_shelf(), ROOT / "tests/sealed.yaml")
     return store
 
 

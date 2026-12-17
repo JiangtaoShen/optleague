@@ -8,6 +8,7 @@ import numpy as np
 from .common import distances, finite_array, is_int, require_fields
 
 CODE, NAME, KIND = "RT.TSP", "Euclidean TSP", "solve"
+STRUCTURE = "one cyclic sequence, cost of neighbouring pairs, no side constraint"
 REFERENCE_USES_ALL_TIME = False
 SCALE = ("0.05 = a tour 5 % longer than the reference. Simple local search reaches about 0.05, a good solver stays below 0.01, "
          "so 0.03 is far from solved.")

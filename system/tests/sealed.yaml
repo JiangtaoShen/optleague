@@ -1,0 +1,6 @@
+# For the tests only: names that are refused, so that the refusal and its repair can be tried.
+patterns:
+  - 'TSPLIB'
+  - 'CVRPLIB'
+  - 'CO-?Bench'
+  - 'OR-?Library'

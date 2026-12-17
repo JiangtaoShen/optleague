@@ -1,9 +1,12 @@
 """Entry point on the compute node: python -m seos.worker.main <bundle.json> <result.json>
 
-Bundle "check": {"mode": "check", "deadline_s", "entries": [{"key", "side", "class", "tier", "code"}], "seeds"}
+Bundle "check": {"mode": "check", "deadline_s", "entries": [{"key", "side", "class", "code"}], "seeds"}
 Bundle "match": {"mode": "match", "deadline_s", "problems": {id: {class, tier, code}},
                  "algorithms": {id: {class, code}}, "pairs": [[evaluation, prob, alg]], "seeds": [...]}
+Entries of a type the problem side defined also have "type" {rules, seconds, objective}; its problems have "solver", in the
+check also "simple" when they define the type; its algorithms have "sample" in the check, the code of a generator.
 """
+import contextlib
 import hashlib
 import json
 import multiprocessing as mp
@@ -13,10 +16,11 @@ import time
 
 import numpy as np
 
-from seos.classes import REGISTRY, TIERS
+from seos.classes import TIERS, relative_gap
 from seos.worker import host
 
 END = None          # absolute time after which no new task starts
+LEAST_MARGIN = 0.01 # by which the solver of a new type must beat its simple method
 
 
 class NotRun(Exception):
@@ -73,37 +77,64 @@ def digest(inst):
 
 
 def check_entry(e, seeds):
-    cls = REGISTRY[e["class"]]
-    if e["side"] == "problem":
-        hashes = []
-        for s in seeds:
-            a = host.generate(e["code"], e["class"], s)
-            if digest(a) != digest(host.generate(e["code"], e["class"], s)):
-                raise host.RunError("generate(seed) is not reproducible")
-            hashes.append(digest(a))
-        if len(set(hashes)) < len(hashes):
-            raise host.RunError("different seeds give identical instances")
-        return {"info": {"size": cls.size(a)}}
-    objectives = []
+    spec = e.get("type")
+    cls = host.type_of(e["class"], spec, strict=True)
+    if e["side"] == "algorithm":
+        samples = [host.generate(e["sample"], e["class"], s, spec) if spec else cls.sample(np.random.default_rng(s)) for s in seeds]
+        return {"info": {"sample_objectives": [host.play(e["code"], cls, inst, 1.0, s)["objective"] for inst, s in zip(samples, seeds)]}}
+    instances = []
     for s in seeds:
-        inst = cls.sample(np.random.default_rng(s))
-        objectives.append(host.run(e["code"], e["class"], inst, "standard", s)["objective"])
-    return {"info": {"sample_objectives": objectives}}
+        instances.append(host.generate(e["code"], e["class"], s, spec))
+        if digest(instances[-1]) != digest(host.generate(e["code"], e["class"], s, spec)):
+            raise host.RunError("generate(seed) is not reproducible")
+    if len({digest(i) for i in instances}) < len(instances):
+        raise host.RunError("different seeds give identical instances")
+    return {"info": {"size": cls.size(instances[-1])} | (check_type(e, cls, instances) if spec else {})}
+
+
+def part(name, *args):
+    """A run of one file of a type; its errors say which file it was."""
+    try:
+        return host.play(*args)
+    except host.RunError as e:
+        raise host.RunError(f"{name}: {e}")
+
+
+def check_type(e, cls, instances):
+    """The problem side must solve its own problem. When it defines the type, its solver must also beat its simple method:
+    where that is as good as anything known, nothing shows that there is something to find."""
+    solver = [part("solver.py", e["solver"], cls, inst, 2.0, 0)["objective"] for inst in instances]
+    if min(map(abs, solver)) < 1e-9:
+        raise host.RunError("the objective of your solver is 0, so no relative gap can be computed")
+    info = {"solver_objectives": [abs(v) for v in solver]}
+    if "simple" not in e:
+        return info
+    with host.referee(cls, instances[0], 60) as evaluate:
+        for nonsense in host.NONSENSE:
+            with contextlib.suppress(ValueError):
+                if evaluate(nonsense) < solver[0]:
+                    raise host.RunError(f"evaluate() accepts {json.dumps(nonsense)} as a solution better than your solver's")
+    simple = [part("simple.py", e["simple"], cls, inst, 1.0, 0)["objective"] for inst in instances]
+    info["simple_gaps"] = [round(relative_gap(a, b), 4) for a, b in zip(simple, solver)]
+    if sum(info["simple_gaps"]) / len(instances) < LEAST_MARGIN:
+        raise host.RunError(f"simple.py comes within {info['simple_gaps']} of solver.py (gap per instance); on average it must be at "
+                            f"least {LEAST_MARGIN} behind, otherwise nothing shows that the problem is hard")
+    return info
 
 
 def make_instance(prob, seed):
-    return {"instance": host.generate(prob["code"], prob["class"], seed)}
+    return {"instance": host.generate(prob["code"], prob["class"], seed, prob.get("type"))}
 
 
 def make_reference(prob, inst):
-    return {"reference": host.reference(prob["class"], inst, prob["tier"], max(1.0, END - time.time()))}
+    return {"reference": host.reference(prob["class"], inst, prob["tier"], max(1.0, END - time.time()), prob.get("type"), prob.get("solver"))}
 
 
 def run_match(prob, alg, inst, seed):
-    cls, factor = REGISTRY[prob["class"]], TIERS[prob["tier"]]
+    cls, factor = host.type_of(prob["class"], prob.get("type")), TIERS[prob["tier"]]
     if time.time() + cls.budget(inst, factor) > END + 60:                   # would be cut off half-way: do not start
         raise NotRun("not enough time left in this round")
-    return host.run(alg["code"], prob["class"], inst, prob["tier"], seed)
+    return host.play(alg["code"], cls, inst, factor, seed)
 
 
 def core_list(n):
@@ -160,10 +191,11 @@ def match(pool, b):
         found = [r[4]["objective"] for r in mine if r[4]["status"] == "ok"]
         solver = refs[k].get("reference")                  # None if the reference solver ran out of time
         ref, source = solver, "solver"
-        if found and solver is not None and min(found) < solver * (1 - 1e-9):
+        if found and solver is not None and min(found) < solver - 1e-9 * abs(solver):
             ref, source = min(found), "best_found"
         for ev, p, a, i, r in mine:
-            if r["status"] == "ok" and solver is None:
+            if solver is None and (r["status"] == "ok" or r["status"] == "failed" and probs[p].get("type")):
+                # in a type of its own the problem side has not even shown that there is a solution
                 r |= {"status": "no_reference", "error": "not scored, no reference: " + refs[k].get("error", "")[-300:]}
             elif r["status"] == "ok":
                 r |= host.gaps(r, ref)

@@ -8,6 +8,7 @@ import yaml
 from . import ids
 from .files import now, write, write_yaml
 
+SOLVER = "solver.py"            # the problem side's own solution, in types it defined; never shown to the other side
 CODE_FILE = {"problem": "generator.py", "algorithm": "algorithm.py"}
 PREFIX = {"problem": "PRB", "algorithm": "ALG"}
 SIDES = ("problem", "algorithm")
@@ -19,7 +20,8 @@ IN_USE = STATUSES[:2]
 INDEX_ROWS = 60                 # an index longer than this is more than an agent can read every round
 
 
-def code_hash(code):
+def code_hash(code, solver=None):
+    code = f"{code}\n{solver}" if solver else code
     return hashlib.sha256("\n".join(l.rstrip() for l in code.strip().splitlines()).encode()).hexdigest()
 
 
@@ -39,23 +41,29 @@ class Library:
     def code(self, entry_id):
         return (self.dir(entry_id) / CODE_FILE[self.side]).read_text(encoding="utf-8")
 
+    def solver(self, entry_id):
+        p = self.dir(entry_id) / SOLVER
+        return p.read_text(encoding="utf-8") if p.exists() else None
+
     def find_hash(self, h):
         return next((i for i, c in self.cards.items() if c["hash"] == h), None)
 
     def playable(self, entry_id):
         return entry_id in self.cards and self.cards[entry_id]["status"] != "rejected"
 
-    def add(self, meta, code, readme, rnd, mode, parent, checks):
+    def add(self, meta, code, readme, rnd, mode, parent, checks, solver=None):
         n = 1 + max((int(i.split("-")[3]) for i in self.cards), default=0)
         entry_id = ids.make_id(PREFIX[self.side], meta["class"], n)
         card = {"id": entry_id, "name": meta["name"], "class": meta["class"], "status": "active",
                 "summary": meta["summary"]}
         if self.side == "problem":
             card["tier"] = meta["tier"]
-        card |= {"mode": mode, "parent": parent, "round": rnd, "created": now(), "hash": code_hash(code),
+        card |= {"mode": mode, "parent": parent, "round": rnd, "created": now(), "hash": code_hash(code, solver),
                  "checks": checks, "evidence": {}}
         d = self.dir(entry_id)
         write(d / CODE_FILE[self.side], code)
+        if solver:
+            write(d / SOLVER, solver)
         write(d / "README.md", readme)
         self._save(card)
         self.log(f"added {entry_id} ({mode}" + (f" from {parent})" if parent else ")"))

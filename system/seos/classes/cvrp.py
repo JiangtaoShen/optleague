@@ -4,6 +4,7 @@ import numpy as np
 from .common import finite_array, is_int, require_fields, vrp_reference
 
 CODE, NAME, KIND = "RT.CVRP", "Capacitated VRP", "solve"
+STRUCTURE = "grouping under a capacity and a sequence within each group, cost of neighbouring pairs"
 REFERENCE_USES_ALL_TIME = True
 SCALE = ("0.05 = routes 5 % longer than the reference. Savings without local search reach about 0.05, a good solver stays below "
          "0.01, so 0.03 is far from solved.")
@@ -15,7 +16,8 @@ Problem side   generator.py : generate(seed: int) -> {"coords": [[x, y], ...], "
                customer demands are integers in [1, capacity]
 Algorithm side algorithm.py : solve(instance: dict, budget_s: float, seed: int, report) -> list[list[int]]
                Return routes of customer indices without the depot; each customer exactly once; any number
-               of routes. Call report(routes) whenever a better solution is found (same rule as TSP).
+               of routes. Call report(routes) whenever a better solution is found (only
+               the best report before the time limit counts; report improvements only).
 Score: gap = (distance - reference) / reference, reference = the better of
 PyVRP and the best solution of the match. Standard time limit: max(5, 0.04 n) s.
 """

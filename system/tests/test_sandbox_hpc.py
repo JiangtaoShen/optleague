@@ -33,6 +33,13 @@ def test_nothing_outside_is_reachable():
     assert "FOUND[]" in str(e.value), str(e.value)
 
 
+def test_rules_of_an_agent_are_confined_too():
+    code = PROBE.format(home=os.path.expanduser("~")).replace("def generate(seed)", "def check_instance(instance)")
+    with pytest.raises(host.RunError) as e:
+        host.generate("def generate(seed):\n    return {'a': 1}", "XX.TEST", 1, {"rules": code, "seconds": 5, "objective": "minimize"})
+    assert "FOUND[]" in str(e.value)
+
+
 def test_memory_is_limited():
     code = "import numpy as np\ndef generate(seed):\n    return np.ones(10**9).sum()"
     with pytest.raises(host.RunError) as e:

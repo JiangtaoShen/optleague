@@ -9,7 +9,7 @@ import time
 import pytest
 
 import run
-from scripted import ROOT, TSP, Scripted, draft, open_system
+from scripted import ROOT, TSP, Scripted, draft, open_system, config_without_shelf
 from seos import loop
 from seos.agents import AgentResult
 from seos.files import read_jsonl
@@ -30,11 +30,11 @@ def tree(s):
             "cards": {side: {i: c["status"] for i, c in s.lib[side].cards.items()} for side in s.lib}}
 
 
-def check_complete(s, rounds):
+def check_complete(s, rounds, played=None):
     """No gaps, no duplicates, nothing left over."""
     assert [r["round"] for r in s.store.read("rounds")] == list(range(rounds))
     keys = [(r["round"], r["problem"], r["algorithm"], r["instance"]) for r in s.rows]
-    assert len(keys) == len(set(keys)) and {k[0] for k in keys} == set(range(rounds))
+    assert len(keys) == len(set(keys)) and {k[0] for k in keys} == set(range(played or rounds))
     for lib in s.lib.values():
         numbers = sorted(int(i.split("-")[3]) for i in lib.cards)
         assert numbers == list(range(1, len(numbers) + 1))               # no number lost to an undone entry
@@ -224,7 +224,8 @@ def test_malformed_output_costs_only_itself(setup, tmp_path):
     rec = s.store.read("rounds")[-1]
     assert rec["new_entries"]["problem"] == []
     assert rec["library_changes"]["algorithm"] == [] and len(s.state["feedback"]["algorithm"]["not_accepted"]) == 6
-    check_complete(s, 2)
+    check_complete(s, 2, played=1)                                       # nothing was fielded
+    assert s.state["rounds_without_scores"] == 1
     assert tree(make()) == tree(s)
 
 
@@ -250,7 +251,7 @@ def test_killed_while_being_created(tmp_path):
     """Git's read-only objects of an unfinished creation must not be in the way."""
     for _ in range(2):
         store = Store(tmp_path / "new")
-        store.create(ROOT / "config/default.yaml", ROOT / "config/sealed.yaml")
+        store.create(config_without_shelf(), ROOT / "tests/sealed.yaml")
         store._git("add", "-A")
     assert not store.exists()
 
