@@ -37,6 +37,9 @@ def main():
         return json.loads(inp.read(struct.unpack(">I", head)[0]))
 
     try:
+        own = os.path.join(os.path.dirname(sys.argv[1]), "modules")
+        if os.path.isdir(own):                         # the entry's own modules, copied from its side's kb/
+            sys.path.insert(0, own)
         spec = importlib.util.spec_from_file_location("entry", sys.argv[1])
         mod = importlib.util.module_from_spec(spec)
         sys.modules["entry"] = mod

@@ -2,11 +2,12 @@
 
 Everything here was written by an agent. What cannot be used is refused with a reason the side gets to read.
 """
+import pathlib
 import re
 
 import yaml
 
-from . import ids, lint
+from . import ids, lint, modules
 from .classes import REGISTRY
 from .files import read_json, write
 from .governance import text
@@ -16,17 +17,28 @@ TYPE_FILES = ("statement.md", "rules.py", "simple.py")
 
 
 def read_draft(side, d, lib=None, parent=None, readme=True):
-    """{card, files, readme}. A problem of an existing type may leave out its solver: then it gets that of its parent, or the
-    latest one of the type."""
+    """{card, files, readme, modules, module_errors}. A problem of an existing type may leave out its solver: then it gets that of
+    its parent, or the latest one of the type. modules: {"code": {path: text}, "solver": {...}}, what the code and the solver
+    import from the side's kb/ as it is now."""
     card, files = lint.read_card(d / "card.yaml"), {CODE_FILE[side]: (d / CODE_FILE[side]).read_text(encoding="utf-8")}
+    kb, inherited = pathlib.Path(d).parent.parent / "kb", None
     if side == "problem" and isinstance(card, dict) and str(card.get("class")) not in REGISTRY:
         wanted = (SOLVER, *TYPE_FILES) if "type" in card else (SOLVER,)
         files |= {f: (d / f).read_text(encoding="utf-8") for f in wanted if (d / f).exists()}
         if SOLVER not in files and "type" not in card and lib is not None:
             earlier = [i for i in lib.cards if ids.class_of(i) == card.get("class") and lib.playable(i)]
-            solver = next(filter(None, map(lib.solver, [*([parent] if parent in earlier else []), *sorted(earlier, reverse=True)])), None)
-            files |= {SOLVER: solver} if solver else {}
-    return {"card": card, "files": files, "readme": (d / "README.md").read_text(encoding="utf-8") if readme else None}
+            inherited = next((x for x in map(lib.solver_source, [*([parent] if parent in earlier else []), *sorted(earlier, reverse=True)])
+                              if x[0]), None)
+            files |= {SOLVER: inherited[0]} if inherited else {}
+    found, errors = {"code": {}, "solver": {}}, []
+    for part, f in (("code", CODE_FILE[side]), ("solver", SOLVER)):
+        if part == "solver" and inherited:
+            found["solver"] = inherited[1]
+        elif files.get(f):
+            found[part], e = modules.resolve(files[f], kb, lint.ALLOWED_IMPORTS)
+            errors += [f"{f}: {x}" for x in e]
+    return {"card": card, "files": files, "readme": (d / "README.md").read_text(encoding="utf-8") if readme else None,
+            "modules": found, "module_errors": errors}
 
 
 def read_roster(side, out, lib, plan):

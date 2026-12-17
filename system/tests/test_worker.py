@@ -7,6 +7,7 @@ import pytest
 
 from own_type import OWN
 from seos import ids
+from seos.modules import pack
 from seos.worker import host, main
 
 ROOT = pathlib.Path(__file__).parents[1] / "seeds"
@@ -36,6 +37,13 @@ def test_seed_pair(cls, prob, alg):
     r |= host.gaps(r, ref)
     print(cls, r)
     assert -0.02 < r["gap"] < 1.0
+
+
+def test_entries_run_with_their_own_modules():
+    gen = (ROOT / "problems/tsp_uniform/generator.py").read_text()
+    code = pack("from shapes import uniform\ndef generate(seed):\n    return uniform.generate(seed)\n", {"shapes/uniform.py": gen})
+    assert host.generate(code, "RT.TSP", 3) == host.generate(gen, "RT.TSP", 3)
+    assert host.unpack(pack("x = 1", {"../up.py": "y", "a/b.py": "z"})) == ("x = 1", {"a/b.py": "z"})
 
 
 def test_bad_solution_and_crash():

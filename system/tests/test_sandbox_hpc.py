@@ -86,3 +86,13 @@ def test_reference_solvers_are_hidden():
 def test_self_test_passes_here():
     from seos.worker import main
     main.self_test()
+
+
+def test_own_modules_are_importable_but_not_writable():
+    """An entry's modules from kb/ lie beside it in the sandbox, read-only like the entry itself."""
+    from seos.modules import pack
+    tool = "import os\ndef probe():\n    try:\n        open(__file__, 'a').close()\n        return 'writable'\n    except OSError:\n        return 'read-only'\n"
+    code = pack("from tools import probe\ndef generate(seed):\n    raise SystemError('STATE' + probe.probe())\n", {"tools/probe.py": tool})
+    with pytest.raises(host.RunError) as e:
+        host.generate(code, "RT.TSP", 1)
+    assert "STATEread-only" in str(e.value), str(e.value)

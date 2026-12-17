@@ -47,7 +47,7 @@ trial:
 
 judge_at_once: 12              # new entries the Meta-Agent judges per round
 publish_min_runs: 6            # scored runs an entry needs before it can be published
-kb_max_notes: 40
+kb_max_bytes: 5000000       # each agent's kb/: notes, code, data, tools in any form; stated in the task, not enforced
 snapshot_hours: [0, 3, 6, 12]  # running time, then every 12 hours
 snapshot_every_hours: 12
 

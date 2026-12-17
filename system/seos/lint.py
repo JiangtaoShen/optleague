@@ -7,8 +7,9 @@ import yaml
 from .catalogue import CODE, OBJECTIVES, SECONDS
 from .classes import REGISTRY, TIERS
 from .library import CODE_FILE, SOLVER, code_hash
+from .modules import names as module_names, pack
 
-ENTRY_POINTS = {"generator": ["generate"], "solve": ["solve"], "online": ["Packer"], "rules": ["check_instance", "evaluate"]}
+ENTRY_POINTS = {"generator": ["generate"], "solve": ["solve"], "online": ["Packer"], "rules": ["check_instance", "evaluate"], "module": []}
 DEVICE = re.compile(r"CON|PRN|AUX|NUL|COM\d|LPT\d")                  # Windows makes no folder with such a name
 ALLOWED_IMPORTS = {"numpy", "scipy", "numba", "math", "random", "time", "heapq", "bisect", "itertools", "functools",
                    "collections", "operator", "dataclasses", "typing", "statistics", "__future__"}
@@ -40,7 +41,8 @@ def read_card(path):
         raise ValueError("card.yaml is nested too deeply")
 
 
-def scan_code(kind, code):
+def scan_code(kind, code, own=()):
+    """own: top-level names of the side's own modules that the code may import besides the allowed packages."""
     if len(code) > 60000:
         return ["code is longer than 60000 characters"]
     try:
@@ -51,7 +53,7 @@ def scan_code(kind, code):
     for node in ast.walk(tree):
         mods = [a.name for a in node.names] if isinstance(node, ast.Import) else \
                [node.module or "."] if isinstance(node, ast.ImportFrom) else []
-        errors += [f"import of {m} is not allowed" for m in mods if m.split(".")[0] not in ALLOWED_IMPORTS]
+        errors += [f"import of {m} is not allowed" for m in mods if m.split(".")[0] not in ALLOWED_IMPORTS | set(own)]
         if isinstance(node, ast.Name) and node.id in BANNED_NAMES:
             errors.append(f"use of {node.id} is not allowed")
         if isinstance(node, ast.Attribute) and (node.attr in BANNED_ATTRIBUTES or re.fullmatch(
@@ -60,6 +62,21 @@ def scan_code(kind, code):
     defined = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
     errors += [f"{name} is not defined at top level" for name in ENTRY_POINTS[kind] if name not in defined]
     return sorted(set(errors))
+
+
+def draft_code(side, draft):
+    """(code, solver) of a draft as the worker runs them: with the modules of kb/ they import."""
+    mods, files = draft.get("modules") or {}, draft["files"]
+    solver = files.get(SOLVER)
+    return pack(files[CODE_FILE[side]], mods.get("code") or {}), pack(solver, mods.get("solver") or {}) if solver else None
+
+
+def check_modules(draft):
+    mods = draft.get("modules") or {}
+    every = {**(mods.get("solver") or {}), **(mods.get("code") or {})}
+    return list(draft.get("module_errors") or []) + [f"kb/{p}: {e}" for p, t in every.items()
+                                                    for e in scan_code("module", t, module_names(every))] + \
+        [f"kb/{p} contains an e-mail address" for p, t in every.items() if EMAIL.search(t)]
 
 
 def check_readme(side, text):
@@ -144,7 +161,7 @@ def check_draft(side, draft, library, types, sealed_patterns, new_types=True, sh
 
 def _check_draft(side, draft, library, types, sealed_patterns, new_types, shelf=None):
     meta, files, readme = draft["card"], draft["files"], draft["readme"]
-    code, solver = files[CODE_FILE[side]], files.get(SOLVER)
+    code, solver, mods = files[CODE_FILE[side]], files.get(SOLVER), draft.get("modules") or {}
     if not isinstance(meta, dict):
         return ["card.yaml must be a mapping"]
     cls = str(meta.get("class"))
@@ -165,9 +182,11 @@ def _check_draft(side, draft, library, types, sealed_patterns, new_types, shelf=
     if side == "problem" and str(meta.get("tier")) not in tiers:
         errors.append(f"tier must be one of {tiers} in {'a type of your own' if own else 'this class'}")
     if side == "problem" and own:
-        errors += [f"solver.py: {e}" for e in scan_code("solve", solver)] if solver else ["solver.py is missing"]
-    twin = library.find_hash(code_hash(code, solver))
+        errors += [f"solver.py: {e}" for e in scan_code("solve", solver, module_names(mods.get("solver") or {}))] if solver else \
+            ["solver.py is missing"]
+    errors += check_modules(draft)
+    twin = library.find_hash(code_hash(*draft_code(side, draft)))
     if twin:
         errors.append(f"code is identical to {twin}; use mode 'select' instead")
     kind = "generator" if side == "problem" else REGISTRY[cls].KIND if cls in REGISTRY else "solve"
-    return errors + (check_readme(side, readme) if readme is not None else []) + scan_code(kind, code)
+    return errors + (check_readme(side, readme) if readme is not None else []) + scan_code(kind, code, module_names(mods.get("code") or {}))

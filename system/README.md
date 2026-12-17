@@ -76,7 +76,7 @@ Waiting and undone work do not count as running time.
 
 | Path | Content | Undone with a stage? |
 |---|---|---|
-| `world/meta`, `world/problem_side`, `world/algorithm_side` | the agents' directories: inbox, outbox, knowledge base, library | yes |
+| `world/meta`, `world/problem_side`, `world/algorithm_side` | the agents' directories: inbox, outbox, `kb/` (each agent's own space, in any form), library | yes |
 | `world/system/` | `state.json`; one file per round in `results/` (every run with its seed), `rounds/` (plan, issues, verdicts, rosters, replies, library changes, failures, times), `experiments/` and `snapshots/`; `setup/` (the settings, prompts and code of this run) | yes |
 | `history.git` | every version of `world/`, one per stage. Tags: `round-00012`, `hour-024` | - |
 | `ledger.jsonl` | cost of every agent call (USD, tokens, model) and cluster job (core hours) | no |
@@ -141,9 +141,9 @@ A run keeps the settings it was created with. It refuses to continue with change
     seos/loop.py        the four stages
     seos/store.py       the run folder: versions, records, archive
     seos/views.py       score tables for the agents      seos/tasks.py       what each agent is asked
-    seos/library.py     entries and indexes              seos/kb.py          knowledge-base indexes
+    seos/library.py     entries and indexes              seos/kb.py          tidies each agent's kb/
     seos/lint.py        local checks                     seos/ids.py         entry IDs
-    seos/files.py       file helpers
+    seos/files.py       file helpers                     seos/modules.py     kb/ modules an entry imports, frozen into it
     seos/agents.py      Claude Code calls                seos/transport.py   Slurm jobs
     seos/governance.py  limits of the plan, issue list   seos/outbox.py      what the two sides hand in
     seos/trial.py       what a test match may run        seos/lab_tool.py    the tool the agents see

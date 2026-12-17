@@ -15,6 +15,7 @@ from seos import governance, ids, kb, lint, loop, outbox, tasks, views
 from seos.agents import AgentResult, lab_tool, paths_read, read_transcript
 from seos.files import read_jsonl
 from seos.library import OTHER
+from seos.worker.host import PACKED
 from seos.lint import NOT_ACCEPTED, check_draft
 from seos.store import Store
 from seos.transport import ClusterUnavailable, JobFailed, Slurm
@@ -321,7 +322,7 @@ def test_new_types_can_be_switched_off(setup, tmp_path):
         assert check(x | {"card": x["card"] | {"class": cls}}), cls
     assert "rules.py: evaluate is not defined" in str(check(x | {"files": x["files"] | {"rules.py": "def check_instance(i): pass"}}))
     assert "also needs simple.py" in str(check(x | {"files": {k: v for k, v in x["files"].items() if k != "simple.py"}}))
-    assert "Your own problem types" not in tasks.generator("problem", 1, s.state["plan"], s.cfg | {"new_types": False}, 0, 9, [])
+    assert "Your own problem types" not in tasks.generator("problem", 1, s.state["plan"], s.cfg | {"new_types": False}, (0, 0), 9, [])
     assert check(x | {"card": x["card"] | {"type": TYPE | {"sources": ["ALE-Bench: ahc005", "own idea"]}}}) == []
 
 
@@ -457,11 +458,55 @@ def test_yardstick_in_a_run(setup):
     assert agents.seen["algorithm_generator"][-1]["inbox/yardstick.csv"].startswith("round,class")
 
 
-def test_emptied_notes_are_deleted(tmp_path):
-    (tmp_path / "failures").mkdir()
-    (tmp_path / "failures/a.md").write_text(" \n")
-    (tmp_path / "failures/b.md").write_text("kept")
-    assert kb.rebuild_index(tmp_path) == 1 and not (tmp_path / "failures/a.md").exists()
+def test_emptied_files_are_deleted(tmp_path):
+    """kb/ is in whatever form its agent chooses; code only removes what was written empty."""
+    (tmp_path / "anything/deep").mkdir(parents=True)
+    (tmp_path / "anything/deep/a.md").write_text(" \n")
+    (tmp_path / "anything/b.py").write_text("kept")
+    (tmp_path / "data.bin").write_bytes(bytes(range(256)))
+    assert kb.tidy(tmp_path) == (2, 260) and not (tmp_path / "anything/deep/a.md").exists()
+
+
+def entry_draft(side_dir, name, code):
+    d = side_dir / "outbox" / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "card.yaml").write_text(f"name: {name}\nclass: RT.TSP\nsummary: uses its own tools\n")
+    (d / "README.md").write_text("## Idea\nx\n## Works well on\nx\n## Weaknesses\nx\n## Usage\nx\n")
+    (d / "algorithm.py").write_text(code)
+    return outbox.read_draft("algorithm", d)
+
+
+def test_entries_carry_the_modules_they_import(setup):
+    """An entry may import modules its side keeps in kb/. They are checked like entry code, frozen into the entry when it is
+    accepted, run with it and shown with it."""
+    make, _ = setup
+    s = make()
+    side, lib = s.side["algorithm"], s.lib["algorithm"]
+    (side / "kb/tools").mkdir(parents=True)
+    (side / "kb/tools/ls.py").write_text("from tools.util import double\ndef improve(t):\n    return double(t)\n")
+    (side / "kb/tools/util.py").write_text("import numpy as np\ndef double(t):\n    return t\n")
+    (side / "kb/tools/bad.py").write_text("import os\n")
+    (side / "kb/notes.md").write_text("free form")
+    code = "from tools import ls\nimport math\ndef solve(inst, budget, seed, report):\n    return ls.improve(list(range(len(inst['points']))))\n"
+    draft = entry_draft(side, "own-tools", code)
+    assert sorted(draft["modules"]["code"]) == ["tools/ls.py", "tools/util.py"]
+    assert lint.check_draft("algorithm", draft, lib, s.types, s.sealed) == []
+    entry = s._enter("algorithm", draft | {"mode": "create", "parent": None, "checks": {}}, 1)
+    packed = lib.code(entry)
+    assert packed.startswith(PACKED) and "def double" in packed and "bad.py" not in packed
+    (side / "kb/tools/util.py").write_text("def double(t):\n    return t + t\n")
+    assert lib.code(entry) == packed                          # frozen when accepted
+    again = entry_draft(side, "own-tools-2", code)
+    assert lint.check_draft("algorithm", again, lib, s.types, s.sealed) == []   # same code, other modules: not a copy
+    lib.export(entry, side / "seen")
+    assert (side / f"seen/{entry}/modules/tools/util.py").read_text().count("return t\n") == 1
+
+    errors = lint.check_draft("algorithm", entry_draft(side, "bad-tools", code.replace("from tools import ls", "from tools import bad\nimport tools.gone")),
+                              lib, s.types, s.sealed)
+    assert any("kb/tools/bad.py: import of os is not allowed" in e for e in errors)
+    assert any("there is no kb/tools/gone.py" in e for e in errors)
+    errors = lint.check_draft("algorithm", entry_draft(side, "stdlib", "import os\n" + code), lib, s.types, s.sealed)
+    assert "algorithm.py: import of os is not allowed" in errors
 
 
 def test_trial_tool_protocol():
@@ -521,7 +566,7 @@ def test_cards_and_texts_are_taken_with_care(setup, tmp_path):
             lint.read_card(card)
     (tmp_path / "kb/failures").mkdir(parents=True)
     (tmp_path / "kb/failures/n.md").write_text("note by me@example.com")
-    assert kb.rebuild_index(tmp_path / "kb") == 1 and "example" not in (tmp_path / "kb/failures/n.md").read_text()
+    assert kb.tidy(tmp_path / "kb")[0] == 1 and "example" not in (tmp_path / "kb/failures/n.md").read_text()
 
 
 def test_large_classes_stay_readable(setup):

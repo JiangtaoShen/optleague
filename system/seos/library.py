@@ -7,6 +7,7 @@ import yaml
 
 from . import ids
 from .files import now, write, write_yaml
+from .modules import pack
 
 SOLVER = "solver.py"            # the problem side's own solution, in types it defined; never shown to the other side
 CODE_FILE = {"problem": "generator.py", "algorithm": "algorithm.py"}
@@ -39,11 +40,22 @@ class Library:
         return self.root / family / code / entry_id
 
     def code(self, entry_id):
-        return (self.dir(entry_id) / CODE_FILE[self.side]).read_text(encoding="utf-8")
+        """The entry's code with the modules of kb/ it was accepted with: what the worker runs."""
+        return pack((self.dir(entry_id) / CODE_FILE[self.side]).read_text(encoding="utf-8"), self.modules(entry_id, "code"))
 
     def solver(self, entry_id):
+        raw, modules = self.solver_source(entry_id)
+        return pack(raw, modules) if raw else None
+
+    def solver_source(self, entry_id):
+        """(solver.py, its modules) or (None, {})."""
         p = self.dir(entry_id) / SOLVER
-        return p.read_text(encoding="utf-8") if p.exists() else None
+        return (p.read_text(encoding="utf-8"), self.modules(entry_id, "solver")) if p.exists() else (None, {})
+
+    def modules(self, entry_id, part):
+        """{path: text} of the modules of kb/ that the code ("code") or the solver ("solver") of an entry imports."""
+        d = self.dir(entry_id) / "modules"
+        return {p: (d / p).read_text(encoding="utf-8") for p in self.cards[entry_id].get("modules", {}).get(part, [])}
 
     def find_hash(self, h):
         return next((i for i, c in self.cards.items() if c["hash"] == h), None)
@@ -51,19 +63,26 @@ class Library:
     def playable(self, entry_id):
         return entry_id in self.cards and self.cards[entry_id]["status"] != "rejected"
 
-    def add(self, meta, code, readme, rnd, mode, parent, checks, solver=None):
+    def add(self, meta, code, readme, rnd, mode, parent, checks, solver=None, modules=None):
+        """modules: {"code": {path: text}, "solver": {path: text}}, the modules of kb/ they import, frozen here."""
+        modules = {part: dict((modules or {}).get(part) or {}) for part in ("code", "solver")}
         n = 1 + max((int(i.split("-")[3]) for i in self.cards), default=0)
         entry_id = ids.make_id(PREFIX[self.side], meta["class"], n)
         card = {"id": entry_id, "name": meta["name"], "class": meta["class"], "status": "active",
                 "summary": meta["summary"]}
         if self.side == "problem":
             card["tier"] = meta["tier"]
-        card |= {"mode": mode, "parent": parent, "round": rnd, "created": now(), "hash": code_hash(code, solver),
+        card |= {"mode": mode, "parent": parent, "round": rnd, "created": now(),
+                 "hash": code_hash(pack(code, modules["code"]), pack(solver, modules["solver"]) if solver else None),
                  "checks": checks, "evidence": {}}
+        if any(modules.values()):
+            card["modules"] = {part: sorted(m) for part, m in modules.items()}
         d = self.dir(entry_id)
         write(d / CODE_FILE[self.side], code)
         if solver:
             write(d / SOLVER, solver)
+        for path, text in {**modules["solver"], **modules["code"]}.items():
+            write(d / "modules" / path, text)
         write(d / "README.md", readme)
         self._save(card)
         self.log(f"added {entry_id} ({mode}" + (f" from {parent})" if parent else ")"))
@@ -126,4 +145,6 @@ class Library:
         dest.mkdir(parents=True, exist_ok=True)
         for f in ("README.md", CODE_FILE[self.side]):
             shutil.copy(self.dir(entry_id) / f, dest / f)
+        for path, text in self.modules(entry_id, "code").items():          # not those only solver.py uses
+            write(dest / "modules" / path, text)
         write_yaml(dest / "card.yaml", self.cards[entry_id])

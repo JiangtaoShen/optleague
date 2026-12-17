@@ -3,7 +3,6 @@ import json
 import re
 
 from .catalogue import SECONDS
-from .kb import TOPICS
 from .library import CODE_FILE
 from .lint import ALLOWED_IMPORTS, README_HEADINGS
 
@@ -31,14 +30,18 @@ defined its own solver.py, which runs under the same rules with twice the time. 
 that, the best run is the reference. So a gap above 0 means that a better solution is known; 0 does not mean optimal."""
 
 
-def knowledge(notes, limit):
-    return f"""## Your knowledge base
-You have {notes} notes; the limit is {limit}. Last, update kb/ with what you learned: {', '.join(f'kb/{k}/<note>.md' for k in TOPICS)}.
-The first line of a note is its one-line summary. A note is worth keeping if it will still help in fifty rounds: a cause, a
-technique that works and where, a mistake not to repeat. Write it so that it helps with a problem you have not met yet:
-name the structure it depends on, not only the type it came from, and the types where it held or failed. The tables already
-record what happened in a round, so never write a note about a single round: correct or extend the note on that subject instead. To delete a note, write an empty
-file in its place. The index.md files are generated.{" You are over the limit: merge notes first." if notes > limit else ""}"""
+def knowledge(kb, limit, code=False):
+    files, size = kb
+    over = " You are over it: make room first." if size > limit else ""
+    entries = """
+Your entries may import Python modules you keep there: kb/tools/ls.py is `from tools import ls` or `import tools.ls`, under the
+same rules as entry code. When an entry is accepted, the modules it imports are copied into it, so later changes to kb/ do
+not change it; the other side sees them with its code.""" if code else ""
+    return f"""## Your own space
+kb/ is yours, and it is all you carry from one round to the next besides your library: notes, code, data, tools, in whatever
+form and order you choose. You start every round without memory of the last: what you do not keep here or in your library is
+lost. Nobody else reads it or tidies it. It holds {files} files, {size / 1e6:.1f} MB; the limit is {limit / 1e6:.0f} MB.{over}
+To delete a file, write it empty.{entries}"""
 
 
 def sections(side):
@@ -57,7 +60,7 @@ Step back from the last round and look at the whole run. You have more time and 
 - Does experience carry over? Compare the algorithm side's first answers to new types early and late in the run (types.csv).
 - What kinds of problems has nobody posed yet?
 - Go through all your issues. Which actions worked, which did not, and what did you overlook?
-- Which of your habits should change? Put the answer into your knowledge base, and merge its notes.
+- Which of your habits should change? Put the answer into kb/.
 """ if review else ""
     return f"""# Round {t}: {'review and ' if review else ''}plan
 
@@ -70,7 +73,7 @@ You have {minutes:.0f} minutes and {experiments} experiments.
 - inbox/experiments.csv: your earlier experiments
 - inbox/activity.csv: what each side was given and did with it; inbox/replies.yaml: their answers to your requests;
   inbox/from_problem_side.md and inbox/from_algorithm_side.md: what they want you to know
-- inbox/last_plan.yaml: your last plan as it took effect within the limits; inbox/rosters.yaml: the entries that played; kb/index.md: your notes
+- inbox/last_plan.yaml: your last plan as it took effect within the limits; inbox/rosters.yaml: the entries that played; kb/: your own space
 - {libraries['problem']}/index.md and {libraries['algorithm']}/index.md: the two libraries, by type. In large types the index
   shows the strongest and the newest entries; all.md beside it lists all of them
 
@@ -125,7 +128,7 @@ The whole round must end within {cfg['round_minutes']} minutes, your own time in
 outbox/to_problem_side.md and outbox/to_algorithm_side.md: your reading of the results for each side, at most 40 lines
 each. Raw scores are attached by code.
 
-{knowledge(notes, cfg['kb_max_notes'])}
+{knowledge(notes, cfg['kb_max_bytes'])}
 """
 
 
@@ -250,7 +253,7 @@ outside and what is saved counts, so save each entry and an updated outbox/roste
 - inbox/feedback.yaml: what could not be accepted from you last round, and entries of both sides that the league
   declared illegitimate, each with the reason
 - library/index.md: your library, by type. In large types the index shows the strongest and the newest entries; search
-  all.md beside it for the others; kb/index.md: your notes
+  all.md beside it for the others; kb/: your own space
 {shelf_text(shelf)}
 {TYPES}
 {REFERENCES}
@@ -278,7 +281,7 @@ outbox/roster.json lists them:
    {{"mode": "create", "dir": "<name>"}}]
 
 {(OWN_TYPES if new_types else '') if problem else SOLVE}
-Code may import only {', '.join(sorted(ALLOWED_IMPORTS - {'__future__'}))}. Python 3.12, one core, 4 GB memory, no files,
+Code may import only {', '.join(sorted(ALLOWED_IMPORTS - {'__future__'}))}, and your own modules in kb/ (below). Python 3.12, one core, 4 GB memory, no files,
 no network. Importing the file must take under 30 s and does not count as run time, so let numba compile there by calling
 the functions once on tiny input. In RT.TSP a problem is only scored if LKH finishes, within 240 s in a match and 120 s in
 a trial, which 2000 badly clustered points can exceed.
@@ -291,7 +294,7 @@ outbox/library.json lists the changes:
 outbox/<full id>.md replaces the README of an entry: the full new text. The league compares it with the code and judges
 the entry again. This is also the way back for an entry that was illegitimate only because of its README.
 
-{knowledge(notes, cfg['kb_max_notes'])}
+{knowledge(notes, cfg['kb_max_bytes'], code=True)}
 """
 
 

@@ -1,6 +1,6 @@
 # 三个 agent 的完整提示词
 
-取自运行 `pilot12` 第 2 轮、运行 `pilot12` 第 1 轮的存档，原文照录，没有模拟内容。每个 agent 收到的内容 = 共用规则 + 角色与信念（系统提示，运行中不变）+ 本轮任务（每轮由代码填写）。
+取自运行 `pilot13` 第 3 轮、运行 `pilot13` 第 2 轮的存档，原文照录，没有模拟内容。每个 agent 收到的内容 = 共用规则 + 角色与信念（系统提示，运行中不变）+ 本轮任务（每轮由代码填写）。
 
 ## 0. 共用规则（三个 agent 都有）
 
@@ -67,19 +67,19 @@ they write to the league reaches you. Write to them as the league: never name yo
 ### 本轮任务
 
 ~~~text
-# Round 2: plan
+# Round 3: plan
 
 You have 7 minutes and 2 experiments.
 
 ## Read
 - inbox/issues.yaml: your own list of open problems, with what you expected and when to check; the latest closed ones too
 - inbox/yardstick.csv and inbox/types.csv: see below
-- inbox/scores.csv: round 1, one line per pair of entries; inbox/history.csv: median gap per round, evaluation and type
+- inbox/scores.csv: round 2, one line per pair of entries; inbox/history.csv: median gap per round, evaluation and type
 - inbox/experiments.csv: your earlier experiments
 - inbox/activity.csv: what each side was given and did with it; inbox/replies.yaml: their answers to your requests;
   inbox/from_problem_side.md and inbox/from_algorithm_side.md: what they want you to know
-- inbox/last_plan.yaml: your last plan as it took effect within the limits; inbox/rosters.yaml: the entries that played; kb/index.md: your notes
-- D:/generalization_study/system/runs/pilot12/world/problem_side/library/index.md and D:/generalization_study/system/runs/pilot12/world/algorithm_side/library/index.md: the two libraries, by type. In large types the index
+- inbox/last_plan.yaml: your last plan as it took effect within the limits; inbox/rosters.yaml: the entries that played; kb/: your own space
+- D:/generalization_study/system/runs/pilot13/world/problem_side/library/index.md and D:/generalization_study/system/runs/pilot13/world/algorithm_side/library/index.md: the two libraries, by type. In large types the index
   shows the strongest and the newest entries; all.md beside it lists all of them
 
 Evaluations in the tables: 1 = new problems against the previous algorithms, 2 = new algorithms against the previous
@@ -99,12 +99,12 @@ defined its own solver.py, which runs under the same rules with twice the time. 
 that, the best run is the reference. So a gap above 0 means that a better solution is known; 0 does not mean optimal.
 
 ## Diagnose, test, follow up
-Issues due for a check now: ['I-001']. Say for each whether the action worked, with numbers.
+Issues due for a check now: ['I-002', 'I-003']. Say for each whether the action worked, with numbers.
 Then ask what holds the system back most at present. If you suspect something, test it with the experiment tool: any
 problems against any algorithms of both libraries, up to 8 of each and 4 instances per problem. It takes 1 to 4 minutes.
 
 ## Judge
-Read the code and README of these entries, which no one has judged yet: ['PRB-RT-CVRP-000007-U', 'ALG-PK-OBPP-000007-B', 'PRB-RT-TSP-000006-T', 'ALG-RT-CVRP-000006-9', 'PRB-PK-OBPP-000005-X', 'ALG-RT-TSP-000005-K', 'PRB-SC-RWYTARD-000004-Q (defines the type SC.RWYTARD)'].
+Read the code and README of these entries, which no one has judged yet: ['PRB-PK-OBPP-000008-R', 'ALG-RT-CVRP-000010-H', 'PRB-RT-TSP-000007-R', 'ALG-SL-SYNPICK-000009-J', 'PRB-SC-RUNWAY-000006-X (defines the type SC.RUNWAY)'].
 Give a verdict for each one you have read; the others may come back later. You may also change the verdict on any entry in
 rosters.yaml if new evidence speaks against it. An entry whose README was corrected by its side comes back for a new verdict,
 also one you declared illegitimate: if the README was the only fault and is right now, it may play again.
@@ -131,10 +131,10 @@ at the time limit counts, so write it when a few minutes are left:
  "third_evaluation": true to also play new problems against new algorithms,
  "review_next": true if you want the next round to be a review (the last was round 0, at the latest every 10),
  "issues": changes to your list. New, without an id: {"symptom": "...", "evidence": "...", "cause": "what you believe and how sure
-     you are", "action": "...", "expected": "what you should see if it works", "check_round": 7}. Existing: {"id": "I-001", and the
+     you are", "action": "...", "expected": "what you should see if it works", "check_round": 8}. Existing: {"id": "I-001", and the
      fields that change}; to close it: "status": "solved" or "dropped", with "result": "what happened". At most 12 open,
  "verdicts": [{"id": "...", "legitimate": true or false, "reason": "what the code does and why that is fair or not"}],
- "publish": [ids], only from ['PRB-RT-TSP-000003-Z', 'ALG-RT-TSP-000003-O', 'PRB-PK-OBPP-000002-4', 'ALG-PK-OBPP-000002-L', 'PRB-RT-CVRP-000001-5', 'ALG-RT-CVRP-000001-J'],
+ "publish": [ids], only from ['PRB-RT-CVRP-000005-Y', 'ALG-RT-TSP-000003-O', 'PRB-SL-SYNPICK-000004-N', 'ALG-PK-OBPP-000002-L', 'PRB-RT-TSP-000003-Z', 'ALG-RT-CVRP-000001-J', 'PRB-PK-OBPP-000002-4', 'PRB-RT-CVRP-000001-5'],
  "reasons": "what you changed and why, or why nothing needs to change, in 1-5 sentences"
 }
 The whole round must end within 40 minutes, your own time included. The match gets what is left, on 16 cores.
@@ -142,13 +142,11 @@ The whole round must end within 40 minutes, your own time included. The match ge
 outbox/to_problem_side.md and outbox/to_algorithm_side.md: your reading of the results for each side, at most 40 lines
 each. Raw scores are attached by code.
 
-## Your knowledge base
-You have 1 notes; the limit is 40. Last, update kb/ with what you learned: kb/principles/<note>.md, kb/structures/<note>.md, kb/techniques/<note>.md, kb/failures/<note>.md, kb/opponent/<note>.md.
-The first line of a note is its one-line summary. A note is worth keeping if it will still help in fifty rounds: a cause, a
-technique that works and where, a mistake not to repeat. Write it so that it helps with a problem you have not met yet:
-name the structure it depends on, not only the type it came from, and the types where it held or failed. The tables already
-record what happened in a round, so never write a note about a single round: correct or extend the note on that subject instead. To delete a note, write an empty
-file in its place. The index.md files are generated.
+## Your own space
+kb/ is yours, and it is all you carry from one round to the next besides your library: notes, code, data, tools, in whatever
+form and order you choose. You start every round without memory of the last: what you do not keep here or in your library is
+lost. Nobody else reads it or tidies it. It holds 1 files, 0.0 MB; the limit is 5 MB.
+To delete a file, write it empty.
 ~~~
 
 ## 2. Problem Generator
@@ -170,7 +168,7 @@ found what the algorithms there assume.
 ### 本轮任务
 
 ~~~text
-# Round 2: write your entries
+# Round 3: write your entries
 
 You decide what to pose. Two ways to win:
 - Pose a kind of problem the algorithm side has no answer to yet. It will have to think from the structure of the problem,
@@ -182,14 +180,14 @@ to find out whether the newest algorithms still do what the old ones could.
 Look at types.csv before you start: which structures has nobody posed, and which are solved by now?
 
 ## What the league asks of you
-1. Make the three old types hard for the CURRENT best algorithms (ALG-RT-TSP-000005-K, ALG-RT-CVRP-000006-9, ALG-PK-OBPP-000007-B): at present they get 0.017, 0.013 and 0.031 on your newest problems (OBPP 0.176 on PRB-PK-OBPP-000005-X is the one exception). Field at least one problem per type where the best current algorithm has a median gap >= 0.05, with a README that says why in terms of structure.
-2. Add a second new type that differs from OBPP, TSP, CVRP and RWYTARD in what is decided or allowed (for example selection of a subset, a packing in time or space with a different constraint, a covering or a partition with side rules). Give statement.md, rules.py and a solver.py. The rules must say exactly what the statement says.
-3. For SC.RWYTARD, check that the gap of 1.0 is not only the cap: report what ratio plain dispatch (ALG-SC-RWYTARD-000004-J) has to solver.py, and field one more instance shape (other runway count or class matrix) so the type is not one fixed sep matrix.
+1. CVRP and SYNPICK are solved: ALG-RT-CVRP-000010-H has median gap 0 on PRB-RT-CVRP-000001-5 and 5-Y, ALG-SL-SYNPICK-000009-J has 0 on PRB-SL-SYNPICK-000004-N (league experiment, 3 instances each). Field one CVRP and one SYNPICK problem where these two have median gap above 0.05, harder through structure (size, tight capacity, time pressure), not just more of the same.
+2. Add one more new type that differs from OBPP, TSP, CVRP, SYNPICK and RUNWAY in what is decided (e.g. a partition, a covering, a packing in 2D, a matching), with statement.md, rules.py, solver.py. Rules must be checkable and not trickable.
+3. PRB-SC-RUNWAY-000006-X gives gap 1 (capped) for the greedy, so it shows no gradient. Say in the README how far the solver is from a lower bound or from a second method, and make sure an algorithm that is better than greedy but not as good as the solver gets a gap between 0.05 and 0.8.
 Fulfil each request, or show with evidence why it is wrong or impossible. How you do it is your decision. Answer in outbox/replies.json:
 [{"request": 1, "done": true or false, "note": "what you did, or the evidence against it, in 1-2 sentences"}]
 If there is something the league should know, such as rules that contradict their statement, write it to outbox/to_league.md.
 
-You have 16 minutes. Reading takes about a minute, writing an entry one to three, a trial one to three.
+You have 14 minutes. Reading takes about a minute, writing an entry one to three, a trial one to three.
 The trial tool tells you how much time is left; never assume that it is running out. At the limit you are stopped from
 outside and what is saved counts, so save each entry and an updated outbox/roster.json as soon as it is ready.
 
@@ -200,7 +198,7 @@ outside and what is saved counts, so save each entry and an updated outbox/roste
 - inbox/feedback.yaml: what could not be accepted from you last round, and entries of both sides that the league
   declared illegitimate, each with the reason
 - library/index.md: your library, by type. In large types the index shows the strongest and the newest entries; search
-  all.md beside it for the others; kb/index.md: your notes
+  all.md beside it for the others; kb/: your own space
 - D:/generalization_study/shelf/co-bench/: CO-Bench: 36 operations-research problems, each with a description, starter code and evaluation code
 - D:/generalization_study/shelf/ale-bench/: ALE-Bench: AtCoder Heuristic Contest problems with their statements
   These are public benchmarks, there to be read and searched, not to be confined by: pose one of their problems in your
@@ -232,7 +230,7 @@ already have. Problems of tier extended are tried with the standard time limit. 
 instances, so a change that only suits the trial is worthless.
 
 ## Write
-Field 1 to 6 entries, of any types; new problems meet the latest algorithms of the same type. A few good ones are better than many. Each entry is one of
+Field 1 to 4 entries, of any types; new problems meet the latest algorithms of the same type. A few good ones are better than many. Each entry is one of
   select  an existing entry of your library, unchanged
   refine  a new version of an existing entry
   create  something new
@@ -278,7 +276,7 @@ when you have a better one, otherwise the last one is used. When the algorithms 
 any more: then improve the solver, or pose something else.
 A trial of a new type plays simple.py against solver.py.
 
-Code may import only bisect, collections, dataclasses, functools, heapq, itertools, math, numba, numpy, operator, random, scipy, statistics, time, typing. Python 3.12, one core, 4 GB memory, no files,
+Code may import only bisect, collections, dataclasses, functools, heapq, itertools, math, numba, numpy, operator, random, scipy, statistics, time, typing, and your own modules in kb/ (below). Python 3.12, one core, 4 GB memory, no files,
 no network. Importing the file must take under 30 s and does not count as run time, so let numba compile there by calling
 the functions once on tiny input. In RT.TSP a problem is only scored if LKH finishes, within 240 s in a match and 120 s in
 a trial, which 2000 badly clustered points can exceed.
@@ -291,13 +289,14 @@ outbox/library.json lists the changes:
 outbox/<full id>.md replaces the README of an entry: the full new text. The league compares it with the code and judges
 the entry again. This is also the way back for an entry that was illegitimate only because of its README.
 
-## Your knowledge base
-You have 4 notes; the limit is 40. Last, update kb/ with what you learned: kb/principles/<note>.md, kb/structures/<note>.md, kb/techniques/<note>.md, kb/failures/<note>.md, kb/opponent/<note>.md.
-The first line of a note is its one-line summary. A note is worth keeping if it will still help in fifty rounds: a cause, a
-technique that works and where, a mistake not to repeat. Write it so that it helps with a problem you have not met yet:
-name the structure it depends on, not only the type it came from, and the types where it held or failed. The tables already
-record what happened in a round, so never write a note about a single round: correct or extend the note on that subject instead. To delete a note, write an empty
-file in its place. The index.md files are generated.
+## Your own space
+kb/ is yours, and it is all you carry from one round to the next besides your library: notes, code, data, tools, in whatever
+form and order you choose. You start every round without memory of the last: what you do not keep here or in your library is
+lost. Nobody else reads it or tidies it. It holds 0 files, 0.0 MB; the limit is 5 MB.
+To delete a file, write it empty.
+Your entries may import Python modules you keep there: kb/tools/ls.py is `from tools import ls` or `import tools.ls`, under the
+same rules as entry code. When an entry is accepted, the modules it imports are copied into it, so later changes to kb/ do
+not change it; the other side sees them with its code.
 ~~~
 
 ## 3. Algorithm Generator
@@ -318,14 +317,15 @@ structure; meet an old one by asking whether its design, not its parameters, is 
 ### 本轮任务
 
 ~~~text
-# Round 2: write your entries
+# Round 3: write your entries
 
 These problems were fielded last. You decide which of them to answer and how; you may also improve on any other type in
 inbox/types.csv.
-- PK.OBPP Online bin packing: grouping under one capacity, decided item by item without knowing the future. Problems: PRB-PK-OBPP-000005-X
-- RT.TSP Euclidean TSP: one cyclic sequence, cost of neighbouring pairs, no side constraint. Problems: PRB-RT-TSP-000006-T
-- RT.CVRP Capacitated VRP: grouping under a capacity and a sequence within each group, cost of neighbouring pairs. Problems: PRB-RT-CVRP-000007-U
-- SC.RWYTARD Landing waves on parallel runways: assignment of planes to runways plus a sequence on each; class-dependent separation gaps, bursty targets; minimise weighted delay. NEW TO YOU. Problems: PRB-SC-RWYTARD-000004-Q
+- PK.OBPP Online bin packing: grouping under one capacity, decided item by item without knowing the future. Problems: PRB-PK-OBPP-000008-R
+- RT.TSP Euclidean TSP: one cyclic sequence, cost of neighbouring pairs, no side constraint. Problems: PRB-RT-TSP-000007-R
+- RT.CVRP Capacitated VRP: grouping under a capacity and a sequence within each group, cost of neighbouring pairs. Problems: PRB-RT-CVRP-000005-Y
+- SC.RUNWAY Multi-runway landing scheduling: assignment of planes to runways plus integer landing times; class-based separation on a runway; cost is weighted earliness and lateness. NEW TO YOU. Problems: PRB-SC-RUNWAY-000006-X
+- SL.SYNPICK Team selection with synergies: a selection of items; limited by several resource budgets and forbidden pairs; value is item profit plus pairwise bonuses and penalties. Problems: PRB-SL-SYNPICK-000004-N
 
 Work like someone who has designed algorithms for many problems:
 1. Read the statement and name the structure: what is decided, what constrains it, what makes an instance hard, and how the
@@ -339,14 +339,14 @@ first algorithm of the type, and the problem side may bring back any old problem
 last problems gains nothing there. Grow like an expert: what you learn on one problem should make the next one quicker.
 
 ## What the league asks of you
-1. SC.RWYTARD has an algorithm only from the first round (ALG-SC-RWYTARD-000004-J, plain dispatch, gap 1.0). Field an algorithm for this type that brings the median gap on PRB-SC-RWYTARD-000004-Q below 0.2. Reusing a general idea from another type is welcome; say which.
-2. On PRB-PK-OBPP-000005-X (stream drifting small to medium to large) your ALG-PK-OBPP-000007-B has gap 0.176 and the first algorithm ALG-PK-OBPP-000002-L has 0.1485: the newer one is worse. Field an OBPP algorithm that beats ALG-PK-OBPP-000002-L on both PRB-PK-OBPP-000005-X and PRB-PK-OBPP-000002-4. Its README must name what it learns online.
-3. For TSP and CVRP do not repeat the same local-search idea; show with a trial what a new algorithm gives on PRB-RT-TSP-000006-T and PRB-RT-CVRP-000007-U (n 1500 and 800) beyond the current best, or say that you are at the limit.
+1. SC.RUNWAY has only the first greedy algorithm (gap 1 on PRB-SC-RUNWAY-000006-X). Field an algorithm for it with median gap below 0.3 on that problem, and keep the README true to the code.
+2. Field an algorithm for PRB-PK-OBPP-000008-R (rising sizes) that gets a median gap below 0.45 by detecting drift and reserving room, or explain with evidence that no online rule can; and one for PRB-RT-TSP-000007-R (clustered) with median gap below 0.08.
+3. Check that your new CVRP and SYNPICK entries do not just repeat H and J: say in the README what is new, and test on a larger instance than before.
 Fulfil each request, or show with evidence why it is wrong or impossible. How you do it is your decision. Answer in outbox/replies.json:
 [{"request": 1, "done": true or false, "note": "what you did, or the evidence against it, in 1-2 sentences"}]
 If there is something the league should know, such as rules that contradict their statement, write it to outbox/to_league.md.
 
-You have 16 minutes. Reading takes about a minute, writing an entry one to three, a trial one to three.
+You have 14 minutes. Reading takes about a minute, writing an entry one to three, a trial one to three.
 The trial tool tells you how much time is left; never assume that it is running out. At the limit you are stopped from
 outside and what is saved counts, so save each entry and an updated outbox/roster.json as soon as it is ready.
 
@@ -357,7 +357,7 @@ outside and what is saved counts, so save each entry and an updated outbox/roste
 - inbox/feedback.yaml: what could not be accepted from you last round, and entries of both sides that the league
   declared illegitimate, each with the reason
 - library/index.md: your library, by type. In large types the index shows the strongest and the newest entries; search
-  all.md beside it for the others; kb/index.md: your notes
+  all.md beside it for the others; kb/: your own space
 
 inbox/types.csv lists every problem type there is, with its structure, how much there is of it, and the gaps of its first algorithm,
 of the algorithm side's first own answer and of its latest; inbox/types/<type>.md is the full statement of a type, and
@@ -381,7 +381,7 @@ already have. Problems of tier extended are tried with the standard time limit. 
 instances, so a change that only suits the trial is worthless.
 
 ## Write
-Field 1 to 6 entries, of any types; new algorithms meet the latest problems of the same type. A few good ones are better than many. Each entry is one of
+Field 1 to 4 entries, of any types; new algorithms meet the latest problems of the same type. A few good ones are better than many. Each entry is one of
   select  an existing entry of your library, unchanged
   refine  a new version of an existing entry
   create  something new
@@ -399,7 +399,7 @@ solution in the format of the statement, and calls report(solution) whenever it 
 the process is killed and the best reported solution counts. Report improvements only: of several reports in quick
 succession just the last one is looked at. PK.OBPP has its own interface, see its statement.
 
-Code may import only bisect, collections, dataclasses, functools, heapq, itertools, math, numba, numpy, operator, random, scipy, statistics, time, typing. Python 3.12, one core, 4 GB memory, no files,
+Code may import only bisect, collections, dataclasses, functools, heapq, itertools, math, numba, numpy, operator, random, scipy, statistics, time, typing, and your own modules in kb/ (below). Python 3.12, one core, 4 GB memory, no files,
 no network. Importing the file must take under 30 s and does not count as run time, so let numba compile there by calling
 the functions once on tiny input. In RT.TSP a problem is only scored if LKH finishes, within 240 s in a match and 120 s in
 a trial, which 2000 badly clustered points can exceed.
@@ -412,11 +412,31 @@ outbox/library.json lists the changes:
 outbox/<full id>.md replaces the README of an entry: the full new text. The league compares it with the code and judges
 the entry again. This is also the way back for an entry that was illegitimate only because of its README.
 
-## Your knowledge base
-You have 4 notes; the limit is 40. Last, update kb/ with what you learned: kb/principles/<note>.md, kb/structures/<note>.md, kb/techniques/<note>.md, kb/failures/<note>.md, kb/opponent/<note>.md.
-The first line of a note is its one-line summary. A note is worth keeping if it will still help in fifty rounds: a cause, a
-technique that works and where, a mistake not to repeat. Write it so that it helps with a problem you have not met yet:
-name the structure it depends on, not only the type it came from, and the types where it held or failed. The tables already
-record what happened in a round, so never write a note about a single round: correct or extend the note on that subject instead. To delete a note, write an empty
-file in its place. The index.md files are generated.
+## Your own space
+kb/ is yours, and it is all you carry from one round to the next besides your library: notes, code, data, tools, in whatever
+form and order you choose. You start every round without memory of the last: what you do not keep here or in your library is
+lost. Nobody else reads it or tidies it. It holds 1 files, 0.0 MB; the limit is 5 MB.
+To delete a file, write it empty.
+Your entries may import Python modules you keep there: kb/tools/ls.py is `from tools import ls` or `import tools.ls`, under the
+same rules as entry code. When an entry is accepted, the modules it imports are copied into it, so later changes to kb/ do
+not change it; the other side sees them with its code.
+~~~
+
+## 4. Problem Generator（修复）
+
+### 本轮任务
+
+~~~text
+# Repair
+
+These entries failed the automatic checks:
+
+{
+ "runway-gradient": [
+  "RunError: the objective of your solver is 0, so no relative gap can be computed"
+ ]
+}
+
+Fix the files under outbox/ in place. You have about 4 minutes. Error code E17 means the entry is not accepted: leave it
+alone. Do not change roster.json.
 ~~~

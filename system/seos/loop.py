@@ -145,7 +145,8 @@ class System:
                                               files["simple.py"], readme, rnd, "seed", None, {})
             if self.state:
                 self.state["judged"].append(first)               # judged together with the type
-        return self.lib[side].add(card, files[CODE_FILE[side]], x["readme"], rnd, x["mode"], x["parent"], x["checks"], files.get(SOLVER))
+        return self.lib[side].add(card, files[CODE_FILE[side]], x["readme"], rnd, x["mode"], x["parent"], x["checks"], files.get(SOLVER),
+                                  x.get("modules"))
 
     def bundle(self, side, entry_id):
         """What the worker needs of an entry."""
@@ -259,7 +260,7 @@ class System:
         write_yaml(inbox / "last_plan.yaml", s["plan"] | {"opponents": s["called"]})
         write(inbox / "activity.csv", views.activity(self.store.read("rounds"), SIDES))
         write_yaml(inbox / "rosters.yaml", played)
-        notes = kb.rebuild_index(self.meta / "kb")
+        notes = kb.tidy(self.meta / "kb")
         judged, has_played = set(s["judged"]), {r[side] for r in self.rows for side in SIDES}
         to_judge = newest([[c for i, c in self.lib[side].cards.items() if i in has_played - judged] for side in SIDES], self.cfg["judge_at_once"])
         publishable = newest([[c for i, c in self.lib[side].cards.items() if i in judged and c["status"] == "active"
@@ -276,7 +277,7 @@ class System:
         missing = self._left_undone(out, to_judge)
         if missing and end - time.time() > 60:                   # once; what is missing then waits for the next round
             self.call("meta", self.meta, tasks.unfinished(missing, (end - time.time()) / 60) + task, end, name="meta_again", **options)
-        kb.rebuild_index(self.meta / "kb")
+        kb.tidy(self.meta / "kb")
         if desk.done:
             self.store.record("experiments", t, desk.done)
 
@@ -362,13 +363,13 @@ class System:
               else "No message from the league this round.\n")
         write_yaml(d / "inbox" / "feedback.yaml", s["feedback"][side] | {
             "illegitimate": [{"id": v["id"], "reason": tasks.as_league(v["reason"])} for v in s["record"]["verdicts"] if not v["legitimate"]]})
-        notes = kb.rebuild_index(d / "kb")
+        notes = kb.tidy(d / "kb")
         desk = TrialDesk(self, side, s["round"], opponents, s["plan"]["trials"], end)
         shelf = self.shelf() if side == "problem" else []
         self.call(f"{side}_generator", d, tasks.generator(side, s["round"], s["plan"], self.cfg, notes, (end - time.time()) / 60,
                                                           self._waiting(), shelf),
                   end, tool=("trial", desk), readable=[p for p, _ in shelf])
-        kb.rebuild_index(d / "kb")
+        kb.tidy(d / "kb")
         s["record"]["trials"][side] = desk.used
 
     def _note_shelf_reads(self, paths):
@@ -430,7 +431,7 @@ class System:
         for side in SIDES:
             lib, new, wrote = self.lib[side], [], side in s["plan"]["writers"]
             for x in passed[side].values():
-                if not lib.find_hash(code_hash(x["files"][CODE_FILE[side]], x["files"].get(SOLVER))):    # the same may come twice in one round
+                if not lib.find_hash(code_hash(*lint.draft_code(side, x))):    # the same may come twice in one round
                     new.append(self._enter(side, x, s["round"]))
                     record["new_types"] += [x["card"]["class"]] if "type" in x["card"] and side == "problem" else []
             changes, refused = outbox.tidy(side, out[side], lib, self.sealed)
@@ -477,9 +478,10 @@ class System:
         """What the worker needs of a draft that passed the local checks."""
         card, files = x["card"], x["files"]
         cls = card["class"]
-        b = {"class": cls, "code": files[CODE_FILE[side]]}
+        code, solver = lint.draft_code(side, x)
+        b = {"class": cls, "code": code}
         if side == "problem":
-            b |= {"tier": card["tier"], "solver": files.get(SOLVER)}
+            b |= {"tier": card["tier"], "solver": solver}
             if "type" in card:
                 return b | {"type": {"rules": files["rules.py"], **{k: card["type"][k] for k in ("seconds", "objective")}}, "simple": files["simple.py"]}
         elif cls not in REGISTRY:

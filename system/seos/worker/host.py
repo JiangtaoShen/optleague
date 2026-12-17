@@ -5,6 +5,7 @@ import functools
 import json
 import math
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -26,10 +27,23 @@ RULES_S = 10.0                                         # for one evaluation, whi
 RULES_ALONE_S = 0.5                                    # the same in the contract test
 NONSENSE = ([], {}, 0, "", [0], [[]], [-1], [[0]])
 SANDBOX = os.environ.get("SEOS_SANDBOX", "bwrap")      # "none" only for trusted code in local tests
+PACKED = "#seos-packed-v1\n"                           # code with modules of its own: this line, then JSON {entry, modules}
+MODULE_PATH = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*){0,3}\.py")
 
 
 class RunError(Exception):
     pass
+
+
+def unpack(code):
+    """(entry code, {path: module text}). Only well-formed paths are kept: the modules come from an agent."""
+    if not code.startswith(PACKED):
+        return code, {}
+    try:
+        d = json.loads(code[len(PACKED):])
+        return str(d["entry"]), {p: str(t) for p, t in dict(d["modules"]).items() if isinstance(p, str) and MODULE_PATH.fullmatch(p)}
+    except (ValueError, KeyError, TypeError) as e:
+        raise RunError(f"packed code cannot be read: {e}")
 
 
 def sandbox_command(workdir, rules=None):
@@ -81,8 +95,14 @@ class Session:
         self.box, self.news, self.marks, self.at = collections.deque(), threading.Condition(), (), 0.0
         self.dir = tempfile.mkdtemp(prefix="seos_")
         shutil.copy(CHILD, os.path.join(self.dir, "child.py"))
+        code, modules = unpack(code)
         with open(os.path.join(self.dir, "entry.py"), "w", encoding="utf-8") as fh:
             fh.write(code)
+        for rel, text in modules.items():                # importable by the entry from /work/modules
+            path = os.path.join(self.dir, "modules", *rel.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
         self.err = tempfile.TemporaryFile()
         rules = []
         if SANDBOX != "none":
