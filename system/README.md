@@ -51,7 +51,9 @@ and types drawn from ALE-Bench need a look before they are published. To fill th
 
 On Windows the CO-Bench folder `Vehicle routing: period routing` cannot be written and has to be fetched under another
 name; the ALE-Bench zips are unpacked into `../shelf/ale-bench/<problem>/` (English statement, examples, images, and the
-Rust sources of the official generator), since the agents cannot open zip files.
+Rust sources of the official generator), since the agents cannot open zip files. Only the 28 offline problems are kept: the
+interactive ones cannot be posed as a type here, so ahc003, 007, 008, 015, 016, 025, 030, 035, 040, 045,
+future-contest-2022-qual and toyota2023summer-final are deleted after unpacking.
 
 ## Interruptions
 

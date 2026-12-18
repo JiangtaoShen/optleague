@@ -77,4 +77,4 @@ shelf:
   - path: ../shelf/co-bench
     about: "CO-Bench: 36 operations-research problems, each with a description, starter code and evaluation code"
   - path: ../shelf/ale-bench
-    about: "ALE-Bench: AtCoder Heuristic Contest problems with their statements"
+    about: "ALE-Bench: 28 AtCoder Heuristic Contest problems with their statements"
