@@ -20,12 +20,11 @@ for run, t in sources:
             if parts[-1] in ("system.md", "task.md"):
                 found.setdefault(parts[1][3:], {})[parts[-1]] = tar.extractfile(m).read().decode().strip()
     calls = found | calls
-common = (ROOT / "prompts" / "common.md").read_text(encoding="utf-8").strip()
 out = ["# 三个 agent 的完整提示词", "",
-       f"取自{'、'.join(f'运行 `{run}` 第 {t} 轮' for run, t in sources)}的存档，原文照录，没有模拟内容。每个 agent 收到的内容 = 共用规则 + 角色与信念"
-       "（系统提示，运行中不变）+ 本轮任务（每轮由代码填写）。", "", "## 0. 共用规则（三个 agent 都有）", "", "~~~text", common, "~~~"]
+       f"取自{'、'.join(f'运行 `{run}` 第 {t} 轮' for run, t in sources)}的存档，原文照录，没有模拟内容。每个 agent 收到的内容 = 角色与信念"
+       "（系统提示，运行中不变）+ 本轮任务（每轮由代码填写）。"]
 for n, (key, name) in enumerate([x for x in NAMES.items() if x[0] in calls], 1):
-    role = calls[key]["system.md"].removeprefix(common).strip()
+    role = calls[key]["system.md"].strip()
     out += ["", f"## {n}. {name}", ""]
     if key in ("meta", "problem_generator", "algorithm_generator"):
         out += ["### 角色与信念", "", "~~~text", role, "~~~", ""]
