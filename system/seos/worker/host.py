@@ -293,14 +293,14 @@ def generate(code, class_code, seed, spec=None):
 def reference(class_code, inst, tier, time_left=math.inf, spec=None, solver=None, strength=2.0):
     """The reference objective. A reference that was cut short would make every gap look small, so there is none then.
     In a type of its own the problem side must show what can be reached: its solver runs under the same rules, with
-    `strength` times the algorithms' time, as the league set it for the type."""
+    `strength` times the algorithms' time, as the league set it for the type; so does a built-in solver that uses all its time."""
     cls = type_of(class_code, spec)
     if spec:
         factor = strength * TIERS[tier]
         if time_left < cls.budget(inst, factor):
             raise RunError("no time left for the reference")
         return play(solver, cls, inst, factor, 0)["objective"]
-    needed = cls.reference_time(inst, TIERS[tier])
+    needed = cls.reference_time(inst, TIERS[tier], strength)
     if cls.REFERENCE_USES_ALL_TIME and time_left < needed:
         raise RunError("no time left for the reference")
     return cls.reference(inst, min(time_left, needed))

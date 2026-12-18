@@ -129,7 +129,7 @@ def test_no_score_without_a_reference(monkeypatch):
 def test_a_short_reference_is_refused():
     inst = host.generate((ROOT / "problems/cvrp_uniform/generator.py").read_text(), "RT.CVRP", 1)
     with pytest.raises(host.RunError):
-        host.reference("RT.CVRP", inst, "fast", time_left=3)
+        host.reference("RT.CVRP", inst, "standard", time_left=3)
 
 
 def test_a_lost_worker_does_not_take_the_job_along(monkeypatch):

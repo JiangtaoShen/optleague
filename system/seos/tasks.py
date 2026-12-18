@@ -35,9 +35,10 @@ that decides what is valid and what it costs."""
     return TYPES_CSV + f"""inbox/types/<type>.md is the statement of each of the three types the league started with.
 A type the problem side defined has its folder {library}/<FAMILY>/<CODE>/type/: type.yaml, statement.md and rules.py, the code
 that decides what is valid and what it costs."""
-REFERENCES = """The reference of a gap is a lower bound in PK.OBPP, LKH in RT.TSP, PyVRP in RT.CVRP, and in a type the problem side defined
-its solver.py, under the same rules with reference_time times the algorithms' time. ngap is the gap in units of the gap of
-the type's first algorithm on the same instance: 0 = as good as the reference, 1 = as good as the first algorithm."""
+REFERENCES = """The reference of a gap is a lower bound in PK.OBPP and one run of LKH in RT.TSP. In RT.CVRP it is PyVRP, and in a type the
+problem side defined its solver.py: both run under the same rules with reference_time times the algorithms' time. ngap is the
+gap in units of the gap of the type's first algorithm on the same instance: 0 = as good as the reference, 1 = as good as the
+first algorithm."""
 
 
 def knowledge(kb, limit, code=False, others="Nobody else reads it or tidies it."):
@@ -127,7 +128,7 @@ minutes are left:
  "instances_per_problem": {low_high['instances_per_problem']},
  "look_back": older entries per type and side, drawn at random, also for the yardstick, {low_high['look_back']},
  "third_evaluation": true to also play new problems against new algorithms,
- "standards": {{"<type>": {{"reference_time": x, "reason": "..."}}}}, only for types the problem side defined: its solver.py gets x times
+ "standards": {{"<type>": {{"reference_time": x, "reason": "..."}}}}, for RT.CVRP and the types the problem side defined: the reference gets x times
      the algorithms' time, {cfg['reference_time'][1]} to {cfg['reference_time'][2]} (now in types.csv, {cfg['reference_time'][0]} at first). Raise it where the algorithms reach the
      reference too easily to show further progress, lower it where none comes near and the gaps no longer tell better from
      worse. Gaps before and after a change are not comparable. A longer reference takes match time, and a problem whose
@@ -177,7 +178,7 @@ A folder that defines a type holds, besides README.md and generator.py:
                 seconds is the standard time limit of a run. sources: up to 8 problems on the shelf that it draws on,
                 each as <shelf>/<folder>, such as "co-bench/Aircraft landing" or "ale-bench/ahc005"; [] if it draws on none
   statement.md  everything the algorithm side needs, at most 120 lines: instance format with all fields and limits, solution
-                format, constraints, objective, a tiny example with its cost
+                format, constraints with the tolerance for real numbers, objective, a tiny example with its cost
   rules.py      check_instance(instance): raises ValueError if an instance breaks a limit of the statement;
                 evaluate(instance, solution) -> number from 0 up: raises ValueError, with the reason, if the solution breaks a
                 constraint. It must check everything, give the same value every time, take under 0.5 s, and not change the instance
@@ -246,7 +247,8 @@ last problems gains nothing there."""
 
 ## What the league asks of you
 {REPLY.format(asked) if asked else 'Nothing in particular this round.'}
-If there is something the league should know, such as rules that contradict their statement, write it to outbox/to_league.md.
+If there is something the league should know, such as rules that contradict their statement or that you need more trials,
+write it to outbox/to_league.md.
 
 You have {minutes:.0f} minutes, and time you do not use is lost: once your entries are saved, test and improve them. The trial
 tool tells you how much time is left; never assume that it is running out. At the limit you are stopped from outside and
@@ -267,10 +269,10 @@ what is saved counts, so save each entry and an updated outbox/roster.json as so
 {evaluations('the league')}
 
 ## Test
-You may ask for {plan['trials']} trials of 1 to {cfg['trial']['max_entries']} entries each with the trial tool. A first version is rarely right: test it,
-find out why it does not do what you expected, improve it and test again. Do not field a draft that did worse than what you
-already have. Problems of tier extended are tried with the standard time limit. Trials are not scores: the match uses new
-instances, so a change that only suits the trial is worthless.
+You may ask for {plan['trials']} trials with the trial tool, of 1 to {cfg['trial']['max_entries']} entries on {cfg['trial']['instances']} fresh instances each.
+A first version is rarely right: test it, find out why it does not do what you expected, improve it and test again. Do not
+field a draft that did worse than what you already have. Problems of tier extended are tried with the standard time limit.
+Trials are not scores: the match uses new instances, so a change that only suits the trial is worthless.
 With the bench tool you may run {cfg['bench']['per_round']} scripts of your own from kb/ or outbox/ on the cluster: to test a tool before entries
 rely on it, to time a piece of code, or to see what a generator makes.
 

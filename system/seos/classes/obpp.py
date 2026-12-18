@@ -44,7 +44,7 @@ def budget(inst, factor):
     return max(5.0, 0.005 * size(inst)) * factor
 
 
-def reference_time(inst, factor):
+def reference_time(inst, factor, strength):
     return 0.0
 
 

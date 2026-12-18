@@ -35,6 +35,7 @@ class Desk:
     def __init__(self, system, kind, t, allowed, end):
         self.sys, self.kind, self.t, self.allowed, self.end, self.cfg = system, kind, t, allowed, end, system.cfg[kind]
         self.used = self.requests = 0
+        self.ran_out = None             # minutes left when the last allowed request was taken
         self.lock = threading.Lock()
 
     def __call__(self, args):
@@ -50,7 +51,7 @@ class Desk:
         except ClusterUnavailable as e:
             log.warning("%s did not run: %s", self.kind, e)
             with self.lock:
-                self.used -= 1
+                self.used, self.ran_out = self.used - 1, None
             text = "Not run, and not counted: the cluster does not answer."
         except JobFailed as e:
             log.warning("%s failed: %s", self.kind, e)
@@ -67,6 +68,8 @@ class Desk:
             if self.used >= self.allowed:
                 raise Refused(f"no {PLURAL[self.kind]} left")
             self.used += 1
+            if self.used == self.allowed:
+                self.ran_out = round((self.end - time.time()) / 60, 1)
         return seconds
 
     def _play(self, number, letters, pairs, problems, algorithms, instances, seconds):

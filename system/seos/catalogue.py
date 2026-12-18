@@ -45,6 +45,10 @@ class Catalogue:
     def close(self, code, reason):
         self._save(self.own[code] | {"closed": reason})
 
+    def adjustable(self, code):
+        """Whether the league sets the time of the type's reference: a solver that uses all the time it gets."""
+        return code in self.own or code in REGISTRY and REGISTRY[code].REFERENCE_USES_ALL_TIME
+
     def title(self, code):
         return REGISTRY[code].NAME if code in REGISTRY else self.own[code]["title"]
 

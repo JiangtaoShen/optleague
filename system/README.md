@@ -131,7 +131,8 @@ A run keeps the settings it was created with. It refuses to continue with change
   standard it sets is the reference time of a type the problem side defined, within 0.5 to 10, with a reason on record.
 - An entry can be published only after a verdict on its present README and enough scored runs. A side can change only its
   own library, never code or a verdict.
-- References: LKH for TSP, PyVRP for CVRP, the problem side's solver in its own types, a lower bound for online packing.
+- References: one LKH run for TSP, a lower bound for online packing; PyVRP for CVRP and the problem side's solver in its
+  own types, both with reference_time times the algorithms' time, which the Meta-Agent sets per type.
   Gaps run from -1 to 1; below 0 a run beat the reference. Every row also has `ngap`, the gap in units of that of the
   type's first algorithm on the same instance, which a constant added to an objective does not change. If the solver does
   not finish, the run is recorded as `no_reference`, unscored.

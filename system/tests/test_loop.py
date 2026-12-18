@@ -53,7 +53,7 @@ def archived(s, t):
 def test_two_rounds(setup):
     make, agents = setup
     s = make()
-    assert len(s.rows) == 6 and all(r["status"] == "ok" for r in s.rows), s.rows
+    assert len(s.rows) == 12 and all(r["status"] == "ok" for r in s.rows), s.rows
     rec = play_round(s)
     assert rec["plan"]["generation_minutes"] == 18                       # kept within the limits
     assert rec["first_check_failures"]["problem"]["windows"] == ["import of os is not allowed"]
@@ -195,7 +195,7 @@ def test_snapshots_and_forks(setup, tmp_path):
     store = Store(tmp_path / "forked")
     store.fork(s.store, "hour-000")
     old = open_system(tmp_path / "forked", agents)
-    assert old.state["round"] == 1 and len(old.rows) == 6 and len(old.lib["algorithm"].cards) == 3
+    assert old.state["round"] == 1 and len(old.rows) == 12 and len(old.lib["algorithm"].cards) == 3
     assert old.store.spent()["usd"] == 0
     play_round(old)
     assert old.state["round"] == 2 and s.state["round"] == 2
@@ -231,7 +231,7 @@ def test_meta_agent_steers_the_round(setup):
     seen = agents.seen["meta"][-1]
     assert old["problem"] in seen["inbox/last_plan.yaml"]
     assert "note: 'yes'" in seen["inbox/replies.yaml"] and seen["inbox/replies.yaml"].count("no answer") == 2
-    assert "algorithm" in seen["inbox/activity.csv"] and "2,problem,0,0,0,0,0,0,,,paused" in seen["inbox/activity.csv"]
+    assert "algorithm" in seen["inbox/activity.csv"] and "2,problem,0,0,0,0,,0,0,,,paused" in seen["inbox/activity.csv"]
 
 
 def test_meta_agent_is_sent_back_once(setup):
@@ -290,7 +290,10 @@ def test_the_problem_side_defines_a_type(setup):
     first = [r for r in s.rows if r["round"] == 1]
     assert first and all(ids.class_of(r["problem"]) == "SC.WCT" and r["gap"] > 0.01 and r["reference"] for r in first)
     prb = next(i for i in s.lib["problem"].cards if ids.class_of(i) == "SC.WCT")
-    assert s.bundle("problem", prb)["reference_time"] == 2 and "reference_time" not in s.bundle("problem", next(iter(s.lib["problem"].cards)))
+    builtin = {ids.class_of(i): i for i in s.lib["problem"].cards}
+    assert s.bundle("problem", prb)["reference_time"] == 2 == s.bundle("problem", builtin["RT.CVRP"])["reference_time"]
+    assert "reference_time" not in s.bundle("problem", builtin["RT.TSP"])
+    assert s.types.adjustable("RT.CVRP") and not s.types.adjustable("PK.OBPP") and not s.types.adjustable("XX.NONE")
 
     rec = play_round(s)
     task, files = results["algorithm side"]
@@ -673,11 +676,12 @@ def test_kb_changes_and_attic(tmp_path):
 
 
 def test_standards_change_only_with_a_reason():
-    own, limits = {"SC.W": {}}, [2, 0.5, 10]
+    own, limits = {"SC.W", "RT.CVRP"}.__contains__, [2, 0.5, 10]
     answer = {"standards": {"SC.W": {"reference_time": 40, "reason": "too easy"}, "RT.TSP": {"reference_time": 4, "reason": "x"},
-                            "SC.X": {"reference_time": 4, "reason": "x"}}}
+                            "SC.X": {"reference_time": 4, "reason": "x"}, "RT.CVRP": {"reference_time": 3, "reason": "beaten"}}}
     standards, changes = governance.read_standards(answer, {}, limits, own, 3)
-    assert standards == {"SC.W": {"reference_time": 10.0, "round": 3, "reason": "too easy"}} and len(changes) == 1
+    assert standards == {"SC.W": {"reference_time": 10.0, "round": 3, "reason": "too easy"},
+                         "RT.CVRP": {"reference_time": 3.0, "round": 3, "reason": "beaten"}} and len(changes) == 2
     same, none = governance.read_standards({"standards": {"SC.W": {"reference_time": 1}}}, standards, limits, own, 4)
     assert same == standards and not none
 

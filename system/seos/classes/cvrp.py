@@ -18,8 +18,8 @@ Algorithm side algorithm.py : solve(instance: dict, budget_s: float, seed: int, 
                Return routes of customer indices without the depot; each customer exactly once; any number
                of routes. Call report(routes) whenever a better solution is found (only
                the best report before the time limit counts; report improvements only).
-Score: gap = (distance - reference) / reference, reference = the better of
-PyVRP and the best solution of the match. Standard time limit: max(5, 0.04 n) s.
+Score: gap = (distance - reference) / reference, reference = PyVRP with reference_time times the algorithms' time.
+Standard time limit: max(5, 0.04 n) s.
 """
 
 
@@ -63,8 +63,8 @@ def evaluate(inst, sol):
     return total
 
 
-def reference_time(inst, factor):
-    return min(60.0, max(10.0, 2 * budget(inst, factor)))
+def reference_time(inst, factor, strength):
+    return strength * budget(inst, factor)
 
 
 def reference(inst, time_s):

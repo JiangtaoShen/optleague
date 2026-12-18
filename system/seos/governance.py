@@ -36,7 +36,7 @@ def read_plan(answer, last, cfg):
     return plan | {"third_evaluation": answer.get("third_evaluation", last["third_evaluation"]) is True}
 
 
-def read_standards(answer, standards, limits, own_types, t):
+def read_standards(answer, standards, limits, adjustable, t):
     """The reference time per type, as the Meta-Agent sets it: {type: {reference_time, round, reason}}. A change needs a
     reason. Returns the new standards and the changes."""
     _, low, high = limits
@@ -45,7 +45,7 @@ def read_standards(answer, standards, limits, own_types, t):
     for cls, x in given.items():
         x = x if isinstance(x, dict) else {}
         v, reason = x.get("reference_time"), text(x.get("reason"), 400)
-        if cls not in own_types or isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or not reason:
+        if not adjustable(cls) or isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or not reason:
             continue
         v = round(min(high, max(low, float(v))), 2)
         if v != standards.get(cls, {}).get("reference_time", limits[0]):

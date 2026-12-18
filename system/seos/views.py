@@ -111,7 +111,7 @@ TYPE_FIELDS = ["type", "title", "structure", "since_round", "rounds_since_played
 def types(catalogue, libraries, rows, t, reference_time):
     """Every open type: what there is of it and how far the algorithm side has come. first = the simple method it started
     with, first_answer = the algorithm side's own first entry, latest_answer = its newest. Gaps are medians over all runs.
-    reference_time(type): the time of the reference solver in a type the problem side defined."""
+    reference_time(type): the time of the reference solver where the league sets it."""
     last = {}
     for r in rows:
         last[ids.class_of(r["problem"])] = r["round"]
@@ -119,7 +119,7 @@ def types(catalogue, libraries, rows, t, reference_time):
     for c in catalogue.open():
         row = {"type": c, "title": catalogue.title(c), "structure": catalogue.structure(c),
                "since_round": catalogue.own[c]["round"] if c in catalogue.own else 0, "rounds_since_played": t - 1 - last.get(c, 0),
-               "reference_time": reference_time(c) if c in catalogue.own else ""}
+               "reference_time": reference_time(c) if catalogue.adjustable(c) else ""}
         mine = {side: [x for x in lib.cards.values() if x["class"] == c and x["status"] != "rejected"] for side, lib in libraries.items()}
         row |= {f"{side}s": sum(x["status"] in IN_USE and x["mode"] != "seed" for x in cards) for side, cards in mine.items()}
         answers = sorted((x for x in mine["algorithm"] if x["mode"] != "seed"), key=lambda x: x["id"])
@@ -146,15 +146,16 @@ def experiments(records, limit=60):
 
 def activity(records, sides, lines=10):
     """What each side was given and what it did with it."""
-    out = ["round,side,minutes_given,minutes_used,trials_given,trials_used,new_entries,failed_first_check,new_types,types_fielded,finished"]
+    out = ["round,side,minutes_given,minutes_used,trials_given,trials_used,minutes_left_when_trials_ran_out,new_entries,"
+           "failed_first_check,new_types,types_fielded,finished"]
     for r in [r for r in records if r["round"] > 0][-lines:]:
         for s in sides:
             a = r["agents"].get(f"{s}_generator")
             if a is None:                                        # it was not asked to write
-                out.append(f"{r['round']},{s},0,0,0,0,0,0,,,paused")
+                out.append(f"{r['round']},{s},0,0,0,0,,0,0,,,paused")
                 continue
             out.append(f"{r['round']},{s},{r['plan']['generation_minutes']},{a['seconds'] / 60:.1f},{r['plan']['trials']},"
-                       f"{r['trials'][s]},{len(r['new_entries'][s])},{len(r['first_check_failures'][s])},"
+                       f"{r['trials'][s]},{'' if r.get('trials_ran_out', {}).get(s) is None else r['trials_ran_out'][s]},{len(r['new_entries'][s])},{len(r['first_check_failures'][s])},"
                        f"{' '.join(r['new_types']) if s == 'problem' else ''},{' '.join(sorted({ids.class_of(i) for i in r['rosters'][s]}))},"
                        f"{a['status'] == 'ok'}")
     return "\n".join(out) + "\n"

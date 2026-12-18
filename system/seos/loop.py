@@ -159,12 +159,12 @@ class System:
             b["type"] = self.types.spec(cls)
         if side == "problem":
             b |= {"tier": lib.cards[entry_id]["tier"], "solver": lib.solver(entry_id)}
-            if cls not in REGISTRY:
+            if self.types.adjustable(cls):
                 b["reference_time"] = self.reference_time(cls)
         return b
 
     def reference_time(self, cls):
-        """Of the reference solver in a type the problem side defined, as a multiple of the algorithms' time."""
+        """Of the reference solver, as a multiple of the algorithms' time, where the league sets it."""
         return self.state["standards"].get(cls, {}).get("reference_time", self.cfg["reference_time"][0])
 
     def newest(self, side, cls):
@@ -323,7 +323,7 @@ class System:
         answer = answer if isinstance(answer, dict) else {}
         s["plan"] = governance.read_plan(answer, s["plan"], self.cfg)
         s["issues"], issue_changes = governance.update_issues(s["issues"], answer, t, gov["max_issues"])
-        s["standards"], standard_changes = governance.read_standards(answer, s["standards"], self.cfg["reference_time"], self.types.own, t)
+        s["standards"], standard_changes = governance.read_standards(answer, s["standards"], self.cfg["reference_time"], self.types.adjustable, t)
         s["review_next"], s["last_review"] = answer.get("review_next") is True, t if review else s["last_review"]
         verdicts, open_to_verdict = [], {*to_judge, *played["problem"], *played["algorithm"]}
         for v in items(answer, "verdicts"):
@@ -378,7 +378,7 @@ class System:
     def _write(self):
         s, keep = self.state, (self.cfg["minutes"]["match"] + 2) * 60              # two minutes for the checks
         end = min(time.time() + s["plan"]["generation_minutes"] * 60, self.deadline - keep)
-        s["record"]["trials"] = {}
+        s["record"]["trials"], s["record"]["trials_ran_out"] = {}, {}
         for side in SIDES:                                       # a side that pauses must not field its last outbox again
             empty_dir(self.side[side] / "outbox")
         with cf.ThreadPoolExecutor(2) as ex:
@@ -411,6 +411,7 @@ class System:
                   end, tool={"trial": desk, "bench": bench}, readable=[p for p, _ in shelf])
         self._space_after(d, before)
         s["record"]["trials"][side] = desk.used
+        s["record"]["trials_ran_out"][side] = desk.ran_out
         s["record"].setdefault("benches", {})[side] = bench.used
 
     def _note_shelf_reads(self, paths):

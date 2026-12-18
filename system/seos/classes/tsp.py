@@ -21,7 +21,7 @@ Algorithm side algorithm.py : solve(instance: dict, budget_s: float, seed: int, 
                Return a permutation of 0..n-1. Call report(tour) whenever a better tour is found:
                at the time limit the process is killed and the best reported tour counts. Report
                improvements only: of several reports in quick succession just the last one is looked at.
-Score: gap = (length - reference) / reference, reference = the better of LKH and the best tour of the match. Standard time limit: max(5, 0.02 n) s.
+Score: gap = (length - reference) / reference, reference = one run of LKH. Standard time limit: max(5, 0.02 n) s.
 """
 
 
@@ -59,7 +59,7 @@ LKH = ("import elkai, json, sys; m = json.load(sys.stdin); "
        "json.dump([int(v) for v in elkai.DistanceMatrix(m).solve_tsp(1)][:-1], sys.stdout)")
 
 
-def reference_time(inst, factor):
+def reference_time(inst, factor, strength):
     return 240.0
 
 
