@@ -128,10 +128,13 @@ class TrialDesk(Desk):
         return self.sys.draft_bundle(self.side, draft)
 
     def _report(self, runs, pairs):
-        lines = ["entry,opponent,instance,status,gap,gap10,gap50,time_s,measured_against,note"]
+        lines = ["entry,opponent,instance,status,gap,gap10,gap50,objective,reference,solver,time_s,measured_against,note"]
         own, opp = ("problem", "algorithm") if self.side == "problem" else ("algorithm", "problem")
         for r in sorted(runs, key=lambda r: (r[own], r[opp], r["instance"])):
-            num = [f"{r[k]:.4g}" if isinstance(r.get(k), float) else "" for k in ("gap", "gap10", "gap50", "time_s")]
+            num = [f"{r[k]:.4g}" if isinstance(r.get(k), float) else "" for k in ("gap", "gap10", "gap50")] + \
+                  [f"{r[k]:.10g}" if isinstance(r.get(k), (int, float)) and not isinstance(r.get(k), bool) else ""
+                   for k in ("objective", "reference", "solver_reference")] + \
+                  [f"{r['time_s']:.4g}" if isinstance(r.get("time_s"), float) else ""]
             against = {"solver": "reference", "best_found": "best run of this trial"}.get(r.get("reference_source"), "")
             note = " ".join(str(r.get("error") or r.get("note") or "").split()).replace(",", ";")[-300:]
             lines.append(",".join([r[own], r[opp], str(r["instance"]), r["status"], *num, against, note]))
@@ -140,6 +143,8 @@ class TrialDesk(Desk):
             lines.append(f"# {n}: median gap {statistics.median(g):.4g} over {len(g)} runs" if g else f"# {n}: no scored run")
         if any(r.get("reference_source") == "best_found" for r in runs):
             lines.append("# 'best run of this trial' means that a run here beat the reference solver")
+        lines.append("# objective: this run's cost or value; reference: what its gap is measured against; solver: the value of the "
+                     "problem side's solver.py, where the problem has one")
         return "\n".join(lines)
 
 

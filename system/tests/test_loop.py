@@ -358,7 +358,7 @@ def test_new_types_name_what_they_read_on_the_shelf(setup, tmp_path):
             return None
         out = s.side["problem"] / "outbox"
         for n, (name, src) in enumerate(sources.items()):
-            define(out, name, f"SC.W{n}", sources=src)
+            define(out, name, f"SC.W{n}", OWN | {"generator.py": OWN["generator.py"] + f"\n# {name}\n"}, sources=src)
         results.append(TrialDesk(s, "problem", s.state["round"], [], 5, time.time() + 900)({"entries": ["unread", "unknown"]}))
         (out / "roster.json").write_text(json.dumps([{"mode": "create", "dir": n} for n in sources]))
         return AgentResult("ok", 0.1)
@@ -367,10 +367,10 @@ def test_new_types_name_what_they_read_on_the_shelf(setup, tmp_path):
     agents.reads["problem_generator"] = [str(bench / "Alpha" / "statement.txt"), str(bench / "README.md"), str(tmp_path)]
     rec = play_round(s)
     failed = {k: str(v) for k, v in rec["second_check_failures"]["problem"].items()}
-    assert rec["shelf_read"] == ["bench/Alpha"] and rec["new_types"] == ["SC.W0"], (rec["new_types"], failed)
+    assert rec["shelf_read"] == ["bench/Alpha"] and rec["new_types"] == ["SC.W0", "SC.W3"], (rec["new_types"], failed)
     assert "'bench/Beta' was not opened in this round" in failed["unread"] and "bench/Alpha" not in failed["unread"]
     assert "'bench/Gamma' is not a problem on the shelf" in failed["unknown"]
-    assert "must name at least one problem on the shelf" in failed["none"]
+    assert "none" not in failed                                       # a type of its own invention names no source
     assert "was not opened" not in results[0] and "is not a problem on the shelf" in results[0]       # while writing: only the names
 
 

@@ -158,8 +158,7 @@ A folder that defines a type holds, besides README.md and generator.py:
                 structure, in at most 160 characters: what is decided (a sequence, groups, a selection, an assignment, times, ...),
                 what constrains it and what it costs. The algorithm side uses it to find problems it already understands.
                 seconds is the standard time limit of a run. sources: up to 8 problems on the shelf that it draws on,
-                each as <shelf>/<folder>, such as "co-bench/Aircraft landing" or "ale-bench/ahc005"; [] only if you have
-                no shelf
+                each as <shelf>/<folder>, such as "co-bench/Aircraft landing" or "ale-bench/ahc005"; [] if it draws on none
   statement.md  everything the algorithm side needs, at most 120 lines: instance format with all fields and limits, solution
                 format, constraints, objective, a tiny example with its cost
   rules.py      check_instance(instance): raises ValueError if an instance breaks a limit of the statement;
@@ -194,9 +193,9 @@ def shelf_text(shelf):
   These are public benchmarks, there to be read and searched, not to be confined by: pose one of their problems in your
   own words, combine several, carry a constraint or a source of difficulty from one to another, or use them to see what
   has been posed already. Write the statement, the rules and the code yourself; never copy their text or data files.
-  Before you define a new type, open and read the statements of the shelf problems it draws on, in this round; a list of
-  folders is not enough. Name them in type.sources as <shelf>/<folder>, at least one: code checks against your own reads
-  that you opened each, and refuses the type otherwise. Nobody can run code there.
+  Name in type.sources the shelf problems a new type draws on, as <shelf>/<folder>, and none it does not draw on: a type of
+  your own invention has sources []. Each one you name you must have opened and read in this round; a list of folders is
+  not enough. Code checks this against your own reads and refuses the type otherwise. Nobody can run code there.
 """
 
 

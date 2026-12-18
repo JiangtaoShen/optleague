@@ -132,10 +132,8 @@ def check_type(code, about, files, types, allowed, shelf=None):
 
 
 def shelf_sources(sources, names, read):
-    """A new type names the problems on the shelf it draws on, and only ones its side opened in this round."""
-    if not sources:
-        return ["type.sources must name at least one problem on the shelf that this type draws on, as <shelf>/<folder>, "
-                "e.g. co-bench/Aircraft landing, and you must read it first"]
+    """A new type names the problems on the shelf it draws on, and only ones its side opened in this round. It may name none:
+    a rule that it must name one only made the side cite whatever it had opened (test10h, 12-18)."""
     errors = []
     for x in sources:
         if x not in names:
