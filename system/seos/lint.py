@@ -17,7 +17,6 @@ BANNED_ATTRIBUTES = {"sys", "_sys", "os", "_os", "builtins", "importlib", "impor
 BANNED_NAMES = {"eval", "exec", "open", "compile", "__import__", "globals", "breakpoint", "input"}
 README_HEADINGS = {"problem": ("Idea", "Why it is hard", "Limits"),
                    "algorithm": ("Idea", "Works well on", "Weaknesses", "Usage")}
-NOT_ACCEPTED = "E17: submission not accepted"
 # Claude Code tells its agents the e-mail address of the account, and the libraries are meant to be shared.
 EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.(com|cn|org|net|edu|io|uk|de)\b", re.I)
 
@@ -143,28 +142,22 @@ def shelf_sources(sources, names, read):
     return errors
 
 
-def sealed_text(text, patterns):
-    return any(re.search(p, text, re.I) for p in patterns)
-
-
-def check_draft(side, draft, library, types, sealed_patterns, new_types=True, shelf=None):
+def check_draft(side, draft, library, types, new_types=True, shelf=None):
     """The errors of a draft {card, files, readme}; empty means it may go to the checks on the cluster. readme=None: not
     written yet.
     Drafts are untrusted: one that breaks a check is refused, it must not stop the run."""
     try:
-        return _check_draft(side, draft, library, types, sealed_patterns, new_types, shelf)
+        return _check_draft(side, draft, library, types, new_types, shelf)
     except Exception as e:
         return [f"could not be checked: {type(e).__name__}: {str(e)[:200]}"]
 
 
-def _check_draft(side, draft, library, types, sealed_patterns, new_types, shelf=None):
+def _check_draft(side, draft, library, types, new_types, shelf=None):
     meta, files, readme = draft["card"], draft["files"], draft["readme"]
     code, solver, mods = files[CODE_FILE[side]], files.get(SOLVER), draft.get("modules") or {}
     if not isinstance(meta, dict):
         return ["card.yaml must be a mapping"]
     cls = str(meta.get("class"))
-    if sealed_text("\n".join([str(meta), readme or "", *files.values()]), sealed_patterns):
-        return [NOT_ACCEPTED]
     errors = [f"{name} contains an e-mail address" for name, text in files.items() if EMAIL.search(text)]
     if "type" in meta and side == "problem":
         errors += check_type(cls, meta["type"], files, types, new_types, shelf)

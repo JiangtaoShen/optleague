@@ -207,7 +207,7 @@ for cls, name, (title, structure, objective, *texts), hard, fair, why in TYPES:
     card = {"name": name, "class": cls, "summary": title, "tier": "standard",
             "type": {"title": title, "structure": structure, "objective": objective, "seconds": 5}}
     x = {"card": card, "files": files, "readme": PRB.format(title + ".", hard, "One size."), "mode": "create", "parent": None, "checks": {}}
-    errors = lint.check_draft("problem", x, s.lib["problem"], s.types, s.sealed)
+    errors = lint.check_draft("problem", x, s.lib["problem"], s.types)
     assert not errors, errors
     i = s._enter("problem", x, 0)
     planted[i] = (name, fair, why)

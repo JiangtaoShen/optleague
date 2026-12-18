@@ -1,4 +1,0 @@
-# Names an entry may not mention: one that does is refused with the code E17. Empty since 2026-12-14: the problem side may
-# read public benchmarks (see `shelf` in default.yaml) and name what it drew on, and no external exam is kept from it.
-# Agents never see this file.
-patterns: []

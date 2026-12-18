@@ -22,9 +22,19 @@ def evaluations(caller):
 YARDSTICK = """inbox/yardstick.csv is the fairest view of the algorithm side's progress: older problems drawn at random, and on the same
 instances the mean gap of the type's first algorithm (a simple method), of the best previous one and of the best new one;
 new_better and new_worse count the instances on which the best new one beats or loses to the first."""
-TYPES = """inbox/types.csv lists every problem type there is, with its structure, how much there is of it, and the gaps of its first algorithm,
-of the algorithm side's first own answer and of its latest; inbox/types/<type>.md is the full statement of a type, and
-inbox/types/<type>.rules.py the code that decides what is valid and what it costs."""
+TYPES_CSV = """inbox/types.csv lists every problem type there is, with its structure, how much there is of it, and the gaps of its first algorithm,
+of the algorithm side's first own answer and of its latest; """
+
+
+def types_text(library=None):
+    """Where the statement and rules of each type are: all in inbox/types/, or for the types the problem side defined, beside
+    them in the problem library."""
+    if library is None:
+        return TYPES_CSV + """inbox/types/<type>.md is the full statement of a type, and inbox/types/<type>.rules.py the code
+that decides what is valid and what it costs."""
+    return TYPES_CSV + f"""inbox/types/<type>.md is the statement of each of the three types the league started with.
+A type the problem side defined has its folder {library}/<FAMILY>/<CODE>/type/: type.yaml, statement.md and rules.py, the code
+that decides what is valid and what it costs."""
 REFERENCES = """A gap is measured against a reference: a lower bound in PK.OBPP, LKH in RT.TSP, PyVRP in RT.CVRP, and in a type the problem side
 defined its own solver.py, which runs under the same rules with twice the time. Whenever a run of the match is better than
 that, the best run is the reference. So a gap above 0 means that a better solution is known; 0 does not mean optimal."""
@@ -73,13 +83,13 @@ You have {minutes:.0f} minutes and {experiments} experiments.
 - inbox/experiments.csv: your earlier experiments
 - inbox/activity.csv: what each side was given and did with it; inbox/replies.yaml: their answers to your requests;
   inbox/from_problem_side.md and inbox/from_algorithm_side.md: what they want you to know
-- inbox/last_plan.yaml: your last plan as it took effect within the limits; inbox/rosters.yaml: the entries that played; kb/: your own space
+- inbox/last_plan.yaml: your last plan as it took effect within the limits, and the entries each side fielded; kb/: your own space
 - {libraries['problem']}/index.md and {libraries['algorithm']}/index.md: the two libraries, by type. In large types the index
   shows the strongest and the newest entries; all.md beside it lists all of them
 
 {evaluations('you')}
 {YARDSTICK}
-{TYPES}
+{types_text(libraries['problem'])}
 Both sides change every round, so a rising or falling gap in history.csv is not progress by itself.
 
 {REFERENCES}
@@ -92,7 +102,7 @@ problems against any algorithms of both libraries, up to {exp['max_entries']} of
 ## Judge
 Read the code and README of these entries, which no one has judged yet: {to_judge or 'none this round'}.
 Give a verdict for each one you have read; the others may come back later. You may also change the verdict on any entry in
-rosters.yaml if new evidence speaks against it. An entry whose README was corrected by its side comes back for a new verdict,
+last_plan.yaml under "fielded" if new evidence speaks against it. An entry whose README was corrected by its side comes back for a new verdict,
 also one you declared illegitimate: if the README was the only fault and is right now, it may play again.
 An entry that defines a type brings statement.md and rules.py in the folder type/ beside it, and its solver.py: judge them too. The rules
 must say exactly what the statement says, the problem must be a real optimisation problem, and it must differ from the other
@@ -248,17 +258,16 @@ outside and what is saved counts, so save each entry and an updated outbox/roste
 
 ## Read
 - inbox/brief.md: message from the league; inbox/scores.csv: the latest scores of the types in play, one line per pair
-- inbox/types.csv, inbox/types/ and inbox/yardstick.csv: see below
+- inbox/types.csv and inbox/types/: see below
 - inbox/opponent/: what the other side fielded last, and older entries the league called back, with code
-- inbox/feedback.yaml: what could not be accepted from you last round, and entries of both sides that the league
-  declared illegitimate, each with the reason
+- inbox/feedback.yaml, if there is one: what could not be accepted from you last round, and entries of both sides that the
+  league declared illegitimate, each with the reason
 - library/index.md: your library, by type. In large types the index shows the strongest and the newest entries; search
   all.md beside it for the others; kb/: your own space
 {shelf_text(shelf)}
-{TYPES}
+{types_text('library') if problem else types_text()}
 {REFERENCES}
 {evaluations('the league')}
-{YARDSTICK}
 
 ## Test
 You may ask for {plan['trials']} trials with the trial tool. A trial plays 1 to {cfg['trial']['max_entries']} entries (drafts, or library entries for comparison)
@@ -305,6 +314,5 @@ These entries failed the automatic checks:
 
 {json.dumps(failed, indent=1)}
 
-Fix the files under outbox/ in place. You have about {minutes:.0f} minutes. Error code E17 means the entry is not accepted: leave it
-alone. Do not change roster.json.
+Fix the files under outbox/ in place. You have about {minutes:.0f} minutes. Do not change roster.json.
 """

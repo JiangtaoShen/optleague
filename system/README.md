@@ -150,7 +150,7 @@ A run keeps the settings it was created with. It refuses to continue with change
     seos/classes/       the three built-in types: schema, checker, objective, reference
     seos/catalogue.py   all types, built-in and defined by the problem side
     seos/worker/        on the compute node: main.py, host.py (trusted), child.py (inside the sandbox)
-    config/             default.yaml (settings), sealed.yaml (names an entry may not mention; empty now)
+    config/             default.yaml (settings)
     prompts/            fixed roles and beliefs of the three agents
     seeds/              starting problems and algorithms
     hpc/                environment build and sandbox tests

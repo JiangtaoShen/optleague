@@ -44,7 +44,7 @@ def newest(cards_by_side, limit):
 class System:
     def __init__(self, store, agents, transport):
         self.store, self.agents, self.transport = store, agents, transport
-        self.cfg, self.sealed = store.settings()
+        self.cfg = store.settings()
         self.load()
 
     def load(self):
@@ -62,7 +62,7 @@ class System:
         for side in SIDES:
             for d in sorted((pathlib.Path(seeds_dir) / f"{side}s").iterdir()):
                 draft = outbox.read_draft(side, d)
-                errors = lint.check_draft(side, draft, self.lib[side], self.types, self.sealed)
+                errors = lint.check_draft(side, draft, self.lib[side], self.types)
                 if errors:
                     raise ValueError(f"seed {d.name}: {errors}")
                 self._enter(side, draft | {"mode": "seed", "parent": None, "checks": {}}, 0)
@@ -237,9 +237,9 @@ class System:
             finally:
                 self.store.close_job(t, record, res, seconds=round(time.time() - start, 1), **info)
 
-    def _show_types(self, inbox):
+    def _show_types(self, inbox, own=True):
         write(inbox / "types.csv", views.types(self.types, self.lib, self.rows, self.state["round"]))
-        self.types.export(inbox / "types")
+        self.types.export(inbox / "types", own)
 
     # ---------- stage 1: the Meta-Agent plans ----------
     def _plan(self):
@@ -251,15 +251,14 @@ class System:
         write(inbox / "history.csv", views.history(self.rows, self.legitimate))
         gov = self.cfg["governance"]
         write(inbox / "yardstick.csv", self._yardstick())
-        self._show_types(inbox)
+        self._show_types(inbox, own=False)                       # the others are in the problem library, which it reads
         write(inbox / "experiments.csv", views.experiments(self.store.read("experiments")))
         write_yaml(inbox / "issues.yaml", {k: s["issues"][k] for k in ("open", "closed")})
         write_yaml(inbox / "replies.yaml", s["replies"])
         for side in SIDES:
             write(inbox / f"from_{side}_side.md", s["messages"][side] or "No message.\n")
-        write_yaml(inbox / "last_plan.yaml", s["plan"] | {"opponents": s["called"]})
+        write_yaml(inbox / "last_plan.yaml", s["plan"] | {"opponents": s["called"], "fielded": played})
         write(inbox / "activity.csv", views.activity(self.store.read("rounds"), SIDES))
-        write_yaml(inbox / "rosters.yaml", played)
         notes = kb.tidy(self.meta / "kb")
         judged, has_played = set(s["judged"]), {r[side] for r in self.rows for side in SIDES}
         to_judge = newest([[c for i, c in self.lib[side].cards.items() if i in has_played - judged] for side in SIDES], self.cfg["judge_at_once"])
@@ -356,13 +355,14 @@ class System:
         in_play = {*s["current"]["problem"], *s["current"]["algorithm"]}
         write(d / "inbox" / "scores.csv", views.scores(
             [r for r in self.rows for c in [ids.class_of(r["problem"])] if c in in_play and r["round"] == last[c]], self.legitimate))
-        self._show_types(d / "inbox")
-        write(d / "inbox" / "yardstick.csv", self._yardstick())
+        self._show_types(d / "inbox", own=side == "algorithm")    # the problem side has the others in its own library
         brief = self.meta / "outbox" / f"to_{side}_side.md"
         write(d / "inbox" / "brief.md", tasks.as_league(brief.read_text(encoding="utf-8", errors="replace")[:8000]) if brief.exists()
               else "No message from the league this round.\n")
-        write_yaml(d / "inbox" / "feedback.yaml", s["feedback"][side] | {
-            "illegitimate": [{"id": v["id"], "reason": tasks.as_league(v["reason"])} for v in s["record"]["verdicts"] if not v["legitimate"]]})
+        feedback = {k: v for k, v in s["feedback"][side].items() if v} | {
+            "illegitimate": [{"id": v["id"], "reason": tasks.as_league(v["reason"])} for v in s["record"]["verdicts"] if not v["legitimate"]]}
+        if any(feedback.values()):
+            write_yaml(d / "inbox" / "feedback.yaml", {k: v for k, v in feedback.items() if v})
         notes = kb.tidy(d / "kb")
         desk = TrialDesk(self, side, s["round"], opponents, s["plan"]["trials"], end)
         shelf = self.shelf() if side == "problem" else []
@@ -434,7 +434,7 @@ class System:
                 if not lib.find_hash(code_hash(*lint.draft_code(side, x))):    # the same may come twice in one round
                     new.append(self._enter(side, x, s["round"]))
                     record["new_types"] += [x["card"]["class"]] if "type" in x["card"] and side == "problem" else []
-            changes, refused = outbox.tidy(side, out[side], lib, self.sealed)
+            changes, refused = outbox.tidy(side, out[side], lib)
             rewritten = {x["id"] for x in changes if x.get("readme")}              # the Meta-Agent judges these once more
             s["judged"] = [i for i in s["judged"] if i not in rewritten]
             s["rosters"][side] = list(dict.fromkeys(selected[side] + new))
@@ -452,7 +452,7 @@ class System:
         failed, entries = {side: {} for side in SIDES}, {}
         for side in SIDES:
             for x in drafts[side]:
-                errors = lint.check_draft(side, x, self.lib[side], self.types, self.sealed, self.cfg["new_types"], self.shelf_check(side))
+                errors = lint.check_draft(side, x, self.lib[side], self.types, self.cfg["new_types"], self.shelf_check(side))
                 if errors:
                     failed[side][x["name"]] = errors
                 else:

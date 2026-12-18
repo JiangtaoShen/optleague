@@ -121,7 +121,7 @@ class TrialDesk(Desk):
             draft = outbox.read_draft(self.side, d, lib, readme=False)
         except (OSError, ValueError, yaml.YAMLError) as e:
             raise Refused(f"{name}: cannot read card.yaml or {CODE_FILE[self.side]} ({type(e).__name__})")
-        errors = lint.check_draft(self.side, draft, lib, self.sys.types, self.sys.sealed, self.sys.cfg["new_types"],
+        errors = lint.check_draft(self.side, draft, lib, self.sys.types, self.sys.cfg["new_types"],
                                  self.sys.shelf_check(self.side, during_call=True))
         if errors:
             raise Refused(f"{name}: " + "; ".join(errors))

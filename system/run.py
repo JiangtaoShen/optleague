@@ -72,7 +72,7 @@ def open_system(store, a):
     elif a.source:
         store.fork(Store(ROOT / "runs" / a.source[0]), a.source[1])
     else:
-        store.create(a.config, ROOT / "config" / "sealed.yaml")
+        store.create(a.config)
     if (store.load_state() or {"format": FORMAT}).get("format") != FORMAT:
         sys.exit(f"{a.name} was made by an older version of this system and cannot go on; its records stay readable.")
     if fingerprint(store.setup) != fingerprint(ROOT):
@@ -81,7 +81,7 @@ def open_system(store, a):
         log.warning("new code or prompts accepted")
         store.freeze_code()
         store.commit("new code or prompts")
-    cfg, _ = store.settings()
+    cfg = store.settings()
     transport = Slurm(a.name, cfg["hpc"]) if cfg["backend"] == "slurm" else Local()
     system = System(store, ClaudeAgents(cfg["agents"], store.setup / "prompts"), transport)
     if system.state is None:

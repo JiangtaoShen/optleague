@@ -63,11 +63,10 @@ class Store:
     def exists(self):
         return (self.git_dir / "refs/heads/main").exists() or (self.git_dir / "packed-refs").exists()
 
-    def create(self, config, sealed):
+    def create(self, config):
         """A new run with its own frozen copy of the settings, the prompts and the code."""
         self._init()
         write(self.setup / "config.yaml", pathlib.Path(config).read_text(encoding="utf-8"))
-        write(self.setup / "sealed.yaml", pathlib.Path(sealed).read_text(encoding="utf-8"))
         self.freeze_code()
 
     def _init(self):
@@ -119,7 +118,7 @@ class Store:
     # ---------- versioned records ----------
     def settings(self):
         load = lambda name: yaml.safe_load((self.setup / name).read_text(encoding="utf-8"))
-        return load("config.yaml"), load("sealed.yaml")["patterns"]
+        return load("config.yaml")
 
     def load_state(self):
         p = self.system / "state.json"

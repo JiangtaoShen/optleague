@@ -275,7 +275,7 @@ def open_session(code, life_s):
 
 
 def generate(code, class_code, seed, spec=None):
-    entered, s = open_session(code, 30)
+    _, s = open_session(code, 30)
     try:
         s.send({"kind": "generate", "seed": seed})
         m = s.recv(time.perf_counter() + 30)

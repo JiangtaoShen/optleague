@@ -89,7 +89,7 @@ def read_message(out):
     return p.read_text(encoding="utf-8", errors="replace")[:4000] if p.is_file() else ""
 
 
-def tidy(side, out, lib, sealed):
+def tidy(side, out, lib):
     """A side keeps its own library: it retires entries and corrects summaries and READMEs.
     Returns (what was done, problems)."""
     done, problems = [], []
@@ -100,14 +100,14 @@ def tidy(side, out, lib, sealed):
         if why and entry_id in lib.cards and lib.cards[entry_id]["status"] == "active":
             lib.update(entry_id, why, status="retired")
             done.append({"id": entry_id, "retired": why})
-        elif entry_id in lib.cards and lint.good_line(summary) and not lint.sealed_text(summary, sealed):
+        elif entry_id in lib.cards and lint.good_line(summary):
             lib.update(entry_id, "corrected by its side", summary=summary)
             done.append({"id": entry_id, "summary": summary})
         else:
             problems.append(f"library.json: cannot do {str(x)[:100]}")
     for p in sorted(p for p in out.glob("*.md") if p.stem in lib.cards):
         readme, target = p.read_text(encoding="utf-8", errors="replace"), lib.dir(p.stem) / "README.md"
-        errors = [lint.NOT_ACCEPTED] if lint.sealed_text(readme, sealed) else lint.check_readme(side, readme)
+        errors = lint.check_readme(side, readme)
         if errors:
             problems.append(f"{p.name}: {'; '.join(errors)}")
         elif readme != target.read_text(encoding="utf-8"):

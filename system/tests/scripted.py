@@ -78,7 +78,7 @@ class Scripted:
                 draft(out, "broken", "RT.TSP", ALG + f"# {len(self.calls)}\n", "algorithm")      # new code every round
         elif role == "problem_generator":
             draft(out, "small", "RT.TSP", TSP % 30 + f"# {len(self.calls)}\n", "problem")
-            draft(out, "windows", "RT.CVRP", "# as in TSPLIB\n" + TSP % 9, "problem")
+            draft(out, "windows", "RT.CVRP", "import os\n" + TSP % 9, "problem")
             first = sorted(p.name for p in (cwd / "library").glob("PK/OBPP/PRB*"))[0]
             (out / "roster.json").write_text(json.dumps([
                 {"mode": "create", "dir": "small"}, {"mode": "create", "dir": "windows"},
@@ -104,7 +104,7 @@ def config_without_shelf():
 
 def new_store(path):
     store = Store(path)
-    store.create(config_without_shelf(), ROOT / "tests/sealed.yaml")
+    store.create(config_without_shelf())
     return store
 
 

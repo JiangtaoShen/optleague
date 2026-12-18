@@ -251,7 +251,7 @@ def test_killed_while_being_created(tmp_path):
     """Git's read-only objects of an unfinished creation must not be in the way."""
     for _ in range(2):
         store = Store(tmp_path / "new")
-        store.create(config_without_shelf(), ROOT / "tests/sealed.yaml")
+        store.create(config_without_shelf())
         store._git("add", "-A")
     assert not store.exists()
 

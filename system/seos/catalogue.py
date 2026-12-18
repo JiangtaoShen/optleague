@@ -58,9 +58,12 @@ class Catalogue:
         t = self.own[code]
         return {"rules": (self.dir(code) / "rules.py").read_text(encoding="utf-8"), "seconds": t["seconds"], "objective": t["objective"]}
 
-    def export(self, dest):
-        """The statement of every open type, with its rules, for an agent to read."""
+    def export(self, dest, own=True):
+        """The statement of every open type, with its rules, for an agent to read. own=False: only the types the league
+        started with, for one who reads the others in the problem library itself."""
         for code in self.open():
+            if not own and code not in REGISTRY:
+                continue
             if code in REGISTRY:
                 m = REGISTRY[code]
                 write(dest / f"{code}.md", f"# {code} {m.NAME}\n\n{m.STRUCTURE}\n\n{m.INTERFACE}\nWhat the gaps mean: {m.SCALE}\n")

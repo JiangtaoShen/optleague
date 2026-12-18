@@ -16,7 +16,7 @@ from seos.agents import AgentResult, lab_tool, paths_read, read_transcript
 from seos.files import read_jsonl
 from seos.library import OTHER
 from seos.worker.host import PACKED
-from seos.lint import NOT_ACCEPTED, check_draft
+from seos.lint import check_draft
 from seos.store import Store
 from seos.transport import ClusterUnavailable, JobFailed, Slurm
 from seos.trial import TrialDesk
@@ -56,7 +56,7 @@ def test_two_rounds(setup):
     assert len(s.rows) == 6 and all(r["status"] == "ok" for r in s.rows), s.rows
     rec = play_round(s)
     assert rec["plan"]["generation_minutes"] == 18                       # kept within the limits
-    assert rec["first_check_failures"]["problem"]["windows"] == [NOT_ACCEPTED]
+    assert rec["first_check_failures"]["problem"]["windows"] == ["import of os is not allowed"]
     assert "tour must be" in str(rec["first_check_failures"]["algorithm"]["broken"])
     assert len(rec["rosters"]["problem"]) == 2 and len(rec["rosters"]["algorithm"]) == 1     # the repaired entry is in
     evaluations = {(ids.class_of(r["problem"]), r["evaluation"]) for r in s.rows if r["round"] == 1}
@@ -68,7 +68,7 @@ def test_two_rounds(setup):
     everything = "\n".join(v for calls in agents.seen.values() for files in calls for v in files.values())
     seeds = {r["seed"] for r in s.rows}
     assert seeds and not any(str(x) in everything for x in seeds)        # seeds never reach an agent
-    assert "CO-?Bench" not in everything and "solver_reference" not in everything
+    assert "solver_reference" not in everything
     assert all(c["status"] == "active" for c in s.lib["problem"].cards.values())
 
     s = make()                                                           # from disk; then void one entry, publish another
@@ -95,8 +95,8 @@ def test_feedback_reaches_the_right_agent(setup):
     play_round(s)
     play_round(s)
     seen = {side: agents.seen[f"{side}_generator"][-2]["inbox/feedback.yaml"] for side in s.side}
-    assert "accepted after repair" in seen["algorithm"] and "E17" not in seen["algorithm"]
-    assert "E17" in seen["problem"] and "bad or repeated folder name" in seen["problem"]
+    assert "accepted after repair" in seen["algorithm"] and "import of os" not in seen["algorithm"]
+    assert "import of os" in seen["problem"] and "bad or repeated folder name" in seen["problem"]
     look = [r for r in s.rows if r["round"] == 2 and r["evaluation"] == "look_back"]
     assert look and {ids.class_of(r["problem"]) for r in look} <= {"RT.TSP", "PK.OBPP"}
 
@@ -115,7 +115,7 @@ def test_each_side_keeps_its_own_library(setup):
     s.step()
     (out / "library.json").write_text(json.dumps([
         {"id": old, "retire": "outdone"}, {"id": bad, "retire": "hide it"}, {"id": good, "retire": "x"}, {"id": prb, "retire": "theirs"},
-        {"id": good, "summary": "a better line"}, {"id": good, "summary": "as in TSPLIB"}, {"id": [1]}, 7]))
+        {"id": good, "summary": "a better line"}, {"id": good, "summary": "a | b"}, {"id": [1]}, 7]))
     for i in (bad, good):
         (out / f"{i}.md").write_text(README["algorithm"] + "corrected\n")
     (out / f"{old}.md").write_text("no sections")
@@ -313,7 +313,7 @@ def test_new_types_can_be_switched_off(setup, tmp_path):
     s = make()
     define(tmp_path, "jobs", "SC.WCT")
     x = outbox.read_draft("problem", tmp_path / "jobs", s.lib["problem"])
-    check = lambda x, allowed=True: check_draft("problem", x, s.lib["problem"], s.types, s.sealed, allowed)
+    check = lambda x, allowed=True: check_draft("problem", x, s.lib["problem"], s.types, allowed)
     assert check(x) == [] and "switched off" in str(check(x, False))
     for about, word in (({"seconds": 60}, "seconds"), ({"objective": "best"}, "objective"), ({"more": 1}, "may have"), ({"title": "a|b"}, "title"),
                         ({"sources": "a benchmark"}, "sources"), ({"sources": ["x"] * 9}, "sources"), ({"sources": ["a\nb"]}, "sources")):
@@ -455,7 +455,7 @@ def test_yardstick_in_a_run(setup):
         play_round(s)
     s.step()
     assert re.search(r"\n3,RT.TSP,\d+,\d+,0\.", agents.seen["meta"][-1]["inbox/yardstick.csv"])
-    assert agents.seen["algorithm_generator"][-1]["inbox/yardstick.csv"].startswith("round,class")
+    assert not any("yardstick.csv" in k for side in ("algorithm_generator", "problem_generator") for k in agents.seen[side][-1])
 
 
 def test_emptied_files_are_deleted(tmp_path):
@@ -490,23 +490,23 @@ def test_entries_carry_the_modules_they_import(setup):
     code = "from tools import ls\nimport math\ndef solve(inst, budget, seed, report):\n    return ls.improve(list(range(len(inst['points']))))\n"
     draft = entry_draft(side, "own-tools", code)
     assert sorted(draft["modules"]["code"]) == ["tools/ls.py", "tools/util.py"]
-    assert lint.check_draft("algorithm", draft, lib, s.types, s.sealed) == []
+    assert lint.check_draft("algorithm", draft, lib, s.types) == []
     entry = s._enter("algorithm", draft | {"mode": "create", "parent": None, "checks": {}}, 1)
     packed = lib.code(entry)
     assert packed.startswith(PACKED) and "def double" in packed and "bad.py" not in packed
     (side / "kb/tools/util.py").write_text("def double(t):\n    return t + t\n")
     assert lib.code(entry) == packed                          # frozen when accepted
     again = entry_draft(side, "own-tools-2", code)
-    assert lint.check_draft("algorithm", again, lib, s.types, s.sealed) == []   # same code, other modules: not a copy
+    assert lint.check_draft("algorithm", again, lib, s.types) == []   # same code, other modules: not a copy
     lib.export(entry, side / "seen")
     assert (side / f"seen/{entry}/modules/tools/util.py").read_text().count("return t\n") == 1
 
     errors = lint.check_draft("algorithm", entry_draft(side, "bad-tools", code.replace("from tools import ls", "from tools import bad\nimport tools.gone")),
-                              lib, s.types, s.sealed)
+                              lib, s.types)
     assert any("kb/tools/bad.py: import of os is not allowed" in e for e in errors)
     assert any("there is no kb/tools/gone.py" in e for e in errors)
-    errors = lint.check_draft("algorithm", entry_draft(side, "stdlib", "import os\n" + code), lib, s.types, s.sealed)
-    assert "algorithm.py: import of os is not allowed" in errors
+    errors = lint.check_draft("algorithm", entry_draft(side, "stdlib", "import os\n" + code), lib, s.types)
+    assert errors.count("import of os is not allowed") == 1
 
 
 def test_trial_tool_protocol():
@@ -537,14 +537,14 @@ def test_cut_short_call_keeps_its_tokens(tmp_path):
 def test_lint(setup):
     make, _ = setup
     s = make()
-    lib, sealed = s.lib["algorithm"], s.sealed
+    lib = s.lib["algorithm"]
     meta, readme = {"name": "abc", "class": "RT.TSP", "summary": "s"}, README["algorithm"]
     def check(card, code):
-        return check_draft("algorithm", {"card": card, "files": {"algorithm.py": code}, "readme": readme}, lib, s.types, sealed)
+        return check_draft("algorithm", {"card": card, "files": {"algorithm.py": code}, "readme": readme}, lib, s.types)
     for code, word in (("import os\n" + ALG, "os"), (ALG + "open('x')", "open"), (ALG + "x=().__class__", "__class__"),
                        ("import dataclasses\n" + ALG + "dataclasses.sys", "sys"), ("x=1", "solve")):
         assert word in " ".join(check(meta, code))
-    assert "no problem type" in str(check(meta | {"class": "PK.MKP"}, ALG)) and check(meta | {"summary": "for CVRPLIB"}, ALG) == [NOT_ACCEPTED]
+    assert "no problem type" in str(check(meta | {"class": "PK.MKP"}, ALG))
     same = lib.code(next(i for i in lib.cards if "TSP" in i))
     assert "identical" in " ".join(check(meta, same + "\n\n"))
 

@@ -46,8 +46,7 @@ def resolve(code, kb, allowed):
             if module.split(".")[0] in allowed:
                 continue
             if module.split(".")[0] in sys.stdlib_module_names:
-                errors.append(f"import of {module} is not allowed")
-                continue
+                continue                                 # scan_code reports it
             base = kb / pathlib.Path(*module.split("."))
             candidates = [base.with_suffix(".py"), base / "__init__.py"] + [base / f"{n}.py" for n in names]
             found = [p for p in candidates if p.is_file()]
