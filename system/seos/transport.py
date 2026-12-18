@@ -12,6 +12,8 @@ import tarfile
 import tempfile
 import time
 
+from . import children
+
 log = logging.getLogger("seos")
 PACKAGE = pathlib.Path(__file__).parent
 GZIP = b"\x1f\x8b"
@@ -46,7 +48,8 @@ class Local:
                 json.dump(bundle | {"cores": self.cores}, fh)
             env = os.environ | {"SEOS_SANDBOX": "none", "PYTHONPATH": str(PACKAGE.parent)}
             try:
-                subprocess.run([sys.executable, "-m", "seos.worker.main", src, dst], env=env, check=True, timeout=limit_s + 120)
+                subprocess.run([sys.executable, "-m", "seos.worker.main", src, dst], env=env, check=True, timeout=limit_s + 120,
+                               **children.group())
             except subprocess.SubprocessError as e:
                 raise JobFailed(str(e)[-500:])
             with open(dst, encoding="utf-8") as fh:

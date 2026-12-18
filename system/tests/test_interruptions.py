@@ -248,7 +248,7 @@ def test_killed_between_commit_and_tag(setup):
 
 
 def test_killed_while_being_created(tmp_path):
-    """Git's read-only objects of an unfinished creation must not be in the way."""
+    """What an unfinished creation left behind must not be in the way."""
     for _ in range(2):
         store = Store(tmp_path / "new")
         store.create(config_without_shelf())
@@ -300,6 +300,37 @@ def test_killed_process(seeded, tmp_path, role):  # noqa: F811
     assert sum(r["kind"] != "agent" and r["round"] == 1 for r in read_jsonl(s.store.ledger)) == \
         sum(k.startswith("r0") for k in archived(s, 1)) > jobs
     lock.close()
+
+
+CHILD = """
+import subprocess, sys, time
+sys.path.insert(0, sys.argv[1])
+from seos import children
+children.end_with_me()
+c = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], **children.group())
+print(c.pid, flush=True)
+time.sleep(600)
+"""
+
+
+def test_children_die_with_the_run():
+    """An agent outlives nothing: when the run is killed outright, the processes it started are killed too."""
+    p = subprocess.Popen([sys.executable, "-c", CHILD, str(ROOT)], stdout=subprocess.PIPE, text=True)
+    child = int(p.stdout.readline())
+    p.kill()
+    p.wait()
+    end = time.time() + 10
+    while alive(child):
+        assert time.time() < end, "the child outlived the run"
+        time.sleep(0.1)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] != "Z"
 
 
 def test_agent_cannot_touch_the_history(setup):

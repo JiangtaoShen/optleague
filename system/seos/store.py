@@ -75,9 +75,8 @@ class Store:
         self.archive.mkdir(parents=True, exist_ok=True)
         self.setup.mkdir(parents=True, exist_ok=True)
         self._git("init", "-q", "-b", "main")
-        for key, value in (("user.name", "seos"), ("user.email", "seos@localhost"), ("core.autocrlf", "false"),
-                           ("core.longpaths", "true"), ("core.excludesFile", ""), ("gc.autoDetach", "false"),
-                           ("maintenance.autoDetach", "false"), ("core.fsync", "committed")):
+        for key, value in (("user.name", "seos"), ("user.email", "seos@localhost"), ("core.excludesFile", ""),
+                           ("gc.autoDetach", "false"), ("maintenance.autoDetach", "false"), ("core.fsync", "committed")):
             self._git("config", key, value)
 
     def freeze_code(self):

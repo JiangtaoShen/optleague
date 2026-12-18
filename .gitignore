@@ -1,7 +1,6 @@
 # Only the project itself is kept here; everything else in this folder is older or unrelated work.
 /*
 !/.gitignore
-!/.gitattributes
 !/README.md
 !/system/
 !/reports/

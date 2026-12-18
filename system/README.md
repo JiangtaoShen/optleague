@@ -49,8 +49,7 @@ and types drawn from ALE-Bench need a look before they are published. To fill th
     uvx --from huggingface_hub hf download CO-Bench/CO-Bench --repo-type dataset --local-dir ../shelf/co-bench
     uvx --from huggingface_hub hf download SakanaAI/ALE-Bench --repo-type dataset --local-dir ../shelf/_downloads/ale-bench-zips
 
-On Windows the CO-Bench folder `Vehicle routing: period routing` cannot be written and has to be fetched under another
-name; the ALE-Bench zips are unpacked into `../shelf/ale-bench/<problem>/` (English statement, examples, images, and the
+The ALE-Bench zips are unpacked into `../shelf/ale-bench/<problem>/` (English statement, examples, images, and the
 Rust sources of the official generator), since the agents cannot open zip files. Only the 28 offline problems are kept: the
 interactive ones cannot be posed as a type here, so ahc003, 007, 008, 015, 016, 025, 030, 035, 040, 045,
 future-contest-2022-qual and toyota2023summer-final are deleted after unpacking.
@@ -96,18 +95,26 @@ Transcripts may contain personal details of the account: check them before any r
 
 ## Use
 
-    claude auth login                                          # once: the agents use the command-line login
-    .venv/Scripts/python run.py NAME --rounds 1                # create or continue a run
-    .venv/Scripts/python run.py NAME --rounds 0                # until runs/NAME/STOP exists
-    .venv/Scripts/python run.py NAME --rounds 0 --hours 168 --max-usd 1500    # or until it has run or cost that much
-    .venv/Scripts/python run.py NEW --from NAME hour-024       # a new run from any version of another one
+Once, on this machine (macOS; `uv` and `claude` on PATH):
 
-    .venv/Scripts/python run.py NAME --costs                   # calls, USD and tokens per agent; also while it runs
+    uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r hpc/requirements.txt pyyaml
+    claude auth login                                          # the agents use the command-line login
+    ssh-add --apple-use-keychain ~/.ssh/id_ed25519_nbi         # the runs use ssh without prompts (BatchMode)
+
+Then:
+
+    .venv/bin/python run.py NAME --rounds 1                    # create or continue a run
+    .venv/bin/python run.py NAME --rounds 0                    # until runs/NAME/STOP exists
+    .venv/bin/python run.py NAME --rounds 0 --hours 168 --max-usd 1500    # or until it has run or cost that much
+    .venv/bin/python run.py NEW --from NAME hour-024           # a new run from any version of another one
+
+    .venv/bin/python run.py NAME --costs                       # calls, USD and tokens per agent; also while it runs
 
 The log also shows the cost of every round. USD are API prices as Claude Code computes them; the bill is in the Anthropic
 Console.
 
-The run does not survive a restart of the computer by itself: pause Windows Update before a long one.
+The run does not survive a restart of the computer by itself: postpone macOS updates before a long one. While it runs it
+keeps the Mac awake (`caffeinate`), but a laptop still sleeps when its lid is closed on battery: keep it on power.
 
 A run keeps the settings it was created with. It refuses to continue with changed code or prompts unless told so with
 `--accept-new-code`, which is then visible in the history.
@@ -152,6 +159,7 @@ A run keeps the settings it was created with. It refuses to continue with change
     seos/lint.py        local checks                     seos/ids.py         entry IDs
     seos/files.py       file helpers                     seos/modules.py     kb/ modules an entry imports, frozen into it
     seos/agents.py      Claude Code calls                seos/transport.py   Slurm jobs
+    seos/children.py    agents and local jobs die with the run, however it ends
     seos/governance.py  limits of the plan, issue list   seos/outbox.py      what the two sides hand in
     seos/trial.py       what trials, benches, experiments may run   seos/lab_tool.py    the tools the agents see
     seos/classes/       the three built-in types: schema, checker, objective, reference

@@ -8,15 +8,16 @@
 A run can be interrupted at any time and continued with the same command.
 """
 import argparse
-import ctypes
+import fcntl
 import logging
 import math
 import os
 import pathlib
+import subprocess
 import sys
 import time
 
-from seos import views
+from seos import children, views
 from seos.agents import AgentsUnavailable, ClaudeAgents
 from seos.loop import FORMAT, NoScores, System
 from seos.store import Store, fingerprint
@@ -36,13 +37,7 @@ def hold(path):
     fh = open(path, "a+")
     for _ in range(10):                                          # a process that was just killed needs a moment to go
         try:
-            if os.name == "nt":
-                import msvcrt
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return fh
         except OSError:
             time.sleep(0.5)
@@ -51,17 +46,7 @@ def hold(path):
 
 def end_children_with_me():
     """If this process is killed, its agents must die too, or they would write into the restored directories."""
-    if os.name != "nt":
-        return
-    k = ctypes.WinDLL("kernel32", use_last_error=True)
-    k.CreateJobObjectW.restype = k.GetCurrentProcess.restype = ctypes.c_void_p
-    k.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
-    k.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    job = k.CreateJobObjectW(None, None)
-    info = (ctypes.c_byte * 144)()                               # JOBOBJECT_EXTENDED_LIMIT_INFORMATION, 64-bit
-    ctypes.c_uint32.from_buffer(info, 16).value = 0x2000         # KILL_ON_JOB_CLOSE
-    if not (k.SetInformationJobObject(job, 9, info, 144) and k.AssignProcessToJobObject(job, k.GetCurrentProcess())):
-        raise ctypes.WinError(ctypes.get_last_error())
+    children.end_with_me()
 
 
 def open_system(store, a):
@@ -156,6 +141,8 @@ def main():
     store.path.mkdir(parents=True, exist_ok=True)
     lock = hold(store.path / "lock")
     end_children_with_me()
+    if sys.platform == "darwin":                                 # a Mac that sleeps stalls the run; this ends with it
+        subprocess.Popen(["caffeinate", "-is", "-w", str(os.getpid())])
     stop = store.path / "STOP"
     stop.unlink(missing_ok=True)                                 # it ended the last session, not this one
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", handlers=[

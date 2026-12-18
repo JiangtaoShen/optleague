@@ -325,7 +325,7 @@ def test_new_types_can_be_switched_off(setup, tmp_path):
     for about, word in (({"seconds": 60}, "seconds"), ({"objective": "best"}, "objective"), ({"more": 1}, "may have"), ({"title": "a|b"}, "title"),
                         ({"sources": "a benchmark"}, "sources"), ({"sources": ["x"] * 9}, "sources"), ({"sources": ["a\nb"]}, "sources")):
         assert word in str(check(x | {"card": x["card"] | {"type": TYPE | about}}))
-    for cls in ("RT.TSP", "SC.AUX", "SCH.X", "SC.W/T", 5):
+    for cls in ("RT.TSP", "SCH.X", "SC.W/T", 5):
         assert check(x | {"card": x["card"] | {"class": cls}}), cls
     assert "rules.py: evaluate is not defined" in str(check(x | {"files": x["files"] | {"rules.py": "def check_instance(i): pass"}}))
     assert "also needs simple.py" in str(check(x | {"files": {k: v for k, v in x["files"].items() if k != "simple.py"}}))

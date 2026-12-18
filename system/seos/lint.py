@@ -11,7 +11,6 @@ from .modules import names as module_names, pack
 
 ENTRY_POINTS = {"generator": ["generate"], "solve": ["solve"], "online": ["Packer"], "rules": ["check_instance", "evaluate"], "module": [],
                 "bench": ["main"]}
-DEVICE = re.compile(r"CON|PRN|AUX|NUL|COM\d|LPT\d")                  # Windows makes no folder with such a name
 ALLOWED_IMPORTS = {"numpy", "scipy", "numba", "math", "random", "time", "heapq", "bisect", "itertools", "functools",
                    "collections", "operator", "dataclasses", "typing", "statistics", "__future__"}
 BANNED_ATTRIBUTES = {"sys", "_sys", "os", "_os", "builtins", "importlib", "import_module", "subprocess"}   # reachable through others
@@ -104,7 +103,7 @@ def check_type(code, about, files, types, allowed, shelf=None):
     '<shelf>/<folder>', those the side opened this round or None while it is still writing); None if there is no shelf."""
     if not allowed:
         return ["new problem types are switched off in this run"]
-    if not CODE.fullmatch(code) or code in types or DEVICE.fullmatch(code[3:]):
+    if not CODE.fullmatch(code) or code in types:
         return [f"class {code[:20]}: a new type needs a new code of the form XX.YYYY (A-Z, then A-Z and 0-9, 2 to 8 long)"]
     if not isinstance(about, dict) or not TYPE_KEYS <= set(about) <= TYPE_KEYS | {"sources"}:
         return ["type in card.yaml needs title, structure, objective and seconds, and may have sources"]

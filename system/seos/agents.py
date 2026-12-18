@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 
+from . import children
 from .files import write
 
 log = logging.getLogger("seos")
@@ -148,7 +149,8 @@ class ClaudeAgents:
             if mcp:
                 cmd += ["--mcp-config", json.dumps(mcp)]
             try:
-                subprocess.run(cmd, input=task.encode(), stdout=out, stderr=err, cwd=cwd, timeout=seconds, env=agent_env())
+                subprocess.run(cmd, input=task.encode(), stdout=out, stderr=err, cwd=cwd, timeout=seconds, env=agent_env(),
+                               **children.group())
             except subprocess.TimeoutExpired:
                 late = True
         used = round(time.time() - start, 1)
