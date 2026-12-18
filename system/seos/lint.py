@@ -1,4 +1,4 @@
-"""Local half of the automatic checks: format, static scan and the held-out block."""
+"""Local half of the automatic checks: format and static scan."""
 import ast
 import re
 
@@ -174,7 +174,7 @@ def _check_draft(side, draft, library, types, new_types, shelf=None):
         errors.append(f"tier must be one of {tiers} in {'a type of your own' if own else 'this class'}")
     if side == "problem" and own:
         errors += [f"solver.py: {e}" for e in scan_code("solve", solver, module_names(mods.get("solver") or {}))] if solver else \
-            ["solver.py is missing"]
+            ([] if "type" in meta else ["solver.py is missing"])           # check_type has said so for a new type
     errors += check_modules(draft)
     twin = library.find_hash(code_hash(*draft_code(side, draft)))
     if twin:

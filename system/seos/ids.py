@@ -1,4 +1,4 @@
-"""Entry IDs with an ISO 7064 MOD 37,36 check character (spec section 4)."""
+"""Entry IDs with an ISO 7064 MOD 37,36 check character."""
 import re
 
 ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"

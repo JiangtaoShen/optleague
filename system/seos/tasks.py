@@ -30,8 +30,8 @@ def types_text(library=None):
     """Where the statement and rules of each type are: all in inbox/types/, or for the types the problem side defined, beside
     them in the problem library."""
     if library is None:
-        return TYPES_CSV + """inbox/types/<type>.md is the full statement of a type, and inbox/types/<type>.rules.py the code
-that decides what is valid and what it costs."""
+        return TYPES_CSV + """inbox/types/<type>.md is the full statement of a type, and for a type the problem side defined,
+inbox/types/<type>.rules.py the code that decides what is valid and what it costs."""
     return TYPES_CSV + f"""inbox/types/<type>.md is the statement of each of the three types the league started with.
 A type the problem side defined has its folder {library}/<FAMILY>/<CODE>/type/: type.yaml, statement.md and rules.py, the code
 that decides what is valid and what it costs."""
@@ -100,7 +100,8 @@ Both sides change every round, so a rising or falling gap in history.csv is not 
 
 ## Diagnose, test, follow up
 {f'Issues due for a check now: {due}. Say for each whether the action worked, with numbers.' if due else 'No issue is due for a check.'}
-The experiment tool plays up to {exp['max_entries']} problems against up to {exp['max_entries']} algorithms, with up to {exp['instances']} instances per problem.
+The experiment tool plays up to {exp['max_entries']} problems against up to {exp['max_entries']} algorithms, with up to {exp['instances']} instances per problem
+and {exp['max_runs']} runs in all.
 
 ## Judge
 Read the code and README of these entries, which no one has judged yet: {to_judge or 'none this round'}.
@@ -169,7 +170,7 @@ on paper. What has to hold: the whole instance is known at the start, the soluti
 solution, and somebody can do better than the obvious method. You must show that: you bring your own solver.
 
 A folder that defines a type holds, besides README.md and generator.py:
-  card.yaml     as above, with a new class code XX.YYYY (two letters for the family, 2 to 8 letters or digits for the type;
+  card.yaml     as above, with a new class code XX.YYYY (two letters for the family, 2 to 8 letters or digits for the type, starting with a letter;
                 the code is also in the IDs), tier fast or standard, and
                 type: {{title: "...", structure: "...", objective: minimize or maximize, seconds: {SECONDS[0]} to {SECONDS[1]},
                        sources: [...]}}
@@ -219,7 +220,7 @@ def waiting_list(waiting):
 
 def generator(side, t, plan, cfg, notes, minutes, waiting, shelf=()):
     problem, new_types = side == "problem", cfg["new_types"]
-    tier = ", tier (fast | standard | extended = 0.1x, 1x, 10x the standard time limit)" if problem else ""
+    tier = ", tier (fast | standard | extended = 0.1x, 1x, 10x the standard time limit; extended not in a type of your own)" if problem else ""
     asked = "\n".join(f"{n}. {as_league(r)}" for n, r in enumerate(plan["requests"][side], 1))
     if problem:
         start = f"""You decide what to pose{'' if new_types else ', within the types in inbox/types.csv'}. A variation that only changes

@@ -248,10 +248,10 @@ class System:
 
     def _space_before(self, who, root):
         """Before an agent's round: (its kb/ as it is, (files, bytes), what changed in it since its last round)."""
-        notes, now = kb.tidy(root / "kb"), kb.sizes(root / "kb")
-        seen = self.state["kb_seen"].get(who)
+        notes, files = kb.tidy(root / "kb"), kb.snapshot(root / "kb")
+        now, seen = {k: len(v) for k, v in files.items()}, self.state["kb_seen"].get(who)
         self.state["kb_seen"][who] = now
-        return kb.snapshot(root / "kb"), notes, kb.changes(seen, now) if seen is not None else []
+        return files, notes, kb.changes(seen, now) if seen is not None else []
 
     @staticmethod
     def _space_after(root, before):
@@ -275,7 +275,7 @@ class System:
             rows += [{"side": side, "file": f"archive/{p}", "bytes": n} for p, n in kb.sizes(d / "archive").items()]
         return views.table(["side", "file", "bytes", "change", "imported_by"], rows[:400])
 
-    def _show_types(self, inbox, own=True):
+    def _show_types(self, inbox, own):
         write(inbox / "types.csv", views.types(self.types, self.lib, self.rows, self.state["round"], self.reference_time))
         self.types.export(inbox / "types", own)
 
@@ -338,7 +338,7 @@ class System:
                 verdicts.append({"id": entry_id, "legitimate": fair, "reason": reason})
                 if fair != self._lib_of(entry_id).playable(entry_id) and ids.class_of(entry_id) in self.types.open():
                     self._lib_of(entry_id).update(entry_id, f"league: {tasks.as_league(reason)}", status="active" if fair else "rejected")
-        s["judged"] = sorted({*s["judged"], *(v["id"] for v in verdicts)})
+        s["judged"] = sorted({*s["judged"], *(v["id"] for v in verdicts if v["id"] not in self.types.own)})
         published = [i for i in publishable if i in items(answer, "publish") and self._lib_of(i).playable(i)]
         for entry_id in published:
             self._lib_of(entry_id).update(entry_id, "the league approved publication", status="published")
@@ -359,6 +359,7 @@ class System:
 
     def _close_type(self, cls, reason):
         """Faulty rules cannot be mended, because earlier scores rest on them. Nothing of the type plays any more."""
+        reason = tasks.as_league(reason)                         # the sides read it in their libraries and in lint errors
         self.types.close(cls, reason)
         for side in SIDES:
             for i in [i for i in self.lib[side].cards if ids.class_of(i) == cls and self.lib[side].playable(i)]:
@@ -467,6 +468,7 @@ class System:
             again = {side: [x for x in outbox.read_roster(side, out[side], self.lib[side], s["plan"])[1] if x["name"] in failed[side]]
                      for side in SIDES}
             record["second_check_failures"] = self._check(2, again, passed)
+        second = record.get("second_check_failures", {side: {} for side in SIDES})
 
         s["rosters"], s["replies"], s["feedback"], record["library_changes"] = {}, {}, {}, {}
         record["new_entries"], record["new_types"] = {}, []
@@ -483,7 +485,7 @@ class System:
             s["messages"][side] = outbox.read_message(out[side]) if wrote else ""
             s["replies"][side] = outbox.read_replies(out[side], s["plan"]["requests"][side]) if wrote else []
             s["feedback"][side] = {"not_accepted": [
-                {"entry": n, "errors": e, "outcome": "accepted after repair" if n in passed[side] else "not accepted"}
+                {"entry": n, "errors": second[side].get(n, e), "outcome": "accepted after repair" if n in passed[side] else "not accepted"}
                 for n, e in failed[side].items()] + [{"errors": [e], "outcome": "ignored"} for e in problems[side] + refused]}
             record["new_entries"][side], record["library_changes"][side] = new, changes
         for side in SIDES:
@@ -526,6 +528,8 @@ class System:
             b |= {"tier": card["tier"], "solver": solver}
             if "type" in card:
                 return b | {"type": {"rules": files["rules.py"], **{k: card["type"][k] for k in ("seconds", "objective")}}, "simple": files["simple.py"]}
+            if self.types.adjustable(cls):                       # trials meet the reference the match uses
+                b["reference_time"] = self.reference_time(cls)
         elif cls not in REGISTRY:
             b["sample"] = self.lib["problem"].code(self.newest("problem", cls) or
                                                    next(i for i in self.lib["problem"].cards if ids.class_of(i) == cls))
@@ -584,7 +588,8 @@ class System:
         for side in SIDES:
             old = {r[side] for r in self.rows} - {*s["rosters"][side], *previous[side], *s["called"][side]}
             by_class = {}
-            for i in sorted(i for i in old if self.lib[side].playable(i) and ids.class_of(i) in classes[side]):
+            for i in sorted(i for i in old if self.lib[side].playable(i) and ids.class_of(i) in classes[side]
+                            and not (side == "algorithm" and self.lib[side].cards[i]["mode"] == "seed")):   # those play as "first"
                 by_class.setdefault(ids.class_of(i), []).append(i)
             out[side] = [i for v in by_class.values() for i in random.sample(v, min(s["plan"]["look_back"], len(v)))]
         return out

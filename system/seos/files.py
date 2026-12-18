@@ -15,7 +15,7 @@ def write(path, text):
     path = pathlib.Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8", errors="replace", newline="\n")      # agents may send half a character
+    tmp.write_text(text, encoding="utf-8", errors="replace")      # agents may send half a character
     tmp.replace(path)
 
 
@@ -26,7 +26,7 @@ def write_yaml(path, data):
 def read_json(path, default=None):
     try:
         return json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):                # RecursionError: JSON nested thousands deep
         return default
 
 

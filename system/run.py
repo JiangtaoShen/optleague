@@ -44,11 +44,6 @@ def hold(path):
     sys.exit(f"{path.parent.name} is already running")
 
 
-def end_children_with_me():
-    """If this process is killed, its agents must die too, or they would write into the restored directories."""
-    children.end_with_me()
-
-
 def open_system(store, a):
     if store.exists():
         if a.source:
@@ -89,7 +84,7 @@ def play(system, rounds, stop, max_usd=math.inf, hours=math.inf):
                 try:
                     store.restore()
                     system.load()
-                except (OSError, RuntimeError) as e:             # e.g. another program holds a file open
+                except (OSError, RuntimeError) as e:             # e.g. git fails or the disk is full
                     raise NotRestored(e)
                 undo = False
             if ask_service:
@@ -140,9 +135,8 @@ def main():
         return
     store.path.mkdir(parents=True, exist_ok=True)
     lock = hold(store.path / "lock")
-    end_children_with_me()
-    if sys.platform == "darwin":                                 # a Mac that sleeps stalls the run; this ends with it
-        subprocess.Popen(["caffeinate", "-is", "-w", str(os.getpid())])
+    children.end_with_me()                                       # killed agents would write into the restored directories
+    subprocess.Popen(["caffeinate", "-is", "-w", str(os.getpid())])         # a Mac that sleeps stalls the run; this ends with it
     stop = store.path / "STOP"
     stop.unlink(missing_ok=True)                                 # it ended the last session, not this one
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", handlers=[

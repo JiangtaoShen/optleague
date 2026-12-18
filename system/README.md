@@ -39,10 +39,10 @@ type never changes. Limits: the whole instance is known at the start, and a solu
 `new_types: false` in the settings gives the closed league with the three built-in types only.
 
 **The shelf.** While it writes, the problem side may read the folders listed under `shelf` in the settings: public
-benchmarks to learn from, combine, or pose in its own words. A new type names at least one problem it drew on in
-`type.sources`, as `<shelf>/<folder>` (e.g. `co-bench/Aircraft landing`), and only problems the problem side opened in
-that round: code checks the names against the shelf and against the files the side read or searched, taken from its
-transcripts (`agents.paths_read`), and refuses the type otherwise. The data stay
+benchmarks to learn from, combine, or pose in its own words. A new type may name the problems it drew on in
+`type.sources`, as `<shelf>/<folder>` (e.g. `co-bench/Aircraft landing`), or none; it may name only problems the problem
+side opened in that round: code checks the names against the shelf and against the files the side read or searched, taken
+from its transcripts (`agents.paths_read`), and refuses the type otherwise. The data stay
 outside git, in `../shelf/` (CO-Bench has no licence; ALE-Bench data are CC BY-ND 4.0), so a release must leave them out,
 and types drawn from ALE-Bench need a look before they are published. To fill the shelf:
 
@@ -63,9 +63,9 @@ that stage only. Entries, notes, verdicts and scores of the interrupted attempt 
 |---|---|
 | Process killed, power cut, crash | Start the same command again. Agents die with the process; the lock frees itself |
 | Cluster away, or a job does not start | Wait 1, then 10 minutes at a time, and repeat the stage. Checked before any agent is paid |
-| Model service away, usage limit | One more try after 30 s. If the service does not even answer a one-word question, wait in the same way until it does. |
+| Model service away, usage limit | Two more tries, 30 s apart. If the service does not even answer a one-word question, wait in the same way until it does. |
 | One agent's call keeps failing although the service answers | It counts as cut short, and the round goes on |
-| A file in `world/` is held open by another program | Wait in the same way |
+| Going back to the last commit fails (git, a full disk) | Wait in the same way |
 | A job dies without a result | Run again once, in the time that is left. Then entries in a check count as not accepted, and pairs in a match as `not_run` |
 | An agent reaches its time or spending limit | What it saved counts |
 | Three crashes in a row in one stage, or three rounds without any score | The run stops, because something is broken |
@@ -121,7 +121,8 @@ A run keeps the settings it was created with. It refuses to continue with change
 
 ## Guaranteed by code, not by prompts
 
-- Agents can only read and write their own directory (`--restricted`, per-folder write rules). They cannot run code. The
+- Agents write only in their own directory (`--restricted`, per-folder write rules) and read only it and the folders named
+  for them: the two libraries for the Meta-Agent, the shelf for the problem side. They cannot run code. The
   generators' `trial` and `bench` and the Meta-Agent's `experiment` tool only pass names to `seos/trial.py`, which checks
   them and decides what runs; a bench script runs in the same sandbox as an entry.
 - Scoring seeds are drawn per match and, like reference solutions, never reach an agent.
@@ -135,7 +136,8 @@ A run keeps the settings it was created with. It refuses to continue with change
   In online packing the next item is sent only after the last one is placed.
 - Raw scores are attached by code; the Meta-Agent can only add a message. Its plan is brought
   within fixed limits by `seos/governance.py`; it cannot touch the scoring, the sandbox or the spending limits. The one
-  standard it sets is the reference time of a type the problem side defined, within 0.5 to 10, with a reason on record.
+  standard it sets is the reference time of RT.CVRP and of a type the problem side defined, within 0.5 to 10, with a
+  reason on record.
 - An entry can be published only after a verdict on its present README and enough scored runs. A side can change only its
   own library, never code or a verdict.
 - References: one LKH run for TSP, a lower bound for online packing; PyVRP for CVRP and the problem side's solver in its
@@ -184,6 +186,10 @@ A run keeps the settings it was created with. It refuses to continue with change
 ## HPC environment
 
 `~/seos/env.tar.gz` holds Python 3.12 and the packages in `hpc/requirements.txt`, built by `hpc/setup_env.sh`; each job
-unpacks it to node-local disk. Compute nodes reach PyPI but not GitHub, so the Python build is fetched here with
-`uv python install` and copied up as `~/seos/python.tar.xz` (`cat >`). Job folders older than two days are removed by
-later jobs of the same run; everything worth keeping is in the local run folder.
+unpacks it to node-local disk. Compute nodes reach PyPI but not GitHub, so the Python build (the Linux x86-64 one, not
+this Mac's) is fetched here and copied up as `~/seos/python.tar.xz` (`cat >`), with `hpc/requirements.txt` as
+`~/seos/requirements.txt`. For `hpc/test_sandbox.sh`, the code and tests go up as `~/seos/tests.tar`:
+
+    COPYFILE_DISABLE=1 tar cf - --exclude __pycache__ seos tests | ssh nbi "cat > seos/tests.tar"
+
+Job folders three days old are removed by later jobs of the same run; everything worth keeping is in the local run folder.

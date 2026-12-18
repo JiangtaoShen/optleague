@@ -332,10 +332,6 @@ def bench(code, seconds):
     return {"value": value, "printed": printed, "cut": cut, "note": note, "time_s": used}
 
 
-def run(code, class_code, inst, tier, seed, spec=None):
-    return play(code, type_of(class_code, spec), inst, TIERS[tier], seed)
-
-
 def play(code, cls, inst, factor, seed):
     """One run: objective after 10, 50 and 100 % of the budget, and the time used."""
     life = cls.budget(inst, factor)
@@ -377,6 +373,9 @@ def _solve(s, evaluate, cls, inst, factor, seed):
             obj = evaluate(m.get("value"))
         except (ValueError, TypeError, OverflowError) as e:
             bad, obj = str(e), math.inf
+        except RunError as e:            # the rules failed, not the algorithm: what was scored before stands
+            note, used = f"the rules could not score a report: {e}", min(limit, s.at - start)
+            break
         if obj < best:
             best = obj
             trace.append((s.at - start, obj))

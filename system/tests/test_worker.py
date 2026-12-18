@@ -7,10 +7,15 @@ import pytest
 
 from own_type import OWN
 from seos import ids
+from seos.classes import TIERS
 from seos.modules import pack
 from seos.worker import host, main
 
 ROOT = pathlib.Path(__file__).parents[1] / "seeds"
+
+
+def run(code, class_code, inst, tier, seed, spec=None):
+    return host.play(code, host.type_of(class_code, spec), inst, TIERS[tier], seed)
 PAIRS = [("PK.OBPP", "obpp_weibull", "obpp_bestfit"), ("RT.TSP", "tsp_uniform", "tsp_nn2opt"),
          ("RT.CVRP", "cvrp_uniform", "cvrp_savings")]
 
@@ -33,7 +38,7 @@ def test_seed_pair(cls, prob, alg):
     gen = (ROOT / "problems" / prob / "generator.py").read_text()
     inst = host.generate(gen, cls, 7)
     ref = host.reference(cls, inst, "fast")
-    r = host.run((ROOT / "algorithms" / alg / "algorithm.py").read_text(), cls, inst, "fast", 1)
+    r = run((ROOT / "algorithms" / alg / "algorithm.py").read_text(), cls, inst, "fast", 1)
     r |= host.gaps(r, ref)
     print(cls, r)
     assert -0.02 < r["gap"] < 1.0
@@ -50,13 +55,13 @@ def test_bad_solution_and_crash():
     inst = host.generate((ROOT / "problems/tsp_uniform/generator.py").read_text(), "RT.TSP", 1)
     for code in ("def solve(i, b, s, r): return [0] * 200", "def solve(i, b, s, r): 1 / 0"):
         with pytest.raises(host.RunError):
-            host.run(code, "RT.TSP", inst, "fast", 1)
+            run(code, "RT.TSP", inst, "fast", 1)
 
 
 def test_timeout_keeps_reported_solution():
     inst = host.generate((ROOT / "problems/tsp_uniform/generator.py").read_text(), "RT.TSP", 1)
     code = "def solve(i, b, s, report):\n    report(list(range(200)))\n    while True: pass"
-    r = host.run(code, "RT.TSP", inst, "fast", 1)
+    r = run(code, "RT.TSP", inst, "fast", 1)
     assert r["note"] == "stopped at time limit" and r["time_s"] < 1.0
 
 
@@ -64,7 +69,7 @@ def test_online_cannot_overfill():
     inst = {"capacity": 10, "items": [6, 6]}
     code = "class Packer:\n    def __init__(s, c, seed): pass\n    def place(s, i, r): return 0 if len(r) else -1"
     with pytest.raises(host.RunError):
-        host.run(code, "PK.OBPP", inst, "fast", 1)
+        run(code, "PK.OBPP", inst, "fast", 1)
 
 
 def test_runs_better_than_the_reference_have_gaps_below_zero(monkeypatch):
@@ -84,7 +89,7 @@ def test_late_messages_do_not_prolong_a_run(monkeypatch):
     evaluate = host.REGISTRY["RT.TSP"].evaluate
     monkeypatch.setattr(host.REGISTRY["RT.TSP"], "evaluate", lambda i, s: time.sleep(0.01) or evaluate(i, s))
     before, start = threading.active_count(), time.time()
-    r = host.run("def solve(i, b, s, report):\n    while True: report(list(range(200)))", "RT.TSP", inst, "fast", 1)
+    r = run("def solve(i, b, s, report):\n    while True: report(list(range(200)))", "RT.TSP", inst, "fast", 1)
     assert r["time_s"] <= 0.5 and time.time() - start < 5 and threading.active_count() == before
 
 
@@ -93,11 +98,11 @@ def test_frequent_reports_are_no_disadvantage():
     inst = host.generate((ROOT / "problems/tsp_uniform/generator.py").read_text(), "RT.TSP", 1)
     code = ("def solve(i, b, s, report):\n    t = list(range(200))\n    c = i['coords']\n    best = sorted(t, key=lambda k: c[k])\n"
             "    for k in range(5000): report(t)\n    report(best)\n    while True: pass")
-    r = host.run(code, "RT.TSP", inst, "standard", 1)
+    r = run(code, "RT.TSP", inst, "standard", 1)
     tour = sorted(range(200), key=lambda k: inst["coords"][k])
     assert r["objective"] == host.REGISTRY["RT.TSP"].evaluate(inst, tour) and r["time_s"] == 5.0
     code = "def solve(i, b, s, report):\n    report(list(range(200)))\n    return None"
-    assert host.run(code, "RT.TSP", inst, "fast", 1)["objective"] > 0     # a bad last answer does not undo a report
+    assert run(code, "RT.TSP", inst, "fast", 1)["objective"] > 0     # a bad last answer does not undo a report
 
 
 def test_instances_have_proper_types():
@@ -157,14 +162,14 @@ OWN_TYPE = {"rules": OWN["rules.py"], "seconds": 5, "objective": "minimize"}
 
 def test_own_type():
     inst = host.generate(OWN["generator.py"], "SC.WCT", 1, OWN_TYPE)
-    r = host.run(OWN["solver.py"], "SC.WCT", inst, "fast", 1, OWN_TYPE)
-    simple = host.run(OWN["simple.py"], "SC.WCT", inst, "fast", 1, OWN_TYPE)
+    r = run(OWN["solver.py"], "SC.WCT", inst, "fast", 1, OWN_TYPE)
+    simple = run(OWN["simple.py"], "SC.WCT", inst, "fast", 1, OWN_TYPE)
     assert 0 < r["objective"] < simple["objective"] and r["objective"] == host.reference("SC.WCT", inst, "fast", 99, OWN_TYPE, OWN["solver.py"])
     largest = OWN_TYPE | {"objective": "maximize"}                       # then the larger value is the better one
-    r = host.run(OWN["solver.py"], "SC.WCT", inst, "fast", 1, largest)
+    r = run(OWN["solver.py"], "SC.WCT", inst, "fast", 1, largest)
     assert r["objective"] < 0 and host.gaps(r, -simple["objective"])["gap"] > 0
     with pytest.raises(host.RunError, match="not an order of all jobs"):
-        host.run("def solve(i, b, s, report):\n    return [0]", "SC.WCT", inst, "fast", 1, OWN_TYPE)
+        run("def solve(i, b, s, report):\n    return [0]", "SC.WCT", inst, "fast", 1, OWN_TYPE)
     with pytest.raises(host.RunError, match="must be positive"):
         host.generate("def generate(seed):\n    return {'jobs': [[0, 1]]}", "SC.WCT", 1, OWN_TYPE)
 
@@ -201,3 +206,16 @@ def test_bench_returns_value_and_print():
     assert stuck["value"] is None and "time limit" in stuck["note"]
     broken = host.bench("def main():\n    return 1 / 0\n", 5)
     assert "ZeroDivisionError" in broken["note"]
+
+
+def test_rules_that_fail_do_not_undo_a_report(monkeypatch):
+    """The rules time out on the second report: the first, valid one stands, and the run is not the algorithm's failure."""
+    monkeypatch.setattr(host, "RULES_S", 1.0)
+    slow = OWN_TYPE | {"rules": OWN["rules.py"].replace("def evaluate(instance, solution):\n",
+                                                        "def evaluate(instance, solution):\n    if solution[0] != 0:\n        import time; time.sleep(5)\n")}
+    inst = host.generate(OWN["generator.py"], "SC.WCT", 1, slow)
+    code = ("import time\ndef solve(i, b, s, report):\n    n = len(i['jobs'])\n    report(list(range(n)))\n    time.sleep(1)\n"
+            "    report(list(range(n))[::-1])\n    return list(range(n))[::-1]")             # only the latest report is scored
+    r = run(code, "SC.WCT", inst, "standard", 1, slow)
+    assert r["objective"] == run(OWN["simple.py"], "SC.WCT", inst, "standard", 1, OWN_TYPE)["objective"]
+    assert "the rules could not score a report" in r["note"]

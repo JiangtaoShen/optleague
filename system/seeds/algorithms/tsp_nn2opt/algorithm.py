@@ -4,7 +4,7 @@ import numpy as np
 
 
 def solve(instance, budget_s, seed, report):
-    """Nearest neighbour followed by first-improvement 2-opt."""
+    """Nearest neighbour followed by 2-opt, the best move for each city in turn."""
     end = time.perf_counter() + 0.95 * budget_s
     c = np.asarray(instance["coords"], dtype=float)
     n = len(c)

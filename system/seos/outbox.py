@@ -37,6 +37,9 @@ def read_draft(side, d, lib=None, parent=None, readme=True):
         elif files.get(f):
             found[part], e = modules.resolve(files[f], kb, lint.ALLOWED_IMPORTS)
             errors += [f"{f}: {x}" for x in e]
+    errors += [f"kb/{m} has changed since the solver.py this entry inherits was accepted, and one entry holds one version of "
+               f"a module: hand in solver.py again, or import another module" for m in found["code"]
+               if m in found["solver"] and found["code"][m] != found["solver"][m]]
     return {"card": card, "files": files, "readme": (d / "README.md").read_text(encoding="utf-8") if readme else None,
             "modules": found, "module_errors": errors}
 
@@ -105,7 +108,7 @@ def tidy(side, out, lib):
             done.append({"id": entry_id, "summary": summary})
         else:
             problems.append(f"library.json: cannot do {str(x)[:100]}")
-    for p in sorted(p for p in out.glob("*.md") if p.stem in lib.cards):
+    for p in sorted(p for p in out.glob("*.md") if p.stem in lib.cards and p.is_file()):
         readme, target = p.read_text(encoding="utf-8", errors="replace"), lib.dir(p.stem) / "README.md"
         errors = lint.check_readme(side, readme)
         if errors:

@@ -52,10 +52,26 @@ def keep_lost(root, before, attic):
     for rel, data in before.items():
         p = root / rel
         if len(data.strip()) and (not p.is_file() or 2 * p.stat().st_size < len(data)):
-            (pathlib.Path(attic) / rel).parent.mkdir(parents=True, exist_ok=True)
-            (pathlib.Path(attic) / rel).write_bytes(data)
-            kept.append(rel)
+            kept.append(_keep(pathlib.Path(attic), rel, data))
     return kept
+
+
+def _keep(attic, rel, data):
+    """Writes data to attic/rel, or beside it as rel.2, rel.3, ... if an earlier rescue or a folder is in the way."""
+    for n in range(1, 1000):
+        name = rel if n == 1 else f"{rel}.{n}"
+        target = attic / name
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists():
+                target.write_bytes(data)
+                return name
+        except OSError:                                          # a file where a folder must go: try the flat name
+            target = attic / f"{rel.replace('/', '__')}.{n}"
+            if not target.exists():
+                target.write_bytes(data)
+                return target.name
+    raise OSError(f"no place in attic/ for {rel}")
 
 
 def kilo(n):

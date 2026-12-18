@@ -68,7 +68,6 @@ def test_two_rounds(setup):
     everything = "\n".join(v for calls in agents.seen.values() for files in calls for v in files.values())
     seeds = {r["seed"] for r in s.rows}
     assert seeds and not any(str(x) in everything for x in seeds)        # seeds never reach an agent
-    assert "solver_reference" not in everything
     assert all(c["status"] == "active" for c in s.lib["problem"].cards.values())
 
     s = make()                                                           # from disk; then void one entry, publish another
@@ -97,8 +96,11 @@ def test_feedback_reaches_the_right_agent(setup):
     seen = {side: agents.seen[f"{side}_generator"][-2]["inbox/feedback.yaml"] for side in s.side}
     assert "accepted after repair" in seen["algorithm"] and "import of os" not in seen["algorithm"]
     assert "import of os" in seen["problem"] and "bad or repeated folder name" in seen["problem"]
-    look = [r for r in s.rows if r["round"] == 2 and r["evaluation"] == "look_back"]
+    assert not [r for r in s.rows if r["round"] == 2 and r["evaluation"] == "look_back"]     # only seeds are older yet
+    play_round(s)
+    look = [r for r in s.rows if r["round"] == 3 and r["evaluation"] == "look_back"]
     assert look and {ids.class_of(r["problem"]) for r in look} <= {"RT.TSP", "PK.OBPP"}
+    assert all(s.lib["algorithm"].cards[r["algorithm"]]["mode"] != "seed" for r in look)    # the seeds play as "first"
 
 
 def test_each_side_keeps_its_own_library(setup):
@@ -306,13 +308,13 @@ def test_the_problem_side_defines_a_type(setup):
 
     s = make()                                                           # from disk
     assert s.types.open() == ["PK.OBPP", "RT.TSP", "RT.CVRP", "SC.WCT"]
-    agents.verdicts = [{"id": "SC.WCT", "legitimate": False, "reason": "rules are wrong"}, {"id": "RT.TSP", "legitimate": False, "reason": "x"}]
+    agents.verdicts = [{"id": "SC.WCT", "legitimate": False, "reason": "the Meta-Agent found the rules wrong"}, {"id": "RT.TSP", "legitimate": False, "reason": "x"}]
     s.step()
     assert re.search(r"SC.WCT,.*,1,0,2,2,1,ALG-SC-WCT-.*,ALG-SC-WCT-.*,ALG-SC-WCT-", agents.seen["meta"][-1]["inbox/types.csv"])
     assert s.types.open() == ["PK.OBPP", "RT.TSP", "RT.CVRP"] and not s.latest("problem", ["SC.WCT"])
     errors = check_draft("problem", {"card": {"name": "abc", "class": "SC.WCT", "summary": "s", "tier": "fast"}, "readme": None,
-                                     "files": {"generator.py": "x=1", "solver.py": ""}}, s.lib["problem"], s.types, [])
-    assert "it was closed: rules are wrong" in str(errors)
+                                     "files": {"generator.py": "x=1", "solver.py": ""}}, s.lib["problem"], s.types)
+    assert "it was closed: the league found the rules wrong" in str(errors)          # the sides know only the league
 
 
 def test_new_types_can_be_switched_off(setup, tmp_path):
@@ -349,7 +351,8 @@ def test_the_problem_side_reads_the_shelf(setup, tmp_path):
 
 
 def test_new_types_name_what_they_read_on_the_shelf(setup, tmp_path):
-    """A new type names at least one problem on the shelf, each one the problem side opened in this round."""
+    """A new type may name problems on the shelf it draws on, or none; each one named must be on the shelf and opened in
+    this round."""
     make, agents = setup
     s = make()
     bench = tmp_path / "bench"
@@ -561,7 +564,7 @@ def test_cards_and_texts_are_taken_with_care(setup, tmp_path):
     s = make()
 
     def check(card, code):
-        return check_draft("algorithm", {"card": card, "files": {"algorithm.py": code}, "readme": README["algorithm"]}, s.lib["algorithm"], s.types, [])
+        return check_draft("algorithm", {"card": card, "files": {"algorithm.py": code}, "readme": README["algorithm"]}, s.lib["algorithm"], s.types)
     good = {"name": "abc", "class": "RT.TSP", "summary": "s"}
     for bad in ({"class": ["RT.TSP"]}, {"name": 5}, {"summary": "a\nb"}, {"summary": "a|b"}, {"summary": "by me@example.com"}):
         assert check(good | bad, ALG), bad

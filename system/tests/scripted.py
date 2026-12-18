@@ -13,6 +13,7 @@ import yaml
 ROOT = pathlib.Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
 from own_type import OWN, TYPE
+from seos import children
 from seos.agents import AgentResult
 from seos.loop import System
 from seos.store import Store
@@ -132,7 +133,7 @@ if __name__ == "__main__":
     path, backend, rounds = pathlib.Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
     path.mkdir(parents=True, exist_ok=True)
     lock = run.hold(path / "lock")
-    run.end_children_with_me()
+    children.end_with_me()
     run.logging.basicConfig(level="INFO", format="%(asctime)s %(message)s")
     agents = Scripted()
     if len(sys.argv) > 4:

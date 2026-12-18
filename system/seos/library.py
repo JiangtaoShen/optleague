@@ -105,7 +105,7 @@ class Library:
                 self._save(card | {"evidence": evidence.get(entry_id, {})})
 
     def log(self, line):
-        with open(self.root / "CHANGELOG.md", "a", encoding="utf-8", errors="replace", newline="\n") as fh:
+        with open(self.root / "CHANGELOG.md", "a", encoding="utf-8", errors="replace") as fh:
             fh.write(f"- {now()} {line}\n")
 
     def rebuild_index(self):
@@ -147,4 +147,7 @@ class Library:
             shutil.copy(self.dir(entry_id) / f, dest / f)
         for path, text in self.modules(entry_id, "code").items():          # not those only solver.py uses
             write(dest / "modules" / path, text)
-        write_yaml(dest / "card.yaml", self.cards[entry_id])
+        card = {k: v for k, v in self.cards[entry_id].items() if k != "checks"}     # the checks hold the solver's results
+        if "modules" in card:
+            card["modules"] = {"code": card["modules"].get("code", [])}
+        write_yaml(dest / "card.yaml", card)

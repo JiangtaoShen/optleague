@@ -7,14 +7,12 @@ worker the entry and its modules travel as one packed string.
 import ast
 import json
 import pathlib
-import re
 import sys
 
-from .worker.host import PACKED
+from .worker.host import MODULE_PATH as PATH, PACKED
 
 MAX_MODULES = 40
 MAX_MODULE_CHARS = 200_000            # all modules of one entry together
-PATH = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*){0,3}\.py")
 
 
 def pack(code, modules):

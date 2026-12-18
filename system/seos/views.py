@@ -155,7 +155,7 @@ def activity(records, sides, lines=10):
                 out.append(f"{r['round']},{s},0,0,0,0,,0,0,,,paused")
                 continue
             out.append(f"{r['round']},{s},{r['plan']['generation_minutes']},{a['seconds'] / 60:.1f},{r['plan']['trials']},"
-                       f"{r['trials'][s]},{'' if r.get('trials_ran_out', {}).get(s) is None else r['trials_ran_out'][s]},{len(r['new_entries'][s])},{len(r['first_check_failures'][s])},"
+                       f"{r['trials'][s]},{'' if r['trials_ran_out'].get(s) is None else r['trials_ran_out'][s]},{len(r['new_entries'][s])},{len(r['first_check_failures'][s])},"
                        f"{' '.join(r['new_types']) if s == 'problem' else ''},{' '.join(sorted({ids.class_of(i) for i in r['rosters'][s]}))},"
                        f"{a['status'] == 'ok'}")
     return "\n".join(out) + "\n"

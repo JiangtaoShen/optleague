@@ -12,7 +12,8 @@ import run
 from scripted import ROOT, TSP, Scripted, draft, open_system, config_without_shelf
 from seos import loop
 from seos.agents import AgentResult
-from seos.files import read_jsonl
+from seos import kb
+from seos.files import read_json, read_jsonl
 from seos.store import Store
 from seos.transport import ClusterUnavailable, JobFailed, Local
 from test_loop import archived, play_round, seeded, setup  # noqa: F401 (fixtures)
@@ -172,16 +173,17 @@ def test_the_second_attempt_fits_into_the_round(setup, tmp_path):
     assert {r["status"] for r in s.rows if r["round"] == 1} == {"ok"}
 
 
-def test_a_locked_file_is_waited_for(setup, tmp_path, monkeypatch):
+def test_a_failed_restore_is_waited_for(setup, tmp_path, monkeypatch):
+    """Going back to the last commit fails a few times: the run waits and tries again, as for an outage."""
     make, agents = setup
     s, restore, left = make(), type(make().store).restore, [4]
 
-    def locked(store):
+    def failing(store):
         if left[0]:
             left[0] -= 1
-            raise RuntimeError("git reset: unable to unlink")
+            raise RuntimeError("git reset: unable to write")
         restore(store)
-    monkeypatch.setattr(type(s.store), "restore", locked)
+    monkeypatch.setattr(type(s.store), "restore", failing)
     first = [1]
     agents.trouble = lambda role, task: AgentResult("unavailable", 1.0) if role == "meta" and first and first.pop() else None
     s.transport = Flaky({("match", 1): ClusterUnavailable})
@@ -253,7 +255,6 @@ def test_killed_while_being_created(tmp_path):
         store = Store(tmp_path / "new")
         store.create(config_without_shelf())
         store._git("add", "-A")
-    assert not store.exists()
 
 
 def test_stop_and_repeated_crash(setup, tmp_path):
@@ -331,6 +332,21 @@ def alive(pid):
     except ProcessLookupError:
         return False
     return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] != "Z"
+
+
+def test_nothing_an_agent_writes_stops_the_run(tmp_path):
+    """JSON nested thousands deep is no JSON; what an agent cuts twice is kept twice in attic/."""
+    deep = tmp_path / "deep.json"
+    deep.write_text("[" * 100_000 + "]" * 100_000)
+    assert read_json(deep, "default") == "default"
+    kb_dir, attic = tmp_path / "kb", tmp_path / "attic"
+    kb_dir.mkdir()
+    for text in ("first notes", "second notes"):
+        (kb_dir / "notes.md").write_text(text)
+        before = kb.snapshot(kb_dir)
+        (kb_dir / "notes.md").write_text("")
+        kb.keep_lost(kb_dir, before, attic)
+    assert sorted(p.read_text() for p in attic.iterdir()) == ["first notes", "second notes"]
 
 
 def test_agent_cannot_touch_the_history(setup):

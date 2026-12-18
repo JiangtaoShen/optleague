@@ -79,10 +79,11 @@ def digest(inst):
 
 def check_entry(e, seeds):
     spec = e.get("type")
-    cls = host.type_of(e["class"], spec, strict=True)
+    cls = host.type_of(e["class"], spec, strict=e["side"] == "problem")     # an algorithm is not tested on the rules
     if e["side"] == "algorithm":
         samples = [host.generate(e["sample"], e["class"], s, spec) if spec else cls.sample(np.random.default_rng(s)) for s in seeds]
-        return {"info": {"sample_objectives": [host.play(e["code"], cls, inst, 1.0, s)["objective"] for inst, s in zip(samples, seeds)]}}
+        return {"info": {"sample_objectives": [host.play(e["code"], cls, inst, 1.0, algorithm_seed(s, "check"))["objective"]
+                                               for inst, s in zip(samples, seeds)]}}
     instances = []
     for s in seeds:
         instances.append(host.generate(e["code"], e["class"], s, spec))
@@ -197,7 +198,8 @@ def match(pool, b):
         for ev, p, a, i, r in mine:
             if ref is None and (r["status"] == "ok" or r["status"] == "failed" and probs[p].get("type")):
                 # in a type of its own the problem side has not even shown that there is a solution
-                r |= {"status": "no_reference", "error": "not scored, no reference: " + refs[k].get("error", "")[-300:]}
+                why = "the problem side's solver did not finish" if probs[p].get("type") else refs[k].get("error", "")[-300:]
+                r |= {"status": "no_reference", "error": "not scored, no reference: " + why}      # solver.py stays hidden
             elif r["status"] == "ok":
                 r |= host.gaps(r, ref)
             elif r["status"] == "failed":
