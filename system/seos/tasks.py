@@ -35,10 +35,9 @@ that decides what is valid and what it costs."""
     return TYPES_CSV + f"""inbox/types/<type>.md is the statement of each of the three types the league started with.
 A type the problem side defined has its folder {library}/<FAMILY>/<CODE>/type/: type.yaml, statement.md and rules.py, the code
 that decides what is valid and what it costs."""
-REFERENCES = """A gap is (objective - reference) / reference, from -1 to 1: below 0 a run beat the reference, 1 means it failed. The reference is
-a lower bound in PK.OBPP, LKH in RT.TSP, PyVRP in RT.CVRP, and in a type the problem side defined its solver.py, under the
-same rules with reference_time times the algorithms' time. ngap is the gap in units of the gap of the type's first
-algorithm on the same instance: 0 = as good as the reference, 1 = as good as the first algorithm."""
+REFERENCES = """The reference of a gap is a lower bound in PK.OBPP, LKH in RT.TSP, PyVRP in RT.CVRP, and in a type the problem side defined
+its solver.py, under the same rules with reference_time times the algorithms' time. ngap is the gap in units of the gap of
+the type's first algorithm on the same instance: 0 = as good as the reference, 1 = as good as the first algorithm."""
 
 
 def knowledge(kb, limit, code=False, others="Nobody else reads it or tidies it."):
@@ -48,10 +47,10 @@ def knowledge(kb, limit, code=False, others="Nobody else reads it or tidies it."
 Your entries may import Python modules you keep there: kb/tools/ls.py is `from tools import ls` or `import tools.ls`, under the
 same rules as entry code. When an entry is accepted, the modules it imports are copied into it, so later changes to kb/ do
 not change it; the other side sees them with its code.""" if code else ""
+    kept = "your library and your archive" if code else "your issues and the tables in inbox/"
     return f"""## Your own space
-kb/ is yours, and it is all you carry from one round to the next besides your library: notes, code, data, tools, in whatever
-form and order you choose. You start every round without memory of the last: what you do not keep here or in your library is
-lost. {others} It holds {files} files, {size / 1e6:.1f} MB; the limit is {limit / 1e6:.0f} MB.{over}
+kb/ is yours: notes, code, data, tools, in whatever form and order you choose. You start every round without memory of the
+last: what is not here or in {kept} is lost. {others} It holds {files} file{'' if files == 1 else 's'}, {size / 1e6:.1f} MB; the limit is {limit / 1e6:.0f} MB.{over}
 Since your last round: {'; '.join(changed) or 'no change'}.
 To delete a file, write it empty. What you empty or cut to less than half is kept in attic/, as it was.{entries}"""
 
@@ -84,9 +83,9 @@ You have {minutes:.0f} minutes and {experiments} experiments.
 - inbox/scores.csv: round {t - 1}, one line per pair of entries; inbox/history.csv: median gap per round, evaluation and type
 - inbox/experiments.csv: your earlier experiments
 - inbox/activity.csv: what each side was given and did with it; inbox/replies.yaml: their answers to your requests;
+  inbox/from_problem_side.md and inbox/from_algorithm_side.md: what they want you to know
 - inbox/spaces.csv: the files of each side's own space (kb/) and of its archive, which it writes after each match: sizes,
   changes since its last round, and how many entries import each. Their content is closed to you
-  inbox/from_problem_side.md and inbox/from_algorithm_side.md: what they want you to know
 - inbox/last_plan.yaml: your last plan as it took effect within the limits, and the entries each side fielded; kb/: your own space
 - {libraries['problem']}/index.md and {libraries['algorithm']}/index.md: the two libraries, by type. In large types the index
   shows the strongest and the newest entries; all.md beside it lists all of them
@@ -100,8 +99,7 @@ Both sides change every round, so a rising or falling gap in history.csv is not 
 
 ## Diagnose, test, follow up
 Issues due for a check now: {due or 'none'}. Say for each whether the action worked, with numbers.
-Then ask what holds the system back most at present. If you suspect something, test it with the experiment tool: any
-problems against any algorithms of both libraries, up to {exp['max_entries']} of each and {exp['instances']} instances per problem. It takes 1 to 4 minutes.
+The experiment tool plays up to {exp['max_entries']} problems against up to {exp['max_entries']} algorithms, with up to {exp['instances']} instances per problem.
 
 ## Judge
 Read the code and README of these entries, which no one has judged yet: {to_judge or 'none this round'}.
@@ -121,7 +119,7 @@ minutes are left:
  "opponents": [full IDs of older entries of both sides, in one list, of any type] that the new entries must also face, at most {gov['max_opponents']} per side.
      The other side sees their code. The latest entries of both sides are opponents anyway: naming them here changes nothing,
  "requests": {{"problem": [...], "algorithm": [...]}}, at most {gov['max_requests']} per side: what must be reached this round and why, as a result
-     that can be checked, never how to do it. The side must fulfil it or explain with evidence why not,
+     that can be checked,
  "generation_minutes": time for both sides to write, {low_high['generation_minutes']},
  "trials": test runs each side may request in that time (1 to 3 minutes each), {low_high['trials']},
  "problem_roster": most entries the problem side may field, {low_high['problem_roster']},
@@ -132,8 +130,8 @@ minutes are left:
  "standards": {{"<type>": {{"reference_time": x, "reason": "..."}}}}, only for types the problem side defined: its solver.py gets x times
      the algorithms' time, {cfg['reference_time'][1]} to {cfg['reference_time'][2]} (now in types.csv, {cfg['reference_time'][0]} at first). Raise it where the algorithms reach the
      reference too easily to show further progress, lower it where none comes near and the gaps no longer tell better from
-     worse. Gaps before and after a change are not comparable; ngap stays comparable. A longer reference takes match time,
-     and a problem whose reference does not finish is not scored,
+     worse. Gaps before and after a change are not comparable. A longer reference takes match time, and a problem whose
+     reference does not finish is not scored,
  "review_next": true if you want the next round to be a review (the last was round {state['last_review']}, at the latest every {gov['review_every']}),
  "issues": changes to your list. New, without an id: {{"symptom": "...", "evidence": "...", "cause": "what you believe and how sure
      you are", "action": "...", "expected": "what you should see if it works", "check_round": {t + 5}}}. Existing: {{"id": "I-001", and the
@@ -161,12 +159,12 @@ about {minutes:.0f} minutes. This was the task:
 """
 
 
+REPLY = """{}
+Fulfil each request, or show with evidence why it is wrong or impossible. How you do it is your decision. Answer in outbox/replies.json:
+[{{"request": 1, "done": true or false, "note": "what you did, or the evidence against it, in 1-2 sentences"}}]"""
 OWN_TYPES = f"""## Your own problem types
-The types in inbox/types.csv are where the league started and what you added since. They are not a boundary. You may pose any
-combinatorial optimisation problem that can be stated on paper: other decisions, other constraints, other costs, or
-several of them entangled, as in real planning. A type nobody has posed yet, whose difficulty you can explain, is worth more
-than new data for an old one. Take what you know of hard problems, and combine it in ways no textbook solver fits.
-What has to hold: the whole instance is known at the start, the solution is a JSON value, every instance has a feasible
+The types in inbox/types.csv are not a boundary: you may define any combinatorial optimisation problem that can be stated
+on paper. What has to hold: the whole instance is known at the start, the solution is a JSON value, every instance has a feasible
 solution, and somebody can do better than the obvious method. You must show that: you bring your own solver.
 
 A folder that defines a type holds, besides README.md and generator.py:
@@ -191,12 +189,7 @@ A folder that defines a type holds, besides README.md and generator.py:
 solve() returns a solution and calls report(solution) for every better one it finds on the way: at the time limit the process is
 killed and the best reported one counts.
 Once a type is in, it does not change. More problems of it need only card.yaml (without type), README.md and generator.py; add a solver.py
-when you have a better one, otherwise the last one is used. When the algorithms beat your solver, their gaps fall below 0:
-improve the solver, or pose something harder.
-A trial of a new type plays simple.py against solver.py.
-"""
-NEW_KIND = """- Pose a kind of problem the algorithm side has no answer to yet. It will have to think from the structure of the problem,
-  not from an entry it can patch. See "Your own problem types".
+when you have a better one, otherwise the last one is used. When the algorithms beat your solver, their gaps fall below 0.
 """
 SOLVE = """## What you write
 For every type except PK.OBPP: algorithm.py with solve(instance: dict, budget_s: float, seed: int, report). It returns a
@@ -213,9 +206,8 @@ def shelf_text(shelf):
   These are public benchmarks, there to be read and searched, not to be confined by: pose one of their problems in your
   own words, combine several, carry a constraint or a source of difficulty from one to another, or use them to see what
   has been posed already. Write the statement, the rules and the code yourself; never copy their text or data files.
-  Name in type.sources the shelf problems a new type draws on, as <shelf>/<folder>, and none it does not draw on: a type of
-  your own invention has sources []. Each one you name you must have opened and read in this round; a list of folders is
-  not enough. Code checks this against your own reads and refuses the type otherwise. Nobody can run code there.
+  Each problem a new type names in type.sources you must have opened and read in this round, not only seen in a list of
+  folders: code checks this against your reads and refuses the type otherwise.
 """
 
 
@@ -229,10 +221,9 @@ def generator(side, t, plan, cfg, notes, minutes, waiting, shelf=()):
     tier = ", tier (fast | standard | extended = 0.1x, 1x, 10x the standard time limit)" if problem else ""
     asked = "\n".join(f"{n}. {as_league(r)}" for n, r in enumerate(plan["requests"][side], 1))
     if problem:
-        start = f"""You decide what to pose{'' if new_types else ', within the types in inbox/types.csv'}. Two ways to win:
-- Break an algorithm it has. Read the code, name the assumption it depends on, and build instances that violate it.
-{NEW_KIND if new_types else ''}A variation that only changes numbers teaches nobody anything.
-Look at types.csv before you start: which types only seem solved, and which structures has nobody posed?"""
+        start = f"""You decide what to pose{'' if new_types else ', within the types in inbox/types.csv'}. A variation that only changes
+numbers teaches nobody anything. Look at types.csv before you start: which types only seem solved, and which structures has
+nobody posed?"""
     else:
         start = f"""These problems were fielded last. You decide which of them to answer and how; you may also improve on any other type in
 inbox/types.csv.
@@ -241,8 +232,8 @@ inbox/types.csv.
 Work like someone who has designed algorithms for many problems:
 1. Read the statement and name the structure: what is decided, what constrains it, what makes an instance hard, and how the
    effect of a small change of a solution can be computed without computing everything again.
-2. Ask where you have met that structure before, in whatever type. Search kb/ and your whole library for it, not only the
-   entries of the same type: a routing algorithm may hold the idea a scheduling problem needs.
+2. Ask where you have met that structure before, in whatever type. Search kb/, your archive and your whole library for it,
+   not only what concerns the same type: a routing algorithm may hold the idea a scheduling problem needs.
 3. Note at least two designs that differ in kind, not in parameters, and try them against each other. Improving the latest entry
    is one way among several: if the last versions gained little, the design itself is the limit.
 A good solver keeps improving until its time is used up. Your entries also meet older problems drawn at random, next to the
@@ -254,13 +245,12 @@ last problems gains nothing there."""
 {start}
 
 ## What the league asks of you
-{asked or 'Nothing in particular this round.'}
-{"Fulfil each request, or show with evidence why it is wrong or impossible. How you do it is your decision. Answer in outbox/replies.json:" if asked else ""}
-{'[{"request": 1, "done": true or false, "note": "what you did, or the evidence against it, in 1-2 sentences"}]' if asked else ""}
+{REPLY.format(asked) if asked else 'Nothing in particular this round.'}
 If there is something the league should know, such as rules that contradict their statement, write it to outbox/to_league.md.
 
-You have {minutes:.0f} minutes. The trial tool tells you how much time is left; never assume that it is running out. At the limit you are stopped from
-outside and what is saved counts, so save each entry and an updated outbox/roster.json as soon as it is ready.
+You have {minutes:.0f} minutes, and time you do not use is lost: once your entries are saved, test and improve them. The trial
+tool tells you how much time is left; never assume that it is running out. At the limit you are stopped from outside and
+what is saved counts, so save each entry and an updated outbox/roster.json as soon as it is ready.
 
 ## Read
 - inbox/brief.md: message from the league; inbox/scores.csv: the latest scores of the types in play, one line per pair
@@ -277,8 +267,7 @@ outside and what is saved counts, so save each entry and an updated outbox/roste
 {evaluations('the league')}
 
 ## Test
-You may ask for {plan['trials']} trials with the trial tool. A trial plays 1 to {cfg['trial']['max_entries']} entries (drafts, or library entries for comparison)
-against entries of the other side of the same type, on fresh instances. A first version is rarely right: test it,
+You may ask for {plan['trials']} trials of 1 to {cfg['trial']['max_entries']} entries each with the trial tool. A first version is rarely right: test it,
 find out why it does not do what you expected, improve it and test again. Do not field a draft that did worse than what you
 already have. Problems of tier extended are tried with the standard time limit. Trials are not scores: the match uses new
 instances, so a change that only suits the trial is worthless.
