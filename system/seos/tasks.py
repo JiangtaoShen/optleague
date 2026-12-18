@@ -99,7 +99,7 @@ Both sides change every round, so a rising or falling gap in history.csv is not 
 {REFERENCES}
 
 ## Diagnose, test, follow up
-Issues due for a check now: {due or 'none'}. Say for each whether the action worked, with numbers.
+{f'Issues due for a check now: {due}. Say for each whether the action worked, with numbers.' if due else 'No issue is due for a check.'}
 The experiment tool plays up to {exp['max_entries']} problems against up to {exp['max_entries']} algorithms, with up to {exp['instances']} instances per problem.
 
 ## Judge
