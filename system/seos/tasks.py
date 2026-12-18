@@ -58,7 +58,7 @@ Step back from the last round and look at the whole run. You have more time and 
 - Is the system better than at the last review (round {state['last_review']})? In which types, and how do you know? Test it: play today's
   best algorithms, those of earlier rounds and the first one of the type on the same problems, old and new.
 - Does experience carry over? Compare the algorithm side's first answers to new types early and late in the run (types.csv).
-- What kinds of problems has nobody posed yet?
+- Which types are mastered, and how do you know? Which were left before they were, and should come back?
 - Go through all your issues. Which actions worked, which did not, and what did you overlook?
 - Which of your habits should change? Put the answer into kb/.
 """ if review else ""
@@ -210,11 +210,12 @@ def generator(side, t, plan, cfg, notes, minutes, waiting, shelf=()):
     asked = "\n".join(f"{n}. {as_league(r)}" for n, r in enumerate(plan["requests"][side], 1))
     if problem:
         start = f"""You decide what to pose{'' if new_types else ', within the types in inbox/types.csv'}. Two ways to win:
-{NEW_KIND if new_types else ''}- Break an algorithm it has. Read the code, name the assumption it depends on, and build instances that violate it.
-Another variation of a problem your library already has teaches nobody anything: look for a different kind of difficulty.
+- Break an algorithm it has. Read the code, name the assumption it depends on, and build instances that violate it.
+{NEW_KIND if new_types else ''}A harder problem of a type the algorithm side seems to have solved is worth as much as a new type: one built on what its
+algorithm assumes, larger, or against a stronger reference of yours. A variation that only changes numbers teaches nobody anything.
 Not every entry has to be harder than the last: fielding an old problem again, even an easy one (mode select), is a fair way
 to find out whether the newest algorithms still do what the old ones could.
-Look at types.csv before you start: which structures has nobody posed, and which are solved by now?"""
+Look at types.csv before you start: which types only seem solved, and which structures has nobody posed?"""
     else:
         start = f"""These problems were fielded last. You decide which of them to answer and how; you may also improve on any other type in
 inbox/types.csv.
