@@ -174,6 +174,12 @@ class Session:
             raise RunError("process ended early: " + self.stderr_tail())
         return m
 
+    def printed(self, limit=8000):
+        """What the file printed: (the last `limit` characters, whether there was more)."""
+        self.err.seek(0)
+        text = self.err.read().decode(errors="replace")
+        return text[-limit:], len(text) > limit
+
     def stderr_tail(self):
         self.err.seek(0)
         return self.err.read()[-600:].decode(errors="replace")
@@ -201,7 +207,7 @@ class Session:
 class OwnType:
     """A problem type that the problem side defined. Its rules are no more trusted than any other entry, so they run in
     a sandbox of their own. Inside the system every objective is minimised: one to be maximised changes its sign."""
-    KIND, REFERENCE_USES_ALL_TIME = "solve", True
+    KIND = "solve"
 
     def __init__(self, spec, strict=False):
         self.rules, self.seconds, self.sign = spec["rules"], spec["seconds"], -1 if spec["objective"] == "maximize" else 1
@@ -220,9 +226,6 @@ class OwnType:
 
     def budget(self, inst, factor):
         return self.seconds * factor
-
-    def reference_time(self, inst, factor):
-        return 2 * self.budget(inst, factor)
 
     @contextlib.contextmanager
     def referee(self, inst, life_s):
@@ -287,22 +290,46 @@ def generate(code, class_code, seed, spec=None):
     return type_of(class_code, spec).validate(inst)
 
 
-def reference(class_code, inst, tier, time_left=math.inf, spec=None, solver=None):
+def reference(class_code, inst, tier, time_left=math.inf, spec=None, solver=None, strength=2.0):
     """The reference objective. A reference that was cut short would make every gap look small, so there is none then.
     In a type of its own the problem side must show what can be reached: its solver runs under the same rules, with
-    twice the time."""
+    `strength` times the algorithms' time, as the league set it for the type."""
     cls = type_of(class_code, spec)
+    if spec:
+        factor = strength * TIERS[tier]
+        if time_left < cls.budget(inst, factor):
+            raise RunError("no time left for the reference")
+        return play(solver, cls, inst, factor, 0)["objective"]
     needed = cls.reference_time(inst, TIERS[tier])
     if cls.REFERENCE_USES_ALL_TIME and time_left < needed:
         raise RunError("no time left for the reference")
-    if spec:
-        return play(solver, cls, inst, 2 * TIERS[tier], 0)["objective"]
     return cls.reference(inst, min(time_left, needed))
 
 
 def gaps(result, ref):
     return {g: GAP_CAP if result[o] is None else relative_gap(result[o], ref)
             for g, o in (("gap", "objective"), ("gap10", "objective10"), ("gap50", "objective50"))}
+
+
+def bench(code, seconds):
+    """A script an agent runs for itself: what main() returns and what it prints, within `seconds`."""
+    _, s = open_session(code, seconds)
+    start, value, note = time.perf_counter(), None, None
+    try:
+        s.send({"kind": "bench"})
+        try:
+            m = s.recv(start + seconds)
+            if m is None:
+                note = f"stopped at the time limit of {seconds:.0f} s"
+            else:
+                value = m.get("value")
+        except RunError as e:
+            note = str(e)
+        used = time.perf_counter() - start
+        printed, cut = s.printed()
+    finally:
+        s.__exit__()
+    return {"value": value, "printed": printed, "cut": cut, "note": note, "time_s": used}
 
 
 def run(code, class_code, inst, tier, seed, spec=None):

@@ -67,7 +67,7 @@ def test_online_cannot_overfill():
         host.run(code, "PK.OBPP", inst, "fast", 1)
 
 
-def test_reference_never_worse_than_best_run(monkeypatch):
+def test_runs_better_than_the_reference_have_gaps_below_zero(monkeypatch):
     monkeypatch.setattr(main, "END", 1e12)
     monkeypatch.setattr(main.host, "reference", lambda *a: 10.0**9)
     gen = (ROOT / "problems/tsp_uniform/generator.py").read_text()
@@ -75,7 +75,7 @@ def test_reference_never_worse_than_best_run(monkeypatch):
             "B": {"code": "def solve(i, b, s, r): return list(range(200))"}}
     rows, busy = main.match(Pool(), {"problems": {"P": {"class": "RT.TSP", "tier": "fast", "code": gen}}, "algorithms": algs,
                                "seeds": [1], "pairs": [["1", "P", "A"], ["1", "P", "B"]]})
-    assert [r["reference_source"] for r in rows] == ["best_found"] * 2 and rows[0]["gap"] == 0 and rows[1]["gap"] == 1
+    assert rows[0]["reference"] == 10.0**9 and rows[0]["gap"] < -0.99 and rows[1]["gap"] < -0.99
 
 
 def test_late_messages_do_not_prolong_a_run(monkeypatch):
@@ -190,3 +190,14 @@ def test_no_score_where_the_problem_side_fails_itself(monkeypatch):
     rows, _ = main.match(Pool(), {"problems": {"P": prob}, "algorithms": {"A": {"code": bad}, "B": {"code": OWN["simple.py"]}},
                                   "pairs": [["1", "P", "A"], ["1", "P", "B"]], "seeds": [1]})
     assert [r["status"] for r in rows] == ["no_reference"] * 2 and not any("gap" in r for r in rows)
+
+
+def test_bench_returns_value_and_print():
+    code = pack("import math\nfrom tools import twice\nprint('loaded')\ndef main():\n    print('x' * 9000)\n    return {'pi': twice.f(math.pi)}\n",
+                {"tools/twice.py": "def f(x):\n    return 2 * x\n"})
+    r = host.bench(code, 10)
+    assert r["value"] == {"pi": 2 * 3.141592653589793} and r["note"] is None and r["cut"] and r["printed"].rstrip().endswith("x")
+    stuck = host.bench("def main():\n    while True:\n        pass\n", 1)
+    assert stuck["value"] is None and "time limit" in stuck["note"]
+    broken = host.bench("def main():\n    return 1 / 0\n", 5)
+    assert "ZeroDivisionError" in broken["note"]

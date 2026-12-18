@@ -113,7 +113,7 @@ def test_one_agent_that_always_fails_does_not_stop_the_league(setup, tmp_path):
     run.play(s, 1, tmp_path / "STOP")
     rec = s.store.read("rounds")[-1]
     assert rec["agents"]["algorithm_generator"]["status"] == "cut" and "too long" in rec["agents"]["algorithm_generator"]["error"]
-    assert rec["new_entries"]["problem"] and agents.calls.count("problem_generator") == 2      # wrote once, repaired once
+    assert rec["new_entries"]["problem"] and agents.calls.count("problem_generator") == 3      # wrote, repaired, reflected
     check_complete(s, 2)
 
 

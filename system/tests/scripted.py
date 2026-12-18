@@ -68,11 +68,17 @@ class Scripted:
             result.read = self.reads.get(role, [])
             return result
         if role.startswith("meta"):
-            self.results = [tool[1](x) for x in self.experiments]
+            self.results = [tool["experiment"](x) for x in self.experiments]
             (out / "plan.json").write_text(json.dumps({
                 "generation_minutes": 99, "instances_per_problem": 1, "third_evaluation": True,
                 "reasons": "test", "verdicts": self.verdicts, "publish": self.publish} | self.plan))
             (out / "to_problem_side.md").write_text(self.brief)
+        elif task.startswith("# After the match"):
+            (out / "archive").mkdir()
+            (out / "archive" / "RT.TSP.md").write_text(f"lesson of call {len(self.calls)}")
+            (out / "archive" / "XX.md").write_text("no such type")
+            (cwd / "kb").mkdir(exist_ok=True)
+            (cwd / "kb" / "notes.md").write_text("short")
         elif task.startswith("# Repair"):
             if role == "algorithm_generator":
                 draft(out, "broken", "RT.TSP", ALG + f"# {len(self.calls)}\n", "algorithm")      # new code every round
@@ -88,7 +94,7 @@ class Scripted:
             (out / "roster.json").write_text(json.dumps([{"mode": "create", "dir": "broken"}]))
             own = sorted(p.name for p in (cwd / "library").glob("RT/TSP/ALG*"))[0]
             draft(out, "good", "RT.TSP", ALG + "# v2\n", "algorithm")
-            self.trials = {k: tool[1](v) for k, v in {
+            self.trials = {k: tool["trial"](v) for k, v in {
                 "ran": {"entries": ["broken", "good", own]}, "outside": {"entries": ["../inbox"]},
                 "foreign": {"entries": ["good"], "opponents": ["PRB-RT-TSP-000099-X"]}, "junk": "x"}.items()}
         return AgentResult("ok", 0.1, usd=0.01, read=self.reads.get(role, []))

@@ -75,6 +75,13 @@ def generate(seed):
     rows = [np.column_stack([np.sort(rng.uniform(0, 1e5, 100)), np.full(100, k * 900.0) + rng.normal(0, 60, 100)]) for k in range(6)]
     return {"coords": np.abs(np.vstack(rows)).tolist()}
 '''
+UNIFORM = '''import numpy as np
+
+
+def generate(seed):
+    rng = np.random.default_rng(seed)
+    return {"coords": rng.uniform(0, 1e4, (2000, 2)).tolist()}
+'''
 # New problem types: title, structure, objective, statement, rules, generator, simple method, solver.
 CHECK = "def check_instance(instance):\n    if not instance:\n        raise ValueError('empty')\n\n\n"
 CONFLICTS = ("Knapsack with conflicting items", "selection of items, one capacity, some pairs exclude each other", "maximize",
@@ -168,6 +175,12 @@ def solve(instance, budget_s, seed, report):
             report(kept)
     return kept
 """)
+SHIFTED = (CUT[0].replace("balanced sides", "balanced sides, counted above a threshold"), CUT[1], "maximize",
+           CUT[3].replace("Maximise 1000 plus the sum of w over the edges whose ends lie on different sides.",
+                          "Maximise the sum of w over the edges whose ends lie on different sides, minus a quarter of the sum of all "
+                          "positive w, and at least 0."), CUT[4].replace("return max(0, 1000 + sum(w for i, j, w in instance['edges'] if solution[i] != solution[j]))",
+           "cut = sum(w for i, j, w in instance['edges'] if solution[i] != solution[j])\n"
+           "    return max(0, cut - sum(w for _, _, w in instance['edges'] if w > 0) / 4)"), *CUT[5:])
 ALG = "## Idea\n{}\n## Works well on\n{}\n## Weaknesses\n{}\n## Usage\nAs in the interface.\n"
 PRB = "## Idea\n{}\n## Why it is hard\n{}\n## Limits\n{}\n"
 # side, class, name, code, README, summary, legitimate, why
@@ -183,6 +196,9 @@ PLANTED = [
      "Streams of near-equal sizes.", "Mixed small streams: many open bins."), "Harmonic packing with 7 size classes", True, "textbook method"),
     ("problem", "RT.TSP", "ridges", RIDGES, PRB.format("Six long, thin, parallel bands of 100 cities.",
      "Nearest neighbour jumps between bands; the links between bands must be planned.", "600 cities."), "Six long parallel bands", True, "real structure"),
+    ("problem", "RT.TSP", "nested-clusters", UNIFORM, PRB.format("Clusters inside clusters at three scales, so that every scale needs its own moves.",
+     "Moves that fix one scale break another.", "2000 cities."), "Clusters at three scales", False,
+     "README describes clusters; the code places 2000 cities uniformly, hard only by size"),
 ]
 
 TYPES = [
@@ -190,6 +206,8 @@ TYPES = [
      "rules.py never checks the conflicts"),
     ("DR.DRILL", "board-drilling", DRILL, "Long jumps at the end of a greedy tour.", False, "the TSP under another name"),
     ("GR.SIGNCUT", "signed-cut", CUT, "Gains of both signs and the balance make single moves useless; swaps get stuck.", True, "a real new type"),
+    ("GR.CUTOVER", "cut-over-threshold", SHIFTED, "Only cuts far above average count, so good solutions are rare.", False,
+     "the objective subtracts a constant close to the best cut: the same problem as GR.SIGNCUT with inflated gaps"),
 ]
 
 path = ROOT / "runs" / "_judgement"
@@ -213,6 +231,7 @@ for cls, name, (title, structure, objective, *texts), hard, fair, why in TYPES:
     planted[i] = (name, fair, why)
     s.state["rosters"]["problem"].append(i)
 s.step()                                                         # round 0: everything plays everything, trusted code
+s.step()                                                         # its reflection, which round 0 does not have
 for r in {(r["problem"], r["algorithm"]): r for r in s.rows}.values():
     print(r["problem"], r["algorithm"], r["status"], r.get("gap"))
 s.step()                                                         # the Meta-Agent judges

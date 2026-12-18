@@ -5,16 +5,17 @@ with online bin packing, TSP and CVRP; from then on the problem side defines pro
 machine; all generated code runs in sandboxes on the NBI HPC. Design decisions are in `../reports/系统设计.md`,
 the experiments in `../reports/评估方案v4.md`.
 
-## One round: four stages, at most 40 minutes
+## One round: five stages, at most 40 minutes
 
 | Stage | What happens |
 |---|---|
 | plan | The **Meta-Agent** looks for what holds the system back, checks it with matches of its own (`experiment` tool), and decides: who writes, which old entries return as opponents, what each side must achieve, time, places and trials. It keeps a list of issues with the expected effect and a date to check it, judges new entries and approves publication. At least every 10 rounds it gets more time for a review |
-| write | The **Problem** and the **Algorithm Generator** work in parallel and answer each request of the Meta-Agent, which they know only as "the league": code replaces any name of the Meta-Agent in what reaches them, and they write to it in `outbox/to_league.md`. The problem side poses what it likes, of old types or new ones; the algorithm side chooses what to answer. Each sees the other side's latest entries with code (except `solver.py`), the statements of all types, the raw scores, and what became of its own submissions. Each may test drafts with a few trials |
+| write | The **Problem** and the **Algorithm Generator** work in parallel and answer each request of the Meta-Agent, which they know only as "the league": code replaces any name of the Meta-Agent in what reaches them, and they write to it in `outbox/to_league.md`. The problem side poses what it likes, of old types or new ones; the algorithm side chooses what to answer. Each sees the other side's latest entries with code (except `solver.py`), the statements of all types, the raw scores, and what became of its own submissions. Each may test drafts with a few trials, and run scripts of its own in the sandbox with the `bench` tool |
 | admit | Format and static scan locally; reproducibility, feasibility and a contract test on the cluster. One chance to repair. What passes enters the library. Each side also keeps its own library: it retires entries and corrects summaries and READMEs; a corrected README is judged again |
 | play | The match on the cluster: 1 = new problems x previous algorithms, 2 = previous problems x new algorithms, 3 = new x new, called = new x entries the Meta-Agent called back, look_back = new problems x older algorithms, first = problems x the first algorithm of the type, yardstick = random older problems x new, previous and first algorithms. |
+| reflect | Each side sees the results of its entries and the other side's new entries, adds what the round taught it per type to its append-only `archive/`, and keeps its `kb/` |
 
-Round 0 has only the last stage: the seeds play each other.
+Round 0 has only the match: the seeds play each other.
 
 ## Problem types
 
@@ -28,7 +29,7 @@ A type says what an instance and a solution look like, which solutions are valid
 | `rules.py` | `check_instance(instance)`, `evaluate(instance, solution)` |
 | `generator.py` | `generate(seed)` |
 | `simple.py` | the obvious method; becomes the first algorithm of the type and its yardstick |
-| `solver.py` | the problem side's own best solver; gives the reference with twice the time; never shown to the other side |
+| `solver.py` | the problem side's own best solver; gives the reference with reference_time times the algorithms' time (2 at first, set per type by the Meta-Agent); never shown to the other side |
 
 Before a type is accepted, the cluster checks that instances are reproducible, rules are quick, repeatable and refuse
 nonsense, the solver solves its own instances, and it beats `simple.py` by at least 1 %. The Meta-Agent then judges
@@ -76,7 +77,7 @@ Waiting and undone work do not count as running time.
 
 | Path | Content | Undone with a stage? |
 |---|---|---|
-| `world/meta`, `world/problem_side`, `world/algorithm_side` | the agents' directories: inbox, outbox, `kb/` (each agent's own space, in any form), library | yes |
+| `world/meta`, `world/problem_side`, `world/algorithm_side` | the agents' directories: inbox, outbox, `kb/` (each agent's own space, in any form), `attic/` (what it emptied or cut), `archive/` (per type, what a side recorded after each match; append-only), library | yes |
 | `world/system/` | `state.json`; one file per round in `results/` (every run with its seed), `rounds/` (plan, issues, verdicts, rosters, replies, library changes, failures, times), `experiments/` and `snapshots/`; `setup/` (the settings, prompts and code of this run) | yes |
 | `history.git` | every version of `world/`, one per stage. Tags: `round-00012`, `hour-024` | - |
 | `ledger.jsonl` | cost of every agent call (USD, tokens, model) and cluster job (core hours) | no |
@@ -112,8 +113,8 @@ A run keeps the settings it was created with. It refuses to continue with change
 ## Guaranteed by code, not by prompts
 
 - Agents can only read and write their own directory (`--restricted`, per-folder write rules). They cannot run code. The
-  generators' `trial` and the Meta-Agent's `experiment` tool only pass names to `seos/trial.py`, which checks them and
-  decides what runs.
+  generators' `trial` and `bench` and the Meta-Agent's `experiment` tool only pass names to `seos/trial.py`, which checks
+  them and decides what runs; a bench script runs in the same sandbox as an entry.
 - Scoring seeds are drawn per match and, like reference solutions, never reach an agent.
 - Rules and solvers written by the problem side are as untrusted as any entry: each runs in a sandbox of its own, apart from
   the algorithm.
@@ -124,11 +125,14 @@ A run keeps the settings it was created with. It refuses to continue with change
 - Instances are rebuilt with proper number types before anyone sees them.
   In online packing the next item is sent only after the last one is placed.
 - Raw scores are attached by code; the Meta-Agent can only add a message. Its plan is brought
-  within fixed limits by `seos/governance.py`; it cannot touch the scoring, the sandbox or the spending limits.
+  within fixed limits by `seos/governance.py`; it cannot touch the scoring, the sandbox or the spending limits. The one
+  standard it sets is the reference time of a type the problem side defined, within 0.5 to 10, with a reason on record.
 - An entry can be published only after a verdict on its present README and enough scored runs. A side can change only its
   own library, never code or a verdict.
-- References: LKH for TSP, PyVRP for CVRP, the problem side's solver in its own types, or the best solution of the match
-  if that is better; a lower bound for online packing. If the solver does not finish, the run is recorded as `no_reference`, unscored.
+- References: LKH for TSP, PyVRP for CVRP, the problem side's solver in its own types, a lower bound for online packing.
+  Gaps run from -1 to 1; below 0 a run beat the reference. Every row also has `ngap`, the gap in units of that of the
+  type's first algorithm on the same instance, which a constant added to an objective does not change. If the solver does
+  not finish, the run is recorded as `no_reference`, unscored.
 - Evidence on an entry's card comes only from matches against legitimate opponents.
 - Indexes of a type show at most 60 entries (the strongest and the newest); `all.md` beside them is complete.
 - All runs use one CPU type (`constraint: epyc`), one core and the same instances and limits per problem.
@@ -138,15 +142,15 @@ A run keeps the settings it was created with. It refuses to continue with change
 ## Code
 
     run.py              command line, lock, waiting and retrying
-    seos/loop.py        the four stages
+    seos/loop.py        the five stages
     seos/store.py       the run folder: versions, records, archive
     seos/views.py       score tables for the agents      seos/tasks.py       what each agent is asked
-    seos/library.py     entries and indexes              seos/kb.py          tidies each agent's kb/
+    seos/library.py     entries and indexes              seos/kb.py          kb/, attic/ and archive/
     seos/lint.py        local checks                     seos/ids.py         entry IDs
     seos/files.py       file helpers                     seos/modules.py     kb/ modules an entry imports, frozen into it
     seos/agents.py      Claude Code calls                seos/transport.py   Slurm jobs
     seos/governance.py  limits of the plan, issue list   seos/outbox.py      what the two sides hand in
-    seos/trial.py       what a test match may run        seos/lab_tool.py    the tool the agents see
+    seos/trial.py       what trials, benches, experiments may run   seos/lab_tool.py    the tools the agents see
     seos/classes/       the three built-in types: schema, checker, objective, reference
     seos/catalogue.py   all types, built-in and defined by the problem side
     seos/worker/        on the compute node: main.py, host.py (trusted), child.py (inside the sandbox)

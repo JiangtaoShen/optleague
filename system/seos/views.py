@@ -7,8 +7,22 @@ from . import ids
 from .library import IN_USE
 
 SCORED = ("ok", "failed")
+NGAP_CAP = 2.0
 PAIR_FIELDS = ["round", "evaluation", "problem", "algorithm", "runs", "failed", "not_scored", "median_gap", "lowest_gap",
-               "highest_gap", "gap10", "gap50", "time_s", "legitimate", "note"]
+               "highest_gap", "median_ngap", "gap10", "gap50", "time_s", "legitimate", "note"]
+
+
+def normalize(rows, first):
+    """ngap: the gap in units of that of the type's first algorithm {type: id} on the same instance: 0 = as good as the
+    reference, 1 = as good as the first algorithm. Unlike the gap it does not change when a type adds a constant to its
+    objective. None where the first algorithm was not scored or not worse than the reference."""
+    simple = {(r["problem"], r["instance"]): r["objective"] for r in rows
+              if r["status"] == "ok" and r["algorithm"] == first.get(ids.class_of(r["problem"]))}
+    for r in rows:
+        s, ref = simple.get((r["problem"], r["instance"])), r.get("reference")
+        if r["status"] in SCORED and s is not None and ref is not None and s - ref > 1e-9 * max(1.0, abs(ref)):
+            r["ngap"] = NGAP_CAP if r["status"] == "failed" else max(-1.0, min(NGAP_CAP, (r["objective"] - ref) / (s - ref)))
+    return rows
 
 
 def table(fields, rows):
@@ -33,7 +47,7 @@ def pairs(rows):
         out.append({"round": t, "evaluation": ev, "problem": p, "algorithm": a, "runs": len(scored),
                     "failed": sum(r["status"] == "failed" for r in g), "not_scored": len(g) - len(scored), "note": " ".join(remark.split())[-200:]}
                    | ({"median_gap": float(median("gap")), "lowest_gap": float(min(r["gap"] for r in scored)),
-                       "highest_gap": float(max(r["gap"] for r in scored)), "gap10": float(median("gap10")),
+                       "highest_gap": float(max(r["gap"] for r in scored)), "median_ngap": float(median("ngap")), "gap10": float(median("gap10")),
                        "gap50": float(median("gap50")), "time_s": float(median("time_s"))} if scored else {}))
     return out
 
@@ -48,9 +62,11 @@ def history(rows, legitimate, lines=160):
     for r in rows:
         if r["status"] in SCORED and legitimate(r):
             groups.setdefault((r["round"], r["evaluation"], ids.class_of(r["problem"])), []).append(r)
-    out = ["round,evaluation,class,runs,median_gap,failed"]
+    out = ["round,evaluation,class,runs,median_gap,median_ngap,failed"]
     for (t, ev, cls), g in sorted(groups.items())[-lines:]:
-        out.append(f"{t},{ev},{cls},{len(g)},{statistics.median(r['gap'] for r in g):.4f},{sum(r['status'] == 'failed' for r in g)}")
+        ngap = [r["ngap"] for r in g if r.get("ngap") is not None]
+        out.append(f"{t},{ev},{cls},{len(g)},{statistics.median(r['gap'] for r in g):.4f},"
+                   f"{f'{statistics.median(ngap):.4f}' if ngap else ''},{sum(r['status'] == 'failed' for r in g)}")
     return "\n".join(out) + "\n"
 
 
@@ -88,20 +104,22 @@ def yardstick(rows, legitimate, seeds, new_by_round):
 YARDSTICK_FIELDS = ["round", "class", "old_problems", "instances", "first_mean_gap", "previous_mean_gap", "new_mean_gap", "new_better", "new_worse"]
 
 
-TYPE_FIELDS = ["type", "title", "structure", "since_round", "rounds_since_played", "problems", "algorithms", "first_algorithm", "first_gap",
-               "first_answer", "first_answer_gap", "latest_answer", "latest_answer_gap"]
+TYPE_FIELDS = ["type", "title", "structure", "since_round", "rounds_since_played", "reference_time", "problems", "algorithms",
+               "first_algorithm", "first_gap", "first_answer", "first_answer_gap", "latest_answer", "latest_answer_gap"]
 
 
-def types(catalogue, libraries, rows, t):
+def types(catalogue, libraries, rows, t, reference_time):
     """Every open type: what there is of it and how far the algorithm side has come. first = the simple method it started
-    with, first_answer = the algorithm side's own first entry, latest_answer = its newest. Gaps are medians over all runs."""
+    with, first_answer = the algorithm side's own first entry, latest_answer = its newest. Gaps are medians over all runs.
+    reference_time(type): the time of the reference solver in a type the problem side defined."""
     last = {}
     for r in rows:
         last[ids.class_of(r["problem"])] = r["round"]
     out = []
     for c in catalogue.open():
         row = {"type": c, "title": catalogue.title(c), "structure": catalogue.structure(c),
-               "since_round": catalogue.own[c]["round"] if c in catalogue.own else 0, "rounds_since_played": t - 1 - last.get(c, 0)}
+               "since_round": catalogue.own[c]["round"] if c in catalogue.own else 0, "rounds_since_played": t - 1 - last.get(c, 0),
+               "reference_time": reference_time(c) if c in catalogue.own else ""}
         mine = {side: [x for x in lib.cards.values() if x["class"] == c and x["status"] != "rejected"] for side, lib in libraries.items()}
         row |= {f"{side}s": sum(x["status"] in IN_USE and x["mode"] != "seed" for x in cards) for side, cards in mine.items()}
         answers = sorted((x for x in mine["algorithm"] if x["mode"] != "seed"), key=lambda x: x["id"])

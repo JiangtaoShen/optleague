@@ -127,6 +127,7 @@ def test_each_side_keeps_its_own_library(setup):
     assert len([e for e in s.state["feedback"]["algorithm"]["not_accepted"] if e["outcome"] == "ignored"]) == 7
     assert lib.playable(old) and old in s._seeds("algorithm", "RT.TSP") and not {bad, good} & set(s.state["judged"])
     s.step()
+    s.step()
     assert len(s.store.read("rounds")[-1]["library_changes"]["algorithm"]) == 4
     agents.verdicts = [{"id": i, "legitimate": True, "reason": "README is right now"} for i in (bad, good)]
     s.cfg["publish_min_runs"], agents.publish = 1, [good, bad]
@@ -142,7 +143,8 @@ def test_costs_per_agent(setup):
     play_round(s)
     s.store.charge(round=1, kind="agent", name="09_meta_again", usd=0.5, tokens={"output_tokens": 1500}, cost_complete=False)
     costs = s.store.costs()
-    assert set(costs) == {"meta", "problem_generator", "algorithm_generator"} and costs["problem_generator"]["calls"] == 2
+    assert set(costs) == {"meta", "problem_generator", "algorithm_generator", "problem_reflect", "algorithm_reflect"}
+    assert costs["problem_generator"]["calls"] == 2
     assert abs(sum(a["usd"] for a in costs.values()) - s.store.spent()["usd"]) < 1e-6 and s.store.costs(7) == {}
     text = views.costs(costs, 2.0)
     assert "0.51" in text and "1,500" in text and "total" in text and "1 calls were stopped" in text
@@ -166,7 +168,7 @@ def test_trials_accounts_archive(setup):
     files = archived(s, 1)
     calls = {k.split("/")[0] for k in files if "/" in k}
     assert {c[3:] for c in calls} == {"meta", "problem_generator", "algorithm_generator", "problem_generator_repair",
-                                      "algorithm_generator_repair"}
+                                      "algorithm_generator_repair", "problem_reflect", "algorithm_reflect"}
     assert all(f"{c}/task.md" in files and json.loads(files[f"{c}/result.json"])["status"] == "ok" for c in calls)
     assert {"r00001c1.json", "r00001c2.json", "r00001ta1.json", "r00001m.json"} <= set(files)
     assert "# v2" in files["r00001ta1.json"]                             # the tested draft and its result are kept
@@ -286,7 +288,9 @@ def test_the_problem_side_defines_a_type(setup):
     assert "as a solution better than" in str(rec["first_check_failures"]["problem"]["loose"])
     assert "defines the same type" in str(s.state["feedback"]["problem"])
     first = [r for r in s.rows if r["round"] == 1]
-    assert first and all(ids.class_of(r["problem"]) == "SC.WCT" and r["gap"] > 0.01 and r["reference_source"] == "solver" for r in first)
+    assert first and all(ids.class_of(r["problem"]) == "SC.WCT" and r["gap"] > 0.01 and r["reference"] for r in first)
+    prb = next(i for i in s.lib["problem"].cards if ids.class_of(i) == "SC.WCT")
+    assert s.bundle("problem", prb)["reference_time"] == 2 and "reference_time" not in s.bundle("problem", next(iter(s.lib["problem"].cards)))
 
     rec = play_round(s)
     task, files = results["algorithm side"]
@@ -301,7 +305,7 @@ def test_the_problem_side_defines_a_type(setup):
     assert s.types.open() == ["PK.OBPP", "RT.TSP", "RT.CVRP", "SC.WCT"]
     agents.verdicts = [{"id": "SC.WCT", "legitimate": False, "reason": "rules are wrong"}, {"id": "RT.TSP", "legitimate": False, "reason": "x"}]
     s.step()
-    assert re.search(r"SC.WCT,.*,1,0,2,1,ALG-SC-WCT-.*,ALG-SC-WCT-.*,0,ALG-SC-WCT-", agents.seen["meta"][-1]["inbox/types.csv"])
+    assert re.search(r"SC.WCT,.*,1,0,2,2,1,ALG-SC-WCT-.*,ALG-SC-WCT-.*,ALG-SC-WCT-", agents.seen["meta"][-1]["inbox/types.csv"])
     assert s.types.open() == ["PK.OBPP", "RT.TSP", "RT.CVRP"] and not s.latest("problem", ["SC.WCT"])
     errors = check_draft("problem", {"card": {"name": "abc", "class": "SC.WCT", "summary": "s", "tier": "fast"}, "readme": None,
                                      "files": {"generator.py": "x=1", "solver.py": ""}}, s.lib["problem"], s.types, [])
@@ -322,7 +326,7 @@ def test_new_types_can_be_switched_off(setup, tmp_path):
         assert check(x | {"card": x["card"] | {"class": cls}}), cls
     assert "rules.py: evaluate is not defined" in str(check(x | {"files": x["files"] | {"rules.py": "def check_instance(i): pass"}}))
     assert "also needs simple.py" in str(check(x | {"files": {k: v for k, v in x["files"].items() if k != "simple.py"}}))
-    assert "Your own problem types" not in tasks.generator("problem", 1, s.state["plan"], s.cfg | {"new_types": False}, (0, 0), 9, [])
+    assert "Your own problem types" not in tasks.generator("problem", 1, s.state["plan"], s.cfg | {"new_types": False}, ((0, 0), []), 9, [])
     assert check(x | {"card": x["card"] | {"type": TYPE | {"sources": ["ALE-Bench: ahc005", "own idea"]}}}) == []
 
 
@@ -511,7 +515,7 @@ def test_entries_carry_the_modules_they_import(setup):
 
 def test_trial_tool_protocol():
     asked = []
-    with lab_tool("trial", lambda a: asked.append(a) or "gap 0.1") as mcp:
+    with lab_tool({"trial": lambda a: asked.append(a) or "gap 0.1", "bench": str}) as mcp:
         server = mcp["mcpServers"]["lab"]
         p = subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         for m in ({"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
@@ -522,7 +526,7 @@ def test_trial_tool_protocol():
         got = [json.loads(p.stdout.readline()) for _ in range(3)]
         p.stdin.close()
         assert p.wait(10) == 0
-    assert got[1]["result"]["tools"][0]["name"] == "trial" and got[2]["result"]["content"][0]["text"] == "gap 0.1"
+    assert [t["name"] for t in got[1]["result"]["tools"]] == ["trial", "bench"] and got[2]["result"]["content"][0]["text"] == "gap 0.1"
     assert asked == [{"entries": ["a"]}]
 
 
@@ -631,3 +635,55 @@ def test_what_a_call_read(tmp_path):
              use("Write", file_path="/s/d.md", content=""), use("Grep", pattern="p"), "{", json.dumps([1]), use("Read", file_path=3)]
     (tmp_path / "t.jsonl").write_text("\n".join(lines))
     assert paths_read(tmp_path / "t.jsonl") == ["/s/a/x.md", "/s/b"]
+
+
+def test_own_space_and_archive(setup, tmp_path):
+    make, agents = setup
+    s = make()
+    play_round(s)
+    kb_dir = s.side["algorithm"] / "kb"
+    (kb_dir / "notes.md").write_text("x" * 3000)
+    (kb_dir / "tools.py").write_text("def f():\n    return 1\n")
+    play_round(s)
+    play_round(s)
+    archive = (s.side["algorithm"] / "archive" / "RT.TSP.md").read_text()
+    assert archive.startswith("# RT.TSP") and archive.index("## Round 1") < archive.index("## Round 2") and "Your entries that played" in archive
+    assert (s.side["algorithm"] / "attic" / "notes.md").read_text() == "x" * 3000       # cut to "short" by the reflection
+    assert not (s.side["problem"] / "archive" / "XX.md").exists()
+    writes = [x for x in agents.seen["algorithm_generator"] if "write your entries" in x["task"]]
+    assert "new notes.md (3.0 KB)" in writes[-2]["task"] and "new tools.py" in writes[-2]["task"]
+    assert "notes.md 3.0 KB -> 0.0 KB" in writes[-1]["task"] and "## Round 2" in writes[-1]["archive/RT.TSP.md"]
+    spaces = agents.seen["meta"][-1]["inbox/spaces.csv"]
+    assert "algorithm,archive/RT.TSP.md," in spaces and "algorithm,kb/notes.md," in spaces
+    assert any("archive/XX.md" in str(e) for e in s.state["feedback"]["problem"]["not_accepted"])
+
+
+def test_kb_changes_and_attic(tmp_path):
+    root, attic = tmp_path / "kb", tmp_path / "attic"
+    root.mkdir()
+    (root / "a.md").write_text("a" * 100)
+    (root / "b.md").write_text("b" * 100)
+    before = kb.snapshot(root)
+    (root / "a.md").write_text("a" * 40)
+    (root / "b.md").write_text("")
+    (root / "c.md").write_text("c")
+    kb.tidy(root)
+    assert kb.keep_lost(root, before, attic) == ["a.md", "b.md"] and (attic / "b.md").read_text() == "b" * 100
+    assert kb.changes(kb.sizes(attic), kb.sizes(root)) == ["new c.md (0.0 KB)", "a.md 0.1 KB -> 0.0 KB", "emptied b.md (kept in attic/)"]
+
+
+def test_standards_change_only_with_a_reason():
+    own, limits = {"SC.W": {}}, [2, 0.5, 10]
+    answer = {"standards": {"SC.W": {"reference_time": 40, "reason": "too easy"}, "RT.TSP": {"reference_time": 4, "reason": "x"},
+                            "SC.X": {"reference_time": 4, "reason": "x"}}}
+    standards, changes = governance.read_standards(answer, {}, limits, own, 3)
+    assert standards == {"SC.W": {"reference_time": 10.0, "round": 3, "reason": "too easy"}} and len(changes) == 1
+    same, none = governance.read_standards({"standards": {"SC.W": {"reference_time": 1}}}, standards, limits, own, 4)
+    assert same == standards and not none
+
+
+def test_normalized_gap():
+    rows = [{"problem": "PRB-SC-W-000001-1", "instance": 0, "algorithm": a, "status": st, "objective": o, "reference": 100.0}
+            for a, st, o in (("F", "ok", 120.0), ("A", "ok", 110.0), ("B", "ok", 90.0), ("C", "failed", None))]
+    views.normalize(rows, {"SC.W": "F"})
+    assert [r.get("ngap") for r in rows] == [1.0, 0.5, -0.5, 2.0]

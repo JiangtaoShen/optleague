@@ -10,4 +10,5 @@ TIERS = {"fast": 0.1, "standard": 1.0, "extended": 10.0}
 
 
 def relative_gap(obj: float, ref: float) -> float:
-    return min(GAP_CAP, (obj - ref) / max(abs(ref), 1e-12))
+    """Below 0: better than the reference."""
+    return max(-GAP_CAP, min(GAP_CAP, (obj - ref) / max(abs(ref), 1e-12)))

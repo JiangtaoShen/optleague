@@ -96,3 +96,9 @@ def test_own_modules_are_importable_but_not_writable():
     with pytest.raises(host.RunError) as e:
         host.generate(code, "RT.TSP", 1)
     assert "STATEread-only" in str(e.value), str(e.value)
+
+
+def test_a_bench_is_confined_like_an_entry():
+    script = "def main():\n    print('hello')\n    try:\n        open('/work/x.txt', 'w').close()\n        return 'writable'\n    except OSError:\n        return 'read-only'\n"
+    r = host.bench(script, 20)
+    assert r["value"] == "read-only" and "hello" in r["printed"], r

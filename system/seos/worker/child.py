@@ -53,6 +53,10 @@ def main():
             res = mod.solve(job["instance"], job["budget_s"], job["seed"],
                             lambda s: send({"type": "report", "value": s}))
             send({"type": "result", "value": res})
+        elif kind == "bench":                  # a script an agent runs for itself
+            sys.stdout.flush()
+            sys.stdout.reconfigure(line_buffering=True)  # what it printed must be there even if it is stopped
+            send({"type": "value", "value": mod.main()})
         elif kind == "rules":                  # of a problem type an agent defined
             mod.check_instance(job["instance"])
             send({"type": "checked"})

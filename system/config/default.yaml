@@ -11,12 +11,17 @@ plan:
   instances_per_problem: [2, 1, 8]
   look_back: [2, 1, 6]         # older entries drawn at random per type and side
 
+# The reference in a type the problem side defined is its solver, with this many times the algorithms' time. The Meta-Agent
+# sets it per type, up or down: [default, lowest, highest]
+reference_time: [2, 0.5, 10]
+
 minutes:                       # fixed shares of the round
   meta: 7
   review: 14                   # instead of meta, when the Meta-Agent steps back for a review
   repair: 4
   match: 8                     # always kept free for the match
   match_longest: 12            # a match never takes longer
+  reflect: 4                   # for each side to record what the match taught it
 
 agents:                        # max_usd: spending cap per call
   meta:                {model: claude-sonnet-5-5, effort: high, max_usd: 4}
@@ -43,6 +48,11 @@ trial:
   instances: 2
   max_entries: 3
   max_runs: 24
+  poll_s: 15
+
+bench:                         # each side's own scripts, run like entries
+  per_round: 8
+  seconds: 150                 # for one job, of which about 40 go to starting it
   poll_s: 15
 
 judge_at_once: 12              # new entries the Meta-Agent judges per round

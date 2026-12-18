@@ -9,7 +9,8 @@ from .classes import REGISTRY, TIERS
 from .library import CODE_FILE, SOLVER, code_hash
 from .modules import names as module_names, pack
 
-ENTRY_POINTS = {"generator": ["generate"], "solve": ["solve"], "online": ["Packer"], "rules": ["check_instance", "evaluate"], "module": []}
+ENTRY_POINTS = {"generator": ["generate"], "solve": ["solve"], "online": ["Packer"], "rules": ["check_instance", "evaluate"], "module": [],
+                "bench": ["main"]}
 DEVICE = re.compile(r"CON|PRN|AUX|NUL|COM\d|LPT\d")                  # Windows makes no folder with such a name
 ALLOWED_IMPORTS = {"numpy", "scipy", "numba", "math", "random", "time", "heapq", "bisect", "itertools", "functools",
                    "collections", "operator", "dataclasses", "typing", "statistics", "__future__"}

@@ -1,8 +1,10 @@
-"""Test matches the agents ask for themselves. Never counted as scores.
+"""Runs the agents ask for themselves. Never counted as scores.
 
 Trials: a generator tests drafts against the opponents of this round while it writes.
+Benches: a generator runs a script of its own, e.g. to test a tool or to measure on instances.
 Experiments: the Meta-Agent plays any entries of the two libraries against each other to check a suspicion.
 """
+import json
 import logging
 import secrets
 import statistics
@@ -11,13 +13,15 @@ import time
 
 import yaml
 
-from . import ids, lint, outbox, views
+from . import ids, lint, modules, outbox, views
 from .library import CODE_FILE, OTHER
 from .transport import ClusterUnavailable, JobFailed
 
 log = logging.getLogger("seos")
 TURNAROUND_S = 100                  # queueing, unpacking and download of one trial
+BENCH_START_S = 40                  # of a bench job, for the sandbox and the import of the script
 MAX_REQUESTS = 30                   # including those refused before anything ran
+PLURAL = {"trial": "trials", "bench": "benches", "experiment": "experiments"}
 SEED_BELOW = 2**31                  # for generate(seed) everywhere; numpy's older generators refuse larger seeds
 
 
@@ -52,16 +56,16 @@ class Desk:
             log.warning("%s failed: %s", self.kind, e)
             text = f"The {self.kind} job broke down without a result."
         left = max(0.0, self.end - time.time()) / 60
-        return f"{text}\n{self.kind.capitalize()}s left: {self.allowed - self.used}. Time left: {left:.1f} minutes."
+        return f"{text}\n{PLURAL[self.kind].capitalize()} left: {self.allowed - self.used}. Time left: {left:.1f} minutes."
 
     def _seconds(self):
         """Run time of a job that still returns in time. Uses up one of the allowed requests."""
         seconds = min(self.cfg["seconds"], self.end - time.time() - TURNAROUND_S)
         if seconds < 45:
-            raise Refused(f"too little time left for this; finish your {'entries' if self.kind == 'trial' else 'plan'}")
+            raise Refused(f"too little time left for this; finish your {'plan' if self.kind == 'experiment' else 'entries'}")
         with self.lock:
             if self.used >= self.allowed:
-                raise Refused(f"no {self.kind}s left")
+                raise Refused(f"no {PLURAL[self.kind]} left")
             self.used += 1
         return seconds
 
@@ -128,24 +132,49 @@ class TrialDesk(Desk):
         return self.sys.draft_bundle(self.side, draft)
 
     def _report(self, runs, pairs):
-        lines = ["entry,opponent,instance,status,gap,gap10,gap50,objective,reference,solver,time_s,measured_against,note"]
+        lines = ["entry,opponent,instance,status,gap,gap10,gap50,objective,reference,time_s,note"]
         own, opp = ("problem", "algorithm") if self.side == "problem" else ("algorithm", "problem")
         for r in sorted(runs, key=lambda r: (r[own], r[opp], r["instance"])):
             num = [f"{r[k]:.4g}" if isinstance(r.get(k), float) else "" for k in ("gap", "gap10", "gap50")] + \
                   [f"{r[k]:.10g}" if isinstance(r.get(k), (int, float)) and not isinstance(r.get(k), bool) else ""
-                   for k in ("objective", "reference", "solver_reference")] + \
+                   for k in ("objective", "reference")] + \
                   [f"{r['time_s']:.4g}" if isinstance(r.get("time_s"), float) else ""]
-            against = {"solver": "reference", "best_found": "best run of this trial"}.get(r.get("reference_source"), "")
             note = " ".join(str(r.get("error") or r.get("note") or "").split()).replace(",", ";")[-300:]
-            lines.append(",".join([r[own], r[opp], str(r["instance"]), r["status"], *num, against, note]))
+            lines.append(",".join([r[own], r[opp], str(r["instance"]), r["status"], *num, note]))
         for n in dict.fromkeys(n for n, _ in pairs):
             g = [r["gap"] for r in runs if r[own] == n and r.get("gap") is not None]
             lines.append(f"# {n}: median gap {statistics.median(g):.4g} over {len(g)} runs" if g else f"# {n}: no scored run")
-        if any(r.get("reference_source") == "best_found" for r in runs):
-            lines.append("# 'best run of this trial' means that a run here beat the reference solver")
-        lines.append("# objective: this run's cost or value; reference: what its gap is measured against; solver: the value of the "
-                     "problem side's solver.py, where the problem has one")
+        lines.append("# objective: this run's cost or value; reference: what its gap is measured against, the reference solver's "
+                     "value on the same instance")
         return "\n".join(lines)
+
+
+class BenchDesk(Desk):
+    def __init__(self, system, side, t, end):
+        super().__init__(system, "bench", t, system.cfg["bench"]["per_round"], end)
+        self.side = side
+
+    def _run(self, args, number):
+        home, rel = self.sys.side[self.side].resolve(), str(args.get("script") or "")
+        p = (home / rel).resolve()
+        if not (p.suffix == ".py" and p.is_file() and any(p.is_relative_to(home / d) for d in ("kb", "outbox"))):
+            raise Refused(f"{rel[:80]!r} is not a .py file under kb/ or outbox/")
+        code = p.read_text(encoding="utf-8", errors="replace")
+        mods, errors = modules.resolve(code, home / "kb", lint.ALLOWED_IMPORTS)
+        own = modules.names(mods)
+        errors += lint.scan_code("bench", code, own) + [f"kb/{m}: {e}" for m, t in mods.items() for e in lint.scan_code("module", t, own)]
+        if errors:
+            raise Refused("; ".join(errors))
+        seconds = self._seconds()
+        res = self.sys.job("bench", f"r{self.t:05d}b{self.side[0]}{number}",
+                           {"mode": "bench", "code": modules.pack(code, mods), "seconds": seconds - BENCH_START_S}, seconds,
+                           stop_at=self.end, poll_s=self.cfg["poll_s"])["bench"]
+        if res["status"] != "ok":
+            return f"{rel} did not run: {res.get('error', '')}"
+        value = json.dumps(res["value"])
+        return (f"{rel} ran for {res['time_s']:.1f} s{'; ' + res['note'] if res['note'] else ''}.\n"
+                f"main() returned{' (cut to 20000 characters)' if len(value) > 20000 else ''}:\n{value[:20000]}\n"
+                f"It printed{' (the last 8000 characters)' if res['cut'] else ''}:\n{res['printed']}")
 
 
 class ExperimentDesk(Desk):

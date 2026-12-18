@@ -1,5 +1,5 @@
-"""The agents' only tool besides file access: an MCP server that passes requests for test matches to the round loop.
-Generators get `trial`, the Meta-Agent gets `experiment`.
+"""The agents' only tools besides file access: an MCP server that passes requests to the round loop. Generators get
+`trial` and `bench`, the Meta-Agent gets `experiment`.
 
 It holds no rights of its own: it writes the request into a spool folder the agent cannot see and waits for the
 answer. What may run is decided in trial.py. Standard library only.
@@ -38,7 +38,17 @@ EXPERIMENT = {
             "algorithms": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "full IDs of algorithms"},
             "instances": {"type": "integer", "minimum": 1, "description": "instances per problem; default 2"}},
         "required": ["question", "problems", "algorithms"]}}
-TOOLS = {t["name"]: t for t in (TRIAL, EXPERIMENT)}
+BENCH = {
+    "name": "bench",
+    "description": "Run a script of yours on the cluster, in the sandbox the entries run in: one core, the same imports, and your "
+                   "modules in kb/. The script must define main(); you get what main() returns and the last of what it prints. "
+                   "Nothing it computes is kept. Takes about 1 to 3 minutes.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "script": {"type": "string", "description": "path of a .py file under kb/ or outbox/, e.g. kb/bench/compare_moves.py"}},
+        "required": ["script"]}}
+TOOLS = {t["name"]: t for t in (TRIAL, EXPERIMENT, BENCH)}
 OUT = threading.Lock()
 
 
@@ -50,15 +60,15 @@ def reply(msg_id, **body):
 
 def call(spool, number, msg):
     tmp, answer = spool / f"{number}.tmp", spool / f"{number}.answer"
-    tmp.write_text(json.dumps(msg["params"].get("arguments") or {}), encoding="utf-8")
+    tmp.write_text(json.dumps({"tool": msg["params"]["name"], "arguments": msg["params"].get("arguments") or {}}), encoding="utf-8")
     os.replace(tmp, spool / f"{number}.request")
     while not answer.exists():
         time.sleep(0.3)
     reply(msg["id"], result={"content": [{"type": "text", "text": answer.read_text(encoding="utf-8")}]})
 
 
-def main(spool, tool):
-    number = 0
+def main(spool, names):
+    number, names = 0, names.split(",")
     for line in sys.stdin:
         if not line.strip():
             continue
@@ -70,8 +80,8 @@ def main(spool, tool):
             reply(msg["id"], result={"protocolVersion": msg["params"].get("protocolVersion", "2025-06-18"),
                                      "capabilities": {"tools": {}}, "serverInfo": {"name": "lab", "version": "1"}})
         elif method == "tools/list":
-            reply(msg["id"], result={"tools": [TOOLS[tool]]})
-        elif method == "tools/call" and msg["params"].get("name") == tool:
+            reply(msg["id"], result={"tools": [TOOLS[n] for n in names]})
+        elif method == "tools/call" and msg["params"].get("name") in names:
             number += 1
             threading.Thread(target=call, args=(spool, number, msg), daemon=True).start()
         elif method == "ping":

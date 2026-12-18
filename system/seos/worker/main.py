@@ -1,10 +1,11 @@
 """Entry point on the compute node: python -m seos.worker.main <bundle.json> <result.json>
 
 Bundle "check": {"mode": "check", "deadline_s", "entries": [{"key", "side", "class", "code"}], "seeds"}
+Bundle "bench": {"mode": "bench", "deadline_s", "code", "seconds"}: a script an agent runs for itself
 Bundle "match": {"mode": "match", "deadline_s", "problems": {id: {class, tier, code}},
                  "algorithms": {id: {class, code}}, "pairs": [[evaluation, prob, alg]], "seeds": [...]}
-Entries of a type the problem side defined also have "type" {rules, seconds, objective}; its problems have "solver", in the
-check also "simple" when they define the type; its algorithms have "sample" in the check, the code of a generator.
+Entries of a type the problem side defined also have "type" {rules, seconds, objective}; its problems have "solver" and
+"reference_time" (its time, as a multiple of the algorithms'), in the check also "simple" when they define the type; its algorithms have "sample" in the check, the code of a generator.
 """
 import contextlib
 import hashlib
@@ -127,7 +128,8 @@ def make_instance(prob, seed):
 
 
 def make_reference(prob, inst):
-    return {"reference": host.reference(prob["class"], inst, prob["tier"], max(1.0, END - time.time()), prob.get("type"), prob.get("solver"))}
+    return {"reference": host.reference(prob["class"], inst, prob["tier"], max(1.0, END - time.time()), prob.get("type"), prob.get("solver"),
+                                        prob.get("reference_time", 2.0))}
 
 
 def run_match(prob, alg, inst, seed):
@@ -154,7 +156,10 @@ def main(bundle_path, result_path):
     END = t0 + b["deadline_s"]
     out = {"mode": b["mode"], "cores": n, "node": os.environ.get("SLURMD_NODENAME", "local")}
     with mp.Pool(n, initializer=_init, initargs=(core_list(n), END)) as pool:
-        if b["mode"] == "check":
+        if b["mode"] == "bench":
+            out["bench"] = _result(pool.apply_async(_guard, (host.bench, b["code"], b["seconds"])))
+            out["busy_core_s"] = out["bench"]["wall_s"]
+        elif b["mode"] == "check":
             jobs = [(e["key"], pool.apply_async(_guard, (check_entry, e, b["seeds"]))) for e in b["entries"]]
             out["checks"] = {k: _result(j) for k, j in jobs}
             out["busy_core_s"] = sum(r["wall_s"] for r in out["checks"].values())
@@ -188,13 +193,9 @@ def match(pool, b):
             for i in range(len(seeds)) for ev, p, a in b["pairs"] if (p, i) not in refs]
     for k in good:
         mine = [r for r in runs if (r[1], r[3]) == k]
-        found = [r[4]["objective"] for r in mine if r[4]["status"] == "ok"]
-        solver = refs[k].get("reference")                  # None if the reference solver ran out of time
-        ref, source = solver, "solver"
-        if found and solver is not None and min(found) < solver - 1e-9 * abs(solver):
-            ref, source = min(found), "best_found"
+        ref = refs[k].get("reference")                     # None if the reference solver ran out of time
         for ev, p, a, i, r in mine:
-            if solver is None and (r["status"] == "ok" or r["status"] == "failed" and probs[p].get("type")):
+            if ref is None and (r["status"] == "ok" or r["status"] == "failed" and probs[p].get("type")):
                 # in a type of its own the problem side has not even shown that there is a solution
                 r |= {"status": "no_reference", "error": "not scored, no reference: " + refs[k].get("error", "")[-300:]}
             elif r["status"] == "ok":
@@ -202,7 +203,7 @@ def match(pool, b):
             elif r["status"] == "failed":
                 r |= {"gap": 1.0, "gap10": 1.0, "gap50": 1.0}
             rows.append({"evaluation": ev, "problem": p, "algorithm": a, "instance": i, "reference": ref,
-                         "reference_source": source, "solver_reference": solver, "instance_hash": digest(inst[k]["instance"]), **r})
+                         "instance_hash": digest(inst[k]["instance"]), **r})
     return rows, busy
 
 

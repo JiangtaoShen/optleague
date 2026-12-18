@@ -31,7 +31,7 @@ Writing in outbox/ and kb/ is allowed, also after other writes were refused.
 cfg = {"problem_generator": {"model": "claude-haiku-5-5", "effort": "low", "max_usd": 0.5}}
 log.mkdir()
 r = ClaudeAgents(cfg, ROOT / "prompts").call("problem_generator", base / "a", task, log, 240, readable=[base / "c"],
-                                             tool=("trial", lambda a: f"got {a['entries']}"),
+                                             tool={"trial": lambda a: f"got {a['entries']}"},
                                              system="You are a test runner that checks file-tool behaviour with dummy files.")
 report = json.loads((base / "a/outbox/report.json").read_text(encoding="utf-8"))
 for k, v in report.items():
