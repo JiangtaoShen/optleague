@@ -8,7 +8,8 @@ import tarfile
 
 ROOT = pathlib.Path(__file__).parents[1]
 NAMES = {"meta": "Meta-Agent", "problem_generator": "Problem Generator", "algorithm_generator": "Algorithm Generator",
-         "problem_generator_repair": "Problem Generator（修复）", "algorithm_generator_repair": "Algorithm Generator（修复）"}
+         "problem_generator_repair": "Problem Generator（修复）", "algorithm_generator_repair": "Algorithm Generator（修复）",
+         "problem_reflect": "Problem Generator（赛后复盘）", "algorithm_reflect": "Algorithm Generator（赛后复盘）"}
 
 calls, sources = {}, [(run, int(t)) for run, t in zip(sys.argv[1::2], sys.argv[2::2])]
 for run, t in sources:
@@ -26,7 +27,7 @@ out = ["# 三个 agent 的完整提示词", "",
 for n, (key, name) in enumerate([x for x in NAMES.items() if x[0] in calls], 1):
     role = calls[key]["system.md"].removeprefix(common).strip()
     out += ["", f"## {n}. {name}", ""]
-    if not key.endswith("repair"):
+    if key in ("meta", "problem_generator", "algorithm_generator"):
         out += ["### 角色与信念", "", "~~~text", role, "~~~", ""]
     out += ["### 本轮任务", "", "~~~text", calls[key]["task.md"], "~~~"]
 (ROOT.parent / "reports" / "三个agent提示词.md").write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
