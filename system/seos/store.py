@@ -86,11 +86,23 @@ class Store:
 
     def fork(self, source, version):
         """A new run that starts from any version of another one, e.g. a snapshot tag or round-00012."""
-        data = source._git("archive", "--format=tar", version, text=False)
+        source.commit_of(version)                                # an unknown version fails before anything is made
         self._init()
-        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-            tar.extractall(self.world, filter="data")
+        source.extract(version, self.world)
         self.commit(f"forked from {source.path.name} at {version}")
+
+    def commit_of(self, version):
+        return self._git("rev-parse", "--verify", f"{version}^{{commit}}").strip()
+
+    def versions(self):
+        """The tags, such as round-00012 and hour-024."""
+        return self._git("tag").split()
+
+    def extract(self, version, dest, paths=()):
+        """world/ as it was at a version, or only the folders and files under paths, into dest."""
+        data = self._git("archive", "--format=tar", version, "--", *paths, text=False)
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            tar.extractall(dest, filter="data")
 
     def commit(self, message, tags=()):
         for p in [p for p in self.world.rglob(".git*") if p.name in GIT_FILES]:      # an agent must not steer git

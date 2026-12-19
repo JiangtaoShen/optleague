@@ -66,13 +66,16 @@ class Catalogue:
         """The statement of every open type, with its rules, for an agent to read. own=False: only the types the league
         started with, for one who reads the others in the problem library itself."""
         for code in self.open():
-            if not own and code not in REGISTRY:
-                continue
-            if code in REGISTRY:
-                m = REGISTRY[code]
-                write(dest / f"{code}.md", f"# {code} {m.NAME}\n\n{m.STRUCTURE}\n\n{m.INTERFACE}\nWhat the gaps mean: {m.SCALE}\n")
-                continue
-            t, d = self.own[code], self.dir(code)
-            write(dest / f"{code}.md", f"# {code} {t['title']}\n\n{t['structure']}\nObjective: {t['objective']}. "
-                  f"Standard time limit: {t['seconds']} s.\n\n{(d / 'statement.md').read_text(encoding='utf-8')}")
-            write(dest / f"{code}.rules.py", (d / "rules.py").read_text(encoding="utf-8"))
+            if own or code in REGISTRY:
+                for name, text in self.files(code).items():
+                    write(dest / name, text)
+
+    def files(self, code):
+        """{file name: text} of what an agent reads of a type: its statement, and the rules of one the problem side defined."""
+        if code in REGISTRY:
+            m = REGISTRY[code]
+            return {f"{code}.md": f"# {code} {m.NAME}\n\n{m.STRUCTURE}\n\n{m.INTERFACE}\nWhat the gaps mean: {m.SCALE}\n"}
+        t, d = self.own[code], self.dir(code)
+        return {f"{code}.md": f"# {code} {t['title']}\n\n{t['structure']}\nObjective: {t['objective']}. "
+                f"Standard time limit: {t['seconds']} s.\n\n{(d / 'statement.md').read_text(encoding='utf-8')}",
+                f"{code}.rules.py": (d / "rules.py").read_text(encoding="utf-8")}

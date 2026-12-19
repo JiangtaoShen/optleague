@@ -4,8 +4,10 @@
 """
 import json
 import pathlib
+import re
 import sys
 import tempfile
+import threading
 import time
 
 import yaml
@@ -23,6 +25,7 @@ README = {"problem": "## Idea\nx\n## Why it is hard\nx\n## Limits\nx\n",
           "algorithm": "## Idea\nx\n## Works well on\nx\n## Weaknesses\nx\n## Usage\nx\n"}
 TSP = ("import numpy as np\ndef generate(seed):\n"
        "    return {'coords': np.random.default_rng(seed).uniform(0, 9, (%d, 2)).tolist()}\n")
+SEEDS = {"PK.OBPP": "obpp_bestfit", "RT.TSP": "tsp_nn2opt", "RT.CVRP": "cvrp_savings"}
 ALG = "def solve(instance, budget_s, seed, report):\n    return list(range(len(instance['coords'])))\n"
 
 
@@ -135,6 +138,41 @@ class Scripted:
                 "foreign": {"entries": ["good"], "opponents": ["PRB-RT-TSP-000099-X"]}, "junk": "x"}.items()}
         context = self.context(role) if callable(self.context) else self.context
         return AgentResult("ok", 0.1, usd=0.01, read=self.reads.get(role, []), context=context, window=1000)
+
+
+class Expert:
+    """Plays exported agents on their own (evaluate.py). answer(role, workspace, task) writes the answer; by default a problem
+    of the type the task names, or a new type, or an algorithm."""
+
+    def __init__(self, answer=None):
+        self.calls, self.forgotten, self.answer = [], [], answer or self.default
+        self.lock = threading.Lock()
+
+    def forget(self, session):
+        self.forgotten.append(session)
+
+    def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), tool=None, system=None, session=None,
+             context=0, skills=None):
+        cwd = pathlib.Path(cwd)
+        with self.lock:
+            self.calls.append({"role": role, "task": task, "session": session, "readable": list(readable), "system": system, "skills": skills,
+                               "writable": writable, "files": sorted(p.relative_to(cwd).as_posix() for p in cwd.rglob("*") if p.is_file())})
+        self.answer(role, cwd, task)
+        return AgentResult("ok", 0.1, usd=0.01, read=[])
+
+    @staticmethod
+    def default(role, cwd, task):
+        out = cwd / "outbox"
+        if role == "algorithm_generator":
+            cls = re.search(r"is a problem of type (\S+):", task)
+            if cls:                                                      # the first attempt; later ones keep it
+                code = OWN["solver.py"] if cls[1] not in SEEDS else (ROOT / "seeds/algorithms" / SEEDS[cls[1]] / "algorithm.py").read_text()
+                draft(out, "algorithm", cls[1], code, "algorithm")
+        elif "pose a hard problem" in task and "open-01" in task:
+            define(out, "problem", "SC.NEW")
+        else:
+            cls = re.search(r"is an algorithm of (\S+):", task)
+            draft(out, "problem", cls[1] if cls else "RT.TSP", TSP % 30, "problem")
 
 
 def config_without_shelf():

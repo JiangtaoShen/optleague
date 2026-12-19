@@ -33,6 +33,43 @@ LEAST_JOB_S = 100
 LIST_LIMIT = 20                 # entries of one kind listed in a task
 
 
+def entry_bundle(lib, types, entry_id, reference_time):
+    """What the worker needs of an entry. reference_time(type): of the reference solver, where it can be set."""
+    cls = ids.class_of(entry_id)
+    b = {"class": cls, "code": lib.code(entry_id)}
+    if cls not in REGISTRY:
+        b["type"] = types.spec(cls)
+    if lib.side == "problem":
+        b |= {"tier": lib.cards[entry_id]["tier"], "solver": lib.solver(entry_id)}
+        if types.adjustable(cls):
+            b["reference_time"] = reference_time(cls)
+    return b
+
+
+def draft_bundle(side, x, types, reference_time, sample=None):
+    """What the worker needs of a draft that passed the local checks. sample: the code of a generator of the type, which
+    the check of an algorithm of a type the problem side defined needs."""
+    card, files = x["card"], x["files"]
+    cls = card["class"]
+    code, solver = lint.draft_code(side, x)
+    b = {"class": cls, "code": code}
+    if side == "problem":
+        b |= {"tier": card["tier"], "solver": solver}
+        if "type" in card:
+            return b | {"type": {"rules": files["rules.py"], **{k: card["type"][k] for k in ("seconds", "objective")}}, "simple": files["simple.py"]}
+        if types.adjustable(cls):                                # trials meet the reference the match uses
+            b["reference_time"] = reference_time(cls)
+    elif sample:
+        b["sample"] = sample
+    return b if cls in REGISTRY else b | {"type": types.spec(cls)}
+
+
+def shelf(cfg):
+    """The folders of public problems the problem side may read: (absolute path, what it holds)."""
+    here = pathlib.Path(__file__).resolve().parents[1]
+    return [(p, x["about"]) for x in cfg.get("shelf") or [] for p in [(here / x["path"]).resolve()] if p.is_dir()]
+
+
 class NoScores(Exception):
     """Several rounds in a row without a single score: something is broken, so stop spending."""
 
@@ -165,16 +202,7 @@ class System:
                                   x.get("modules"))
 
     def bundle(self, side, entry_id):
-        """What the worker needs of an entry."""
-        lib, cls = self.lib[side], ids.class_of(entry_id)
-        b = {"class": cls, "code": lib.code(entry_id)}
-        if cls not in REGISTRY:
-            b["type"] = self.types.spec(cls)
-        if side == "problem":
-            b |= {"tier": lib.cards[entry_id]["tier"], "solver": lib.solver(entry_id)}
-            if self.types.adjustable(cls):
-                b["reference_time"] = self.reference_time(cls)
-        return b
+        return entry_bundle(self.lib[side], self.types, entry_id, self.reference_time)
 
     def reference_time(self, cls):
         """Of the reference solver, as a multiple of the algorithms' time, where the league sets it."""
@@ -505,9 +533,7 @@ class System:
         return (names, None if during_call else set(self.state["record"].get("shelf_read", []))) if names else None
 
     def shelf(self):
-        """The folders of public problems the problem side may read: (absolute path, what it holds)."""
-        here = pathlib.Path(__file__).resolve().parents[1]
-        return [(p, x["about"]) for x in self.cfg.get("shelf") or [] for p in [(here / x["path"]).resolve()] if p.is_dir()]
+        return shelf(self.cfg)
 
     def _waiting(self):
         """The problem side's last problems by type, and whether the algorithm side has answered the type before."""
@@ -588,21 +614,11 @@ class System:
         return failed
 
     def draft_bundle(self, side, x):
-        """What the worker needs of a draft that passed the local checks."""
-        card, files = x["card"], x["files"]
-        cls = card["class"]
-        code, solver = lint.draft_code(side, x)
-        b = {"class": cls, "code": code}
-        if side == "problem":
-            b |= {"tier": card["tier"], "solver": solver}
-            if "type" in card:
-                return b | {"type": {"rules": files["rules.py"], **{k: card["type"][k] for k in ("seconds", "objective")}}, "simple": files["simple.py"]}
-            if self.types.adjustable(cls):                       # trials meet the reference the match uses
-                b["reference_time"] = self.reference_time(cls)
-        elif cls not in REGISTRY:
-            b["sample"] = self.lib["problem"].code(self.newest("problem", cls) or
-                                                   next(i for i in self.lib["problem"].cards if ids.class_of(i) == cls))
-        return b if cls in REGISTRY else b | {"type": self.types.spec(cls)}
+        cls, sample = x["card"]["class"], None
+        if side == "algorithm" and cls not in REGISTRY:
+            sample = self.lib["problem"].code(self.newest("problem", cls) or
+                                              next(i for i in self.lib["problem"].cards if ids.class_of(i) == cls))
+        return draft_bundle(side, x, self.types, self.reference_time, sample)
 
     # ---------- stage 4: the match ----------
     def _play(self):

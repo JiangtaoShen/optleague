@@ -97,6 +97,7 @@ Waiting and undone work do not count as running time.
 | `ledger.jsonl` | cost of every agent call (USD, tokens, model, context) and cluster job (core hours); a call stopped from outside is priced from its tokens at `agents.prices` | no |
 | `archive/round_*.tar.gz` | per agent call: prompts, transcript, settings, result; per cluster job: code and outcome | no |
 | `run.log`, `lock` | messages; held while the run is active | no |
+| `evaluations/` | exported agents and offline evaluations (`evaluate.py`, below) | no |
 
 Snapshots are tags at 0, 3, 6, 12 and 24 running hours, then every 12; `snapshots/` has the cost at each.
 Look into any version with
@@ -131,6 +132,40 @@ keeps the Mac awake (`caffeinate`), but a laptop still sleeps when its lid is cl
 
 A run keeps the settings it was created with. It refuses to continue with changed code or prompts unless told so with
 `--accept-new-code`, which is then visible in the history.
+
+## Exported agents and offline evaluations: `evaluate.py`
+
+The goal of a run is two agents, a problem poser and an algorithm designer. `seos/export.py` takes one side's agent out of
+any version of a run (a tag of `history.git`) into a folder of its own: its role from the run's frozen `setup/prompts/`,
+its library, `archive/` and `kb/` at that version, the statements of the types, and `agent.yaml` (run, version, commit,
+round, running hours, model, effort, prices). A call of it is one `claude -p` through `seos/agents.py`, outside the league:
+it works in a workspace with a copy of `kb/`, an inbox with the task's material and an empty outbox, and reads the rest of
+the folder where it lies, so every task starts from the same agent. No trial or bench tool, no shelf check of `type.sources`.
+
+    .venv/bin/python evaluate.py NAME export hour-024 problem          # into runs/NAME/evaluations/exports/hour-024-problem/
+    .venv/bin/python evaluate.py ask FOLDER task.md WORK               # one call; the answer is in WORK/outbox/
+
+The evaluations of `../reports/评估方案v4.md` let the agents of several versions do the same fixed tasks, with the settings
+of `config/evaluation.yaml`. Scoring runs on the cluster as in the league (the worker's check and match), on fixed instances
+from a fixed seed, with the reference time fixed whatever the Meta-Agent set. The libraries that score are those of
+`--final` (default: the last round).
+
+    .venv/bin/python evaluate.py NAME e1 --versions hour-000 hour-012 hour-024    # default: every hour-NNN
+    .venv/bin/python evaluate.py NAME e2 --versions hour-000 hour-012 hour-024
+
+| | What happens | Results in `runs/NAME/evaluations/e1` or `e2` |
+|---|---|---|
+| E1 | The problem agent of each version answers the same posing tasks: open ones ("pose a hard problem", some of a given structure) and targeted ones ("break this algorithm": the first algorithm of a type, or its newest one at the `panel` version). Each problem gets the contract test, then plays on the fixed instances: the type's first algorithm, its newest one at the `panel` version and the target; a type the agent defines plays its own `simple.py` | `problems.csv` (status, contract test, `copy_of` an entry of its library, cost), `results.csv` (one row per run: role of the algorithm, gap, ngap, objective, reference, instance hash) |
+| E2 | The algorithm agent of each version designs an algorithm for each problem of a fixed set, in `attempts` calls of one conversation; after each it sees its results on fresh instances. Every attempt is also scored on the fixed instances, next to the type's first algorithm. The set (start = seeds; easy, medium, hard = problems entered in the first, middle and last third of the rounds, hard ones by their median gap in the run; spread over types) is written to `problem_set.csv` once and may be edited before the first design | `attempts.csv` (status, mean gap on the fixed instances, cost, files read, whether the version had seen the type), `results.csv` (per run, split feedback or fixed, with the first algorithm's gap on the same instance) |
+
+Every call and job is charged to `ledger.jsonl` beside the results, never to the run's ledger; `world/` is only read. Each
+task keeps its workspace, prompts and transcripts in `work/<version>/<task>/`. What is done is on disk and not done again,
+so a stopped evaluation is continued by the same command. Objectives and references are raw, so gaps to the best known
+solution, confidence intervals and trends are computed afterwards. Not here yet: the language models of E1's solver panel,
+the model alone and EoH/ReEvo as controls, and the judge of E1's legality.
+
+The defaults are 16 E1 tasks and 36 E2 problems x 5 attempts per version: hundreds of real agent calls. Try a small
+config with one or two versions first.
 
 ## Guaranteed by code, not by prompts
 
@@ -181,7 +216,9 @@ A run keeps the settings it was created with. It refuses to continue with change
     seos/classes/       the three built-in types: schema, checker, objective, reference
     seos/catalogue.py   all types, built-in and defined by the problem side
     seos/worker/        on the compute node: main.py, host.py (trusted), child.py (inside the sandbox)
-    config/             default.yaml (settings)
+    seos/export.py      one side's agent at a version, and a call of it on its own
+    seos/evaluation.py  E1 and E2 over several versions          evaluate.py         their command line
+    config/             default.yaml (settings), evaluation.yaml (settings of E1 and E2)
     prompts/            fixed roles and beliefs of the three agents
     seeds/              starting problems and algorithms
     hpc/                environment build and sandbox tests
@@ -190,7 +227,7 @@ A run keeps the settings it was created with. It refuses to continue with change
 
 | Command | Covers |
 |---|---|
-| `python -m pytest tests` | rounds, records, forks, scoring; kills, crashes and outages at every stage (scripted agents, trusted code) |
+| `python -m pytest tests` | rounds, records, forks, scoring; kills, crashes and outages at every stage; export, E1 and E2 (scripted agents, trusted code) |
 | `hpc/test_sandbox.sh` as a Slurm job | escape attempts and scoring inside `bwrap` |
 | `python tests/check_agent_confinement.py` | one cheap real agent trying to leave its directory |
 | `python tests/check_skills.py` | real calls: an agent sees only its own skills, a hostile skill runs nothing, a new skill is there next call |

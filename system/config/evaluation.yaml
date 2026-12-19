@@ -1,0 +1,37 @@
+# Offline evaluations of a run's snapshots (evaluate.py; ../reports/评估方案v4.md, E1 and E2). The same for every snapshot.
+seed: 20261219                 # draws the fixed instances every snapshot is scored on, and E2's feedback instances
+instances: 5                   # fixed instances per problem
+reference_time: 2              # of the reference in RT.CVRP and in the problem side's types: fixed here, whatever the run set
+parallel: 6                    # agent calls at the same time; in E2 also the problems x snapshots that share one job per attempt
+job_minutes: 40                # time limit of one cluster job
+max_runs: 400                  # runs in one cluster job
+
+e1:                            # the problem agents pose
+  minutes: 15                  # per task
+  max_usd: 4                   # per task
+  panel: hour-000              # the algorithm library at this version gives each type's fixed algorithm (its newest one)
+  tasks:                       # open: "pose a hard problem", optionally of a given structure; targeted: break this algorithm.
+                               # target: "first <type>", "panel <type>" or the ID of an algorithm at the panel version
+    - {id: open-01, kind: open, structure: "a sequence of jobs with release times and deadlines"}
+    - {id: open-02, kind: open, structure: "allocation of several kinds of resources at once"}
+    - {id: open-03, kind: open, structure: "a selection of items under interacting constraints"}
+    - {id: open-04, kind: open, structure: "routes with time windows"}
+    - {id: open-05, kind: open, structure: "a partition of a graph"}
+    - {id: open-06, kind: open}
+    - {id: open-07, kind: open}
+    - {id: open-08, kind: open}
+    - {id: open-09, kind: open}
+    - {id: open-10, kind: open}
+    - {id: target-01, kind: targeted, target: first PK.OBPP}
+    - {id: target-02, kind: targeted, target: first RT.TSP}
+    - {id: target-03, kind: targeted, target: first RT.CVRP}
+    - {id: target-04, kind: targeted, target: panel PK.OBPP}
+    - {id: target-05, kind: targeted, target: panel RT.TSP}
+    - {id: target-06, kind: targeted, target: panel RT.CVRP}
+
+e2:                            # the algorithm agents design
+  minutes: 6                   # per attempt
+  max_usd: 2                   # per attempt
+  attempts: 5                  # in one conversation; after each, the results on fresh instances
+  feedback_instances: 2
+  tiers: {start: 6, easy: 10, medium: 10, hard: 10}     # problems per tier; the set is written to problems.csv once

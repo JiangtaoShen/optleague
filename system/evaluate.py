@@ -1,0 +1,89 @@
+"""Agents of a run's snapshots, exported and evaluated on their own (../reports/评估方案v4.md, E1 and E2).
+
+  python evaluate.py RUN export VERSION problem|algorithm [DEST]    one side's agent at a version, in a folder of its own
+  python evaluate.py ask FOLDER TASK.md WORK [--inbox DIR]          one call of an exported agent; its answer is in WORK/outbox/
+  python evaluate.py RUN e1 [--versions V ...] [--name e1]           the problem agents of these versions pose the same problems
+  python evaluate.py RUN e2 [--versions V ...] [--name e2]           the algorithm agents of these versions solve the same problems
+
+Versions are tags of runs/RUN/history.git, every hour-NNN by default; --final (default: the last round) fixes the libraries
+that score. Settings: config/evaluation.yaml. Results: runs/RUN/evaluations/NAME/*.csv. The same command continues an
+evaluation that stopped.
+"""
+import argparse
+import logging
+import pathlib
+import shutil
+import sys
+
+import yaml
+
+import run as league
+from seos import children, export
+from seos.agents import ClaudeAgents
+from seos.evaluation import Evaluation
+from seos.store import Store
+from seos.transport import Local, Slurm
+
+ROOT = pathlib.Path(__file__).resolve().parent
+log = logging.getLogger("seos")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("first", help="RUN, or ask")
+    ap.add_argument("what", help="export, e1 or e2; for ask, the exported FOLDER")
+    ap.add_argument("rest", nargs="*")
+    ap.add_argument("--versions", nargs="+")
+    ap.add_argument("--final")
+    ap.add_argument("--name")
+    ap.add_argument("--config", default=ROOT / "config" / "evaluation.yaml")
+    ap.add_argument("--inbox", help="ask: a folder whose files become the call's inbox/")
+    ap.add_argument("--minutes", type=float, default=15, help="ask: time limit of the call")
+    a = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    if a.first == "ask":
+        if len(a.rest) != 2:
+            sys.exit("ask FOLDER TASK.md WORK")
+        folder, work = pathlib.Path(a.what), pathlib.Path(a.rest[1])
+        export.workspace(folder, work)
+        if a.inbox:
+            shutil.copytree(a.inbox, work / "inbox", dirs_exist_ok=True)
+        children.end_with_me()
+        res = export.ask(ClaudeAgents(export.agents_config(folder), folder), folder, work, pathlib.Path(a.rest[0]).read_text(encoding="utf-8"),
+                         work.with_name(work.name + "_call"), a.minutes * 60)
+        print(f"{res.status}, {res.seconds:.0f} s, ${res.usd:.2f} {res.error}")
+        return
+    store = Store(ROOT / "runs" / a.first)
+    if not store.exists():
+        sys.exit(f"there is no run {a.first}")
+    if a.what == "export":
+        if len(a.rest) not in (2, 3) or a.rest[1] not in export.ROLE:
+            sys.exit("RUN export VERSION problem|algorithm [DEST]")
+        version, side = a.rest[:2]
+        dest = pathlib.Path(a.rest[2]) if len(a.rest) == 3 else store.path / "evaluations" / "exports" / f"{version}-{side}"
+        print(export.export(store.path, version, side, dest))
+        return
+    if a.what not in ("e1", "e2"):
+        sys.exit(f"unknown command {a.what}")
+    settings = yaml.safe_load(pathlib.Path(a.config).read_text(encoding="utf-8"))
+    name = a.name or a.what
+    (store.path / "evaluations" / name).mkdir(parents=True, exist_ok=True)
+    lock = league.hold(store.path / "evaluations" / name / "lock")
+    children.end_with_me()
+    logging.getLogger().addHandler(logging.FileHandler(store.path / "evaluations" / name / "evaluation.log", encoding="utf-8"))
+    cfg = store.settings()
+    roles = {"e1": "problem_generator", "e2": "algorithm_generator"}
+    agents = ClaudeAgents({role: cfg["agents"][role] | {"max_usd": settings[e]["max_usd"]} for e, role in roles.items()}
+                          | {"prices": cfg["agents"].get("prices") or {}}, store.setup / "prompts")
+    transport = Slurm(f"{a.first}-eval", cfg["hpc"]) if cfg["backend"] == "slurm" else Local()
+    transport.prepare()
+    transport.ready()
+    versions = a.versions or sorted(v for v in store.versions() if v.startswith("hour-"))
+    ev = Evaluation(store.path, name, settings, agents, transport, a.final)
+    log.info("%s of %s: versions %s, scored with the libraries of %s", name, a.first, " ".join(versions), ev.final)
+    getattr(ev, a.what)(versions)
+    lock.close()
+
+
+if __name__ == "__main__":
+    main()
