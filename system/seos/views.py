@@ -187,6 +187,22 @@ def costs(by_agent, hours):
                      f"{a['cache_read_input_tokens']:,}", f"{a['output_tokens']:,}"))
     widths = [max(map(len, column)) for column in zip(*rows)]
     lines = ["  ".join(c.ljust(w) if i == 0 else c.rjust(w) for i, (c, w) in enumerate(zip(row, widths))) for row in rows]
+    if total.get("estimated"):
+        lines.append(f"{total['estimated']} calls were stopped from outside: their USD is reckoned from the tokens seen at list prices, a lower bound.")
     if total.get("price_unknown"):
-        lines.append(f"{total['price_unknown']} calls were stopped from outside: their price is missing here, and their tokens are a lower bound.")
+        lines.append(f"{total['price_unknown']} calls have no price: a model without one in agents.prices, or nothing seen.")
     return "\n".join(lines)
+
+
+def rounds_cost(by_round, records):
+    """Per round: minutes, USD per agent, USD of the run so far, and the cluster's core hours, as a table for people."""
+    minutes = {r["round"]: sum(r.get("seconds", {}).values()) / 60 for r in records}
+    rows, run = [("round", "minutes", "meta", "problem", "algorithm", "USD", "run USD", "core hours")], 0.0
+    for t in sorted(by_round):
+        c = by_round[t]
+        usd = c["meta"] + c["problem"] + c["algorithm"]
+        run += usd
+        rows.append((str(t), f"{minutes[t]:.1f}" if t in minutes else "-", *(f"{c[k]:.2f}" for k in ("meta", "problem", "algorithm")),
+                     f"{usd:.2f}", f"{run:.2f}", f"{c['core_hours']:.1f}"))
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    return "\n".join("  ".join(c.rjust(w) for c, w in zip(row, widths)) for row in rows)

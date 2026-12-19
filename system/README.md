@@ -16,6 +16,12 @@ the experiments in `../reports/评估方案v4.md`.
 | reflect | Each side sees the results of its entries and the other side's new entries, adds what the round taught it per type to its append-only `archive/`, and keeps its `kb/` |
 
 Round 0 has only the match: the seeds play each other.
+Each agent is one Claude Code conversation over many rounds: the whole task comes once, then only what is new. A
+generator writes, repairs and reflects in it. Once an agent's context reaches its `agents.<role>.handover_tokens`
+(Meta-Agent 800k, generators 400k, of a 1M window), it writes `kb/handover.md` in its next plan or reflection, and its
+next round starts a new conversation from that and its other files. Claude Code's own compaction is off. Each commit keeps
+a copy of the three conversations in the run's `sessions/`, so a restore brings them back with `world/`. A long
+conversation is read again at every step of a call, which costs: a call's spending cap grows with its context.
 
 ## Problem types
 
@@ -81,7 +87,7 @@ Waiting and undone work do not count as running time.
 | `world/meta`, `world/problem_side`, `world/algorithm_side` | the agents' directories: inbox, outbox, `kb/` (each agent's own space, in any form), `attic/` (what it emptied or cut), `archive/` (per type, what a side recorded after each match; append-only), library | yes |
 | `world/system/` | `state.json`; one file per round in `results/` (every run with its seed), `rounds/` (plan, issues, verdicts, rosters, replies, library changes, failures, times), `experiments/` and `snapshots/`; `setup/` (the settings, prompts and code of this run) | yes |
 | `history.git` | every version of `world/`, one per stage. Tags: `round-00012`, `hour-024` | - |
-| `ledger.jsonl` | cost of every agent call (USD, tokens, model) and cluster job (core hours) | no |
+| `ledger.jsonl` | cost of every agent call (USD, tokens, model, context) and cluster job (core hours); a call stopped from outside is priced from its tokens at `agents.prices` | no |
 | `archive/round_*.tar.gz` | per agent call: prompts, transcript, settings, result; per cluster job: code and outcome | no |
 | `run.log`, `lock` | messages; held while the run is active | no |
 
@@ -108,7 +114,7 @@ Then:
     .venv/bin/python run.py NAME --rounds 0 --hours 168 --max-usd 1500    # or until it has run or cost that much
     .venv/bin/python run.py NEW --from NAME hour-024           # a new run from any version of another one
 
-    .venv/bin/python run.py NAME --costs                       # calls, USD and tokens per agent; also while it runs
+    .venv/bin/python run.py NAME --costs                       # USD and tokens per agent, minutes and USD per round; also while it runs
 
 The log also shows the cost of every round. USD are API prices as Claude Code computes them; the bill is in the Anthropic
 Console.
@@ -188,8 +194,8 @@ A run keeps the settings it was created with. It refuses to continue with change
 `~/seos/env.tar.gz` holds Python 3.12 and the packages in `hpc/requirements.txt`, built by `hpc/setup_env.sh`; each job
 unpacks it to node-local disk. Compute nodes reach PyPI but not GitHub, so the Python build (the Linux x86-64 one, not
 this Mac's) is fetched here and copied up as `~/seos/python.tar.xz` (`cat >`), with `hpc/requirements.txt` as
-`~/seos/requirements.txt`. For `hpc/test_sandbox.sh`, the code and tests go up as `~/seos/tests.tar`:
+`~/seos/requirements.txt`. For `hpc/test_sandbox.sh`, the code, the seeds and the tests go up as `~/seos/tests.tar`:
 
-    COPYFILE_DISABLE=1 tar cf - --exclude __pycache__ seos tests | ssh nbi "cat > seos/tests.tar"
+    COPYFILE_DISABLE=1 tar cf - --exclude __pycache__ seos seeds tests | ssh nbi "cat > seos/tests.tar"
 
 Job folders three days old are removed by later jobs of the same run; everything worth keeping is in the local run folder.

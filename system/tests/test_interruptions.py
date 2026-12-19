@@ -173,6 +173,19 @@ def test_the_second_attempt_fits_into_the_round(setup, tmp_path):
     assert {r["status"] for r in s.rows if r["round"] == 1} == {"ok"}
 
 
+@pytest.mark.parametrize("state,counted,says", [("", False, "not counted: the cluster lost the trial job"),
+                                                 ("COMPLETED", False, "not counted: the cluster lost the trial job"),
+                                                 ("OUT_OF_MEMORY", True, "broke off without a result: the job as a whole ran out of memory")])
+def test_a_trial_job_that_breaks_off(setup, tmp_path, state, counted, says):
+    """The side learns why, but not the cluster's log; it pays for the trial only if the job itself broke off."""
+    make, agents = setup
+    s = make()
+    s.transport = Flaky({("trial", 1): lambda message: JobFailed("slurmstepd: node log", state)})
+    run.play(s, 1, tmp_path / "STOP")
+    ran = agents.trials["ran"]
+    assert says in ran and "node log" not in ran and f"Trials left: {4 - counted}" in agents.trials["junk"]
+
+
 def test_a_failed_restore_is_waited_for(setup, tmp_path, monkeypatch):
     """Going back to the last commit fails a few times: the run waits and tries again, as for an outage."""
     make, agents = setup

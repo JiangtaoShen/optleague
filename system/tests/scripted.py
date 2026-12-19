@@ -53,12 +53,42 @@ class Scripted:
         self.plan, self.experiments, self.results, self.brief = {}, [], [], "hello problems"           # added to plan.json; asked of the tool; its answers
         self.trouble = lambda role, task: None
         self.up = lambda: True                                           # the answer to the question whether the service works
+        self.conversations, self.kept = [], set()                        # (role, first line of the task, session); sessions kept
+        self.turns, self.snapshots = {}, {}                              # session: calls in it; folder: (label, {session: calls})
+        self.context = 0                                                 # tokens each call reports, or role -> tokens
+        self.budgets = []                                                # (role, context) each call was given
 
-    def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), tool=None, system=None):
+    def has_session(self, session):
+        return session in self.kept
+
+    def forget(self, session):
+        self.kept.discard(session)
+        self.turns.pop(session, None)
+
+    def keep(self, sessions, folder, label):
+        self.snapshots[str(folder)] = (label, {x: self.turns.get(x, 0) for x in sessions if x in self.kept})
+
+    def label_of(self, folder):
+        return self.snapshots.get(str(folder), (None, {}))[0]
+
+    def put_back(self, sessions, folder):
+        saved = self.snapshots.get(str(folder), (None, {}))[1]
+        for x in sessions:
+            self.forget(x)
+            if x in saved:
+                self.kept.add(x)
+                self.turns[x] = saved[x]
+
+    def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), tool=None, system=None, session=None,
+             context=0):
         cwd, out = pathlib.Path(cwd), pathlib.Path(cwd) / "outbox"
         if task.startswith("Reply"):
             return AgentResult("ok" if self.up() else "unavailable", 0.1)
         self.calls.append(role)
+        self.conversations.append((role, task.split("\n")[0], session))
+        self.kept.add(session)
+        self.turns[session] = self.turns.get(session, 0) + 1
+        self.budgets.append((role, context))
         self.readable.setdefault(role, []).append(list(readable))
         (log_dir / "task.md").write_text(task, encoding="utf-8")
         self.seen.setdefault(role, []).append(
@@ -68,6 +98,9 @@ class Scripted:
         if result:
             result.read = self.reads.get(role, [])
             return result
+        if "## Hand over" in task:
+            (cwd / "kb").mkdir(exist_ok=True)
+            (cwd / "kb" / "handover.md").write_text(f"what {role} was doing")
         if role.startswith("meta"):
             self.results = [tool["experiment"](x) for x in self.experiments]
             (out / "plan.json").write_text(json.dumps({
@@ -98,7 +131,8 @@ class Scripted:
             self.trials = {k: tool["trial"](v) for k, v in {
                 "ran": {"entries": ["broken", "good", own]}, "outside": {"entries": ["../inbox"]},
                 "foreign": {"entries": ["good"], "opponents": ["PRB-RT-TSP-000099-X"]}, "junk": "x"}.items()}
-        return AgentResult("ok", 0.1, usd=0.01, read=self.reads.get(role, []))
+        context = self.context(role) if callable(self.context) else self.context
+        return AgentResult("ok", 0.1, usd=0.01, read=self.reads.get(role, []), context=context, window=1000)
 
 
 def config_without_shelf():

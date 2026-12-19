@@ -26,7 +26,7 @@ import threading
 
 import yaml
 
-from .agents import TOKENS, read_transcript
+from .agents import TOKENS, price, read_transcript
 from .files import empty_dir, now, read_jsonl, write
 
 log = logging.getLogger("seos")
@@ -144,7 +144,7 @@ class Store:
     def spent(self):
         rows = read_jsonl(self.ledger)
         return {k: round(sum(r.get(k) or 0 for r in rows), 3) for k in ("usd", "core_hours", "busy_core_hours")} \
-            | {"cost_unknown": sum(not r.get("cost_complete", True) for r in rows)}
+            | {"cost_unknown": sum(not r.get("cost_complete", True) and not r.get("estimated") for r in rows)}
 
     def costs(self, t=None):
         """Per agent: calls, USD and tokens, in the whole run or in round t. Undone work is included, because it was paid."""
@@ -152,12 +152,26 @@ class Store:
         for r in read_jsonl(self.ledger):
             if r["kind"] == "agent" and t in (None, r["round"]):
                 agent = re.sub(r"^\d+_|_(repair|again)$", "", r["name"])
-                a = out.setdefault(agent, {"calls": 0, "usd": 0.0, "price_unknown": 0} | dict.fromkeys(TOKENS, 0))
+                a = out.setdefault(agent, {"calls": 0, "usd": 0.0, "estimated": 0, "price_unknown": 0} | dict.fromkeys(TOKENS, 0))
                 a["calls"] += 1
                 a["usd"] += r.get("usd") or 0
-                a["price_unknown"] += not r.get("cost_complete", True)
+                a["estimated"] += bool(r.get("estimated"))
+                a["price_unknown"] += not r.get("cost_complete", True) and not r.get("estimated")
                 for k in TOKENS:
                     a[k] += (r.get("tokens") or {}).get(k) or 0
+        return out
+
+    def by_round(self):
+        """Per round: USD of each agent, as meta, problem and algorithm, and the cluster's core hours."""
+        out = {}
+        for r in read_jsonl(self.ledger):
+            t = out.setdefault(r["round"], {"meta": 0.0, "problem": 0.0, "algorithm": 0.0, "core_hours": 0.0})
+            if r["kind"] == "agent":
+                who = next((k for k in ("meta", "problem", "algorithm") if k in r["name"]), None)
+                if who:
+                    t[who] += r.get("usd") or 0
+            else:
+                t["core_hours"] += r.get("core_hours") or 0
         return out
 
     def _round_dir(self, t):
@@ -192,9 +206,10 @@ class Store:
     def _close_interrupted(self):
         for d in self.archive.glob("round_*/*_*/"):
             if not (d / "result.json").exists():
-                tokens, models = read_transcript(d / "transcript.jsonl")[1:] if (d / "transcript.jsonl").exists() else ({}, [])
-                self.close_call(int(d.parent.name[6:]), d, {"status": "interrupted", "usd": 0.0, "tokens": tokens,
-                                                            "models": models, "cost_complete": False})
+                _, tokens, models, messages = read_transcript(d / "transcript.jsonl") if (d / "transcript.jsonl").exists() else (0, {}, [], [])
+                usd = price(messages, self.settings()["agents"].get("prices") or {})
+                self.close_call(int(d.parent.name[6:]), d, {"status": "interrupted", "usd": usd or 0.0, "estimated": usd is not None,
+                                                            "tokens": tokens, "models": models, "cost_complete": False})
         for p in self.archive.glob("round_*/*.json"):
             if json.loads(p.read_text(encoding="utf-8"))["result"] is None:
                 self.close_job(int(p.parent.name[6:]), p, None, status="interrupted", cost_complete=False)

@@ -1,4 +1,5 @@
 """Whole rounds with scripted agents, trusted code and the local backend."""
+import gzip
 import json
 import re
 import shutil
@@ -12,7 +13,7 @@ import yaml
 from own_type import OWN, TYPE
 from scripted import ALG, README, Scripted, define, draft, open_system
 from seos import governance, ids, kb, lint, loop, outbox, tasks, views
-from seos.agents import AgentResult, lab_tool, paths_read, read_transcript
+from seos.agents import AgentResult, lab_tool, paths_read, price, read_transcript, this_call
 from seos.files import read_jsonl
 from seos.library import OTHER
 from seos.worker.host import PACKED
@@ -20,6 +21,11 @@ from seos.lint import check_draft
 from seos.store import Store
 from seos.transport import ClusterUnavailable, JobFailed, Slurm
 from seos.trial import TrialDesk
+
+
+def last_plan(agents):
+    """What the Meta-Agent saw in its last planning call, not in a second try."""
+    return [c for c in agents.seen["meta"] if c["task"].startswith("# Round")][-1]
 
 
 def play_round(s):
@@ -80,7 +86,7 @@ def test_two_rounds(setup):
     rec = play_round(s)
     assert rec["verdicts"] == [verdict] and rec["published"] == [good]
     new = {i for side in s.lib for i, c in s.lib[side].cards.items() if c["round"] == 1}
-    asked = agents.seen["meta"][-1]["task"].split("## Judge")[1].split("Give a verdict")[0]
+    asked = last_plan(agents)["task"].split("## Judge")[1].split("Give a verdict")[0]
     assert all(i in asked for i in new) and good not in asked and new - {*s.state["judged"]} == new - {bad}
     assert s.lib["problem"].cards[bad]["status"] == "rejected" and s.lib["algorithm"].cards[good]["status"] == "published"
     assert not any(bad in k for k in agents.seen["algorithm_generator"][-1] if k.startswith("inbox/opponent"))
@@ -135,7 +141,7 @@ def test_each_side_keeps_its_own_library(setup):
     s.cfg["publish_min_runs"], agents.publish = 1, [good, bad]
     s.step()
     assert {bad, good} <= set(s.state["judged"]) and lib.cards[bad]["status"] == "active"
-    assert bad in agents.seen["meta"][-1]["task"].split("## Judge")[1]
+    assert bad in last_plan(agents)["task"].split("## Judge")[1]
     assert lib.cards[good]["status"] == "active"                         # approval needs the new verdict first
 
 
@@ -143,13 +149,36 @@ def test_costs_per_agent(setup):
     make, _ = setup
     s = make()
     play_round(s)
-    s.store.charge(round=1, kind="agent", name="09_meta_again", usd=0.5, tokens={"output_tokens": 1500}, cost_complete=False)
+    s.store.charge(round=1, kind="agent", name="09_meta_again", usd=0.5, tokens={"output_tokens": 1500}, cost_complete=False, estimated=True)
+    s.store.charge(round=1, kind="agent", name="10_algorithm_generator", usd=0.0, cost_complete=False)
     costs = s.store.costs()
     assert set(costs) == {"meta", "problem_generator", "algorithm_generator", "problem_reflect", "algorithm_reflect"}
     assert costs["problem_generator"]["calls"] == 2
     assert abs(sum(a["usd"] for a in costs.values()) - s.store.spent()["usd"]) < 1e-6 and s.store.costs(7) == {}
     text = views.costs(costs, 2.0)
-    assert "0.51" in text and "1,500" in text and "total" in text and "1 calls were stopped" in text
+    assert "0.51" in text and "1,500" in text and "total" in text and "1 calls were stopped" in text and "1 calls have no price" in text
+    table = views.rounds_cost(s.store.by_round(), s.store.read("rounds")).splitlines()
+    assert table[0].split()[:3] == ["round", "minutes", "meta"] and table[-1].split()[0] == "1" and len(table) == 3
+    assert abs(float(table[-1].split()[-2]) - s.store.spent()["usd"]) < 0.01          # the run's USD so far
+
+
+def test_a_resumed_call_is_charged_for_itself():
+    """total_cost_usd counts the whole conversation; the ledger must count each call once."""
+    final = {"total_cost_usd": 0.47, "usage": {"output_tokens": 1e6},
+             "model_usage_since_last_result": {"claude-x": {"costUSD": 0.07}}}
+    prices = {"claude-x": {"input": 0, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "output": 10}}
+    assert this_call(final, True, ["claude-x"], prices) == 0.07
+    del final["model_usage_since_last_result"]
+    assert this_call(final, False, ["claude-x"], prices) == 0.47 and this_call(final, True, ["claude-x"], prices) == 10
+
+
+def test_price_of_a_call_cut_short():
+    """List prices per million tokens; a cache write without a split counts as Claude Code's one-hour cache."""
+    prices = {"claude-x": {"input": 2, "cache_write_5m": 2.5, "cache_write_1h": 4, "cache_read": 0.1, "output": 10}}
+    u = {"input_tokens": 1e6, "cache_creation_input_tokens": 2e6, "cache_creation": {"ephemeral_5m_input_tokens": 1e6},
+         "cache_read_input_tokens": 1e6, "output_tokens": 1e6}
+    assert abs(price([("claude-x-20261201", u)], prices) - (2 + 2.5 + 4 + 0.1 + 10)) < 1e-9
+    assert price([("claude-y", u)], prices) is None and price([], prices) == 0
     assert views.costs({}, 0).startswith("agent")
 
 
@@ -236,6 +265,77 @@ def test_meta_agent_steers_the_round(setup):
     assert "algorithm" in seen["inbox/activity.csv"] and "2,problem,0,0,0,0,,0,0,,,paused" in seen["inbox/activity.csv"]
 
 
+def test_each_agent_keeps_one_conversation_over_rounds(setup):
+    """A side writes, repairs and reflects in the conversation of its earlier rounds, as the Meta-Agent plans in its own:
+    the whole task once, then only what is new."""
+    make, agents = setup
+    s = make()
+    play_round(s)
+    start = len(agents.conversations)
+    for _ in range(3):
+        play_round(s)
+    by_role = {}
+    for role, head, session in agents.conversations[start:]:
+        by_role.setdefault(role, set()).add(session)
+    assert {("algorithm_generator", "# Repair"), ("algorithm_generator", "# After the match of round 3")} <= \
+        {(role, head) for role, head, _ in agents.conversations[start:]}
+    assert all(len(v) == 1 for v in by_role.values()) and len(set.union(*by_role.values())) == len(by_role) == 3
+    assert set.union(*by_role.values()) <= agents.kept
+    for side in ("problem", "algorithm"):
+        first, *later = [c["task"] for c in agents.seen[f"{side}_generator"] if c["task"].startswith("# Round")]
+        assert "## Read" in first and later and all("## Read" not in x and "as before" in x for x in later)
+
+
+@pytest.mark.parametrize("who", ["meta", "problem", "algorithm"])
+def test_an_agent_hands_over_when_its_context_is_full(setup, who):
+    """Once its context reaches its limit, an agent writes a handover in its next plan or reflection; a new conversation
+    then starts from it with the whole task. The others go on."""
+    make, agents = setup
+    s = make()
+    role = "meta" if who == "meta" else f"{who}_generator"
+    play_round(s)
+    play_round(s)
+    session, others = s._session(s._home(who)), {s._session(s._home(w)) for w in ("meta", "problem", "algorithm") if w != who}
+    agents.context = lambda r: s.cfg["agents"][role]["handover_tokens"] if r.startswith(role) else 10
+    rec = {}
+    for _ in range(2):
+        rec = play_round(s)
+        if who in rec.get("handovers", []):
+            break
+    assert rec.get("handovers") == [who] and session not in agents.kept and others <= agents.kept
+    asked = [c["task"] for c in agents.seen[role] if "## Hand over" in c["task"]]
+    assert len(asked) == 1 and asked[0].startswith("# Round" if who == "meta" else "# After the match")
+    assert (s._home(who) / "kb" / "handover.md").exists()
+    agents.context = 10
+    play_round(s)
+    task = next(c["task"] for c in agents.seen[role] if c["task"].startswith("# Round") and "## Read" in c["task"] and
+                "handed over to you in kb/handover.md" in c["task"])
+    assert "## Hand over" not in task and s._session(s._home(who)) != session
+
+
+def test_a_restore_brings_the_conversations_back(setup):
+    """What an interrupted stage added to a conversation, or a conversation it started, is gone after a restore: the
+    repeated stage goes on from the last commit."""
+    make, agents = setup
+    s = make()
+    play_round(s)
+    play_round(s)
+    meta = s._session(s.meta)
+    before = dict(agents.turns)
+    agents.turns[meta] += 3
+    s.store.restore()
+    s.load()
+    assert agents.turns == before
+    s.state["conversations"]["problem"] = s._conversation()             # a new one, not yet in a commit
+    s.store.save_state(s.state)
+    s.store.commit("a new conversation")
+    s._keep_sessions()
+    agents.kept.add(s._session(s.side["problem"]))
+    s.store.restore()
+    s.load()
+    assert s._session(s.side["problem"]) not in agents.kept and meta in agents.kept
+
+
 def test_meta_agent_is_sent_back_once(setup):
     """It may not skip the verdicts or a check that is due; what it has saved stays."""
     make, agents = setup
@@ -246,6 +346,7 @@ def test_meta_agent_is_sent_back_once(setup):
     rec = play_round(s)
     first, second = agents.seen["meta"][calls:]
     assert second["task"].startswith("# You stopped") and "due for I-001" in second["task"] and "verdicts on" in second["task"]
+    assert "This was the task" not in second["task"]                     # it goes on in the same conversation
     assert "outbox/plan.json" in second and "meta_again" in rec["agents"]
     fair = [{"id": i, "legitimate": True, "reason": "x"} for side in s.lib for i, c in s.lib[side].cards.items() if i not in s.state["judged"]]
     agents.verdicts, agents.plan = fair, {"issues": [{"id": "I-001", "status": "solved", "result": "yes"}]}
@@ -302,7 +403,7 @@ def test_the_problem_side_defines_a_type(setup):
     assert "SC.WCT Weighted completion times on one machine: one sequence, cost depends on position. NEW TO YOU." in task
     assert "inbox/types/SC.WCT.rules.py" in files and "solver.py" not in files and "simple.py" not in files
     assert ",0,0,0," in results["answer"] and rec["new_entries"]["problem"] and rec["new_entries"]["algorithm"]
-    meta = agents.seen["meta"][-1]
+    meta = last_plan(agents)
     assert "(defines the type SC.WCT)" in meta["task"] and meta["inbox/from_problem_side.md"] == "a new kind of problem"
     assert {r["evaluation"] for r in s.rows if r["round"] == 2 and r["gap"] == 0} >= {"2", "3"}
 
@@ -418,7 +519,7 @@ def test_experiments_and_reviews(setup):
     assert not rec["review"] and "review round" not in agents.seen["meta"][-1]["task"]
     agents.experiments, agents.plan = [], {}
     rec = play_round(s)
-    seen = agents.seen["meta"][-1]
+    seen = last_plan(agents)
     assert rec["review"] and s.state["last_review"] == 2 and "This is a review round" in seen["task"]
     assert "does the seed hold?" in seen["inbox/experiments.csv"] and "meta" in rec["agents"]
     assert not play_round(s)["review"]
@@ -540,7 +641,7 @@ def test_cut_short_call_keeps_its_tokens(tmp_path):
     f = tmp_path / "t.jsonl"
     part = {"type": "assistant", "message": {"id": "m1", "model": "x", "usage": {"input_tokens": 5, "output_tokens": 7}}}
     f.write_text("\n".join(map(json.dumps, (part, part))) + "\n{cut")
-    final, tokens, models = read_transcript(f)
+    final, tokens, models, _ = read_transcript(f)
     assert final is None and tokens["output_tokens"] == 7 and models == ["x"]
 
 
@@ -625,6 +726,45 @@ def test_a_lost_connection_is_not_a_failed_job(monkeypatch, reachable, error):
     monkeypatch.setattr("seos.transport.time", type("T", (), {"time": lambda: next(clock), "sleep": lambda s: time.sleep(0.05)}))
     with pytest.raises(error):
         s._wait("1", "d", 60 * 40, 0)
+
+
+class Cluster:
+    """A job that leaves the queue at minute 2, as Slurm reports it in sacct; its result file shows up on the login node
+    `late` seconds after that, and only to a look that lists the folder first. The clock moves only while the poller sleeps."""
+
+    def __init__(self, monkeypatch, s, ended="COMPLETED", late=40, result=True):
+        self.now, self.looks = 0.0, []
+        clock = type("T", (), {"time": lambda: self.now, "sleep": lambda t: setattr(self, "now", self.now + t)})
+        monkeypatch.setattr("seos.transport.time", clock)
+        monkeypatch.setattr(s, "ssh", self.ssh)
+        self.ended, self.late, self.result = ended, late, result
+
+    def ssh(self, command, **_):
+        if command.startswith("sacct"):
+            return self.ended.encode() + b"\n"
+        if "result.json.gz" in command and "log.txt" not in command:
+            self.looks.append(command)
+            if self.result and self.now >= 120 + self.late and command.startswith("ls "):
+                return gzip.compress(b'{"runs": []}')
+            return b"" if self.now >= 120 else b"RUNNING" if "squeue" in command else b""
+        return b"worker log"
+
+
+def test_a_result_the_login_node_sees_late_is_still_collected(monkeypatch):
+    s = Slurm("x", {"host": "nowhere"})
+    c = Cluster(monkeypatch, s, late=50)
+    assert s._wait("1", "d", 3600, 30) == {"runs": []}
+    assert all(x.startswith("ls d ") for x in c.looks)               # the folder is reread before each look
+
+
+@pytest.mark.parametrize("ended,most", [("OUT_OF_MEMORY", 200), ("COMPLETED", 400)])
+def test_a_job_without_a_result_fails(monkeypatch, ended, most):
+    """At once if Slurm says the job broke off, otherwise once result_wait_s has passed without the file."""
+    s = Slurm("x", {"host": "nowhere", "result_wait_s": 120})
+    c = Cluster(monkeypatch, s, ended=ended, result=False)
+    with pytest.raises(JobFailed, match=f"{ended}.*worker log"):
+        s._wait("1", "d", 3600, 30)
+    assert c.now <= most
 
 
 def test_login_node_is_never_used_for_work():

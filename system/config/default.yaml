@@ -23,10 +23,17 @@ minutes:                       # fixed shares of the round
   match_longest: 12            # a match never takes longer
   reflect: 4                   # for each side to record what the match taught it
 
-agents:                        # max_usd: spending cap per call
-  meta:                {model: claude-sonnet-5-5, effort: high, max_usd: 4}
-  problem_generator:   {model: claude-sonnet-5-5, effort: high, max_usd: 4}
-  algorithm_generator: {model: claude-sonnet-5-5, effort: high, max_usd: 3}
+agents:                        # max_usd: spending cap per call, raised by what a call rereads of a long conversation
+                               # handover_tokens: each agent goes on in one conversation over many rounds; once its context
+                               # reaches this, it writes kb/handover.md and a new conversation takes over (the model's window is 1M)
+  meta:                {model: claude-sonnet-5-5, effort: high, max_usd: 4, handover_tokens: 800000}
+  problem_generator:   {model: claude-sonnet-5-5, effort: high, max_usd: 4, handover_tokens: 400000}
+  algorithm_generator: {model: claude-sonnet-5-5, effort: high, max_usd: 3, handover_tokens: 400000}
+  prices:              # USD per million tokens, for calls stopped before Claude Code reports their cost
+                       # (platform.claude.com/docs/en/about-claude/pricing, December 2026)
+    claude-sonnet-5-5: {input: 2, cache_write_5m: 2.5, cache_write_1h: 4, cache_read: 0.10, output: 10}
+    claude-opus-5-5:   {input: 4, cache_write_5m: 5, cache_write_1h: 8, cache_read: 0.20, output: 20}
+    claude-haiku-5-5:  {input: 0.10, cache_write_5m: 0.125, cache_write_1h: 0.20, cache_read: 0.01, output: 0.50}   # prompts up to 100k tokens
 
 governance:
   review_every: 10             # rounds at most between two reviews; the Meta-Agent may ask sooner
@@ -70,6 +77,7 @@ hpc:
   mem_gb: 80                   # 4 GB for each of 16 runs, and the trusted side
   poll_s: 30
   queue_allowance_s: 300
+  result_wait_s: 120            # NFS: the login node may see a result file a compute node wrote up to a minute late
 
 # Read-only folders the problem side may read while it writes: problems to learn from, combine or pose in its own words.
 # Paths are relative to system/; a folder that does not exist is left out. The data stay outside git (licences, size).

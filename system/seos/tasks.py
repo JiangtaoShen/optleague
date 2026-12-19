@@ -41,17 +41,16 @@ gap in units of the gap of the type's first algorithm on the same instance: 0 = 
 first algorithm."""
 
 
-def knowledge(kb, limit, code=False, others="Nobody else reads it or tidies it."):
+def knowledge(kb, limit, code=False, others="Nobody else reads it or tidies it.", memory=None):
     (files, size), changed = kb
     over = " You are over it: make room first." if size > limit else ""
     entries = """
 Your entries may import Python modules you keep there: kb/tools/ls.py is `from tools import ls` or `import tools.ls`, under the
 same rules as entry code. When an entry is accepted, the modules it imports are copied into it, so later changes to kb/ do
 not change it; the other side sees them with its code.""" if code else ""
-    kept = "your library and your archive" if code else "your issues and the tables in inbox/"
+    memory = memory or MEMORY.format(kept="your library and your archive" if code else "your issues and the tables in inbox/")
     return f"""## Your own space
-kb/ is yours: notes, code, data, tools, in whatever form and order you choose. You start every round without memory of the
-last: what is not here or in {kept} is lost. {others} It holds {files} file{'' if files == 1 else 's'}, {size / 1e6:.1f} MB; the limit is {limit / 1e6:.0f} MB.{over}
+kb/ is yours: notes, code, data, tools, in whatever form and order you choose. {memory} {others} It holds {files} file{'' if files == 1 else 's'}, {size / 1e6:.1f} MB; the limit is {limit / 1e6:.0f} MB.{over}
 Since your last round: {'; '.join(changed) or 'no change'}.
 To delete a file, write it empty. What you empty or cut to less than half is kept in attic/, as it was.{entries}"""
 
@@ -60,7 +59,31 @@ def sections(side):
     return ", ".join(f'"## {h}"' for h in README_HEADINGS[side])
 
 
-def meta(t, cfg, libraries, to_judge, publishable, state, review, experiments, minutes, notes, changed):
+MEMORY = """Your conversation goes on from round to round until its context is nearly full; then a new
+one takes over, which knows only what is here and in {kept}."""
+META_MEMORY = MEMORY.format(kept="your issues and the tables in inbox/")
+HEIR = "\nAn earlier conversation of yours handed over to you in kb/handover.md."
+
+
+def handing_over(context, window, besides, who):
+    return f"""
+## Hand over
+Your conversation is nearly full ({context:,} of {window:,} tokens): after this round a new one takes over, which knows
+nothing of it. Besides {besides}, write kb/handover.md for it: what you are pursuing and why, what you have learned about
+{who} and about your own means, and what you would do next.
+"""
+
+
+def kb_line(notes, changed, limit):
+    files, size = notes
+    over = " You are over the limit: make room first." if size > limit else ""
+    return f"""kb/: {files} file{'' if files == 1 else 's'}, {size / 1e6:.1f} MB of {limit / 1e6:.0f} MB.{over} Since your last round: {'; '.join(changed) or 'no change'}."""
+
+
+def meta(t, cfg, libraries, to_judge, publishable, state, review, experiments, minutes, notes, changed, resumed=False,
+         handover=None, heir=False):
+    """The whole task when a conversation starts; while it goes on, only what is new in this round.
+    handover: (context, window) when this is the conversation's last round; heir: a conversation handed over to this one."""
     low_high = {k: f"{lo} to {hi}" for k, (_, lo, hi) in cfg["plan"].items()}
     gov, exp = cfg["governance"], cfg["experiment"]
     due = [i["id"] for i in state["issues"]["open"] if i["check_round"] <= t]
@@ -74,9 +97,29 @@ Step back from the last round and look at the whole run. You have more time and 
 - Go through all your issues. Which actions worked, which did not, and what did you overlook?
 - Which of your habits should change? Put the answer into kb/.
 """ if review else ""
+    due_text = f'Issues due for a check now: {due}. Say for each whether the action worked, with numbers.' if due else 'No issue is due for a check.'
+    last = handing_over(*handover, "your plan", "the two sides") if handover else ""
+    if resumed:
+        return f"""# Round {t}: {'review and ' if review else ''}plan
+
+You have {minutes:.0f} minutes and {experiments} experiments. inbox/ and the libraries are updated for this round and outbox/ is
+empty; files, formats and limits are as before.
+{step_back}
+## Diagnose and follow up
+{due_text}
+
+## Judge
+Not judged yet: {to_judge or 'none this round'}. Give a verdict for each one you have read.
+
+## Write
+outbox/plan.json, outbox/to_problem_side.md and outbox/to_algorithm_side.md, as before. publish only from
+{publishable or 'none this round'}; the last review was round {state['last_review']}.
+{last}
+{kb_line(notes, changed, cfg['kb_max_bytes'])}
+"""
     return f"""# Round {t}: {'review and ' if review else ''}plan
 
-You have {minutes:.0f} minutes and {experiments} experiments.
+You have {minutes:.0f} minutes and {experiments} experiments.{HEIR if heir else ''}
 {step_back}
 ## Read
 - inbox/issues.yaml: your own list of open problems, with what you expected and when to check; the latest closed ones too
@@ -98,8 +141,8 @@ Both sides change every round, so a rising or falling gap in history.csv is not 
 
 {REFERENCES}
 
-## Diagnose, test, follow up
-{f'Issues due for a check now: {due}. Say for each whether the action worked, with numbers.' if due else 'No issue is due for a check.'}
+## Diagnose and follow up
+{due_text}
 The experiment tool plays up to {exp['max_entries']} problems against up to {exp['max_entries']} algorithms, with up to {exp['instances']} instances per problem
 and {exp['max_runs']} runs in all.
 
@@ -146,8 +189,8 @@ The whole round must end within {cfg['round_minutes']} minutes, your own time in
 
 outbox/to_problem_side.md and outbox/to_algorithm_side.md: your reading of the results for each side, at most 40 lines
 each. Raw scores are attached by code.
-
-{knowledge((notes, changed), cfg['kb_max_bytes'])}
+{last}
+{knowledge((notes, changed), cfg['kb_max_bytes'], memory=META_MEMORY)}
 """
 
 
@@ -156,8 +199,7 @@ def unfinished(missing, minutes):
 
 Still missing: {'; '.join(missing)}.
 Do that now, then bring outbox/plan.json up to date: it is as you left it, and everything in it still counts. You have
-about {minutes:.0f} minutes. This was the task:
-
+about {minutes:.0f} minutes.
 """
 
 
@@ -218,32 +260,39 @@ def waiting_list(waiting):
                      for c, title, structure, answered, entries in waiting) or "- none"
 
 
-def generator(side, t, plan, cfg, notes, minutes, waiting, shelf=()):
+def generator(side, t, plan, cfg, notes, minutes, waiting, shelf=(), resumed=False, heir=False):
+    """The whole task when a conversation starts; while it goes on, only what is new in this round.
+    heir: a conversation handed over to this one."""
     problem, new_types = side == "problem", cfg["new_types"]
     tier = ", tier (fast | standard | extended = 0.1x, 1x, 10x the standard time limit; extended not in a type of your own)" if problem else ""
     asked = "\n".join(f"{n}. {as_league(r)}" for n, r in enumerate(plan["requests"][side], 1))
-    if problem:
-        start = f"""You decide what to pose{'' if new_types else ', within the types in inbox/types.csv'}. A variation that only changes
-numbers teaches nobody anything. Look at types.csv before you start: which types only seem solved, and which structures has
-nobody posed?"""
-    else:
-        start = f"""These problems were fielded last. You decide which of them to answer and how; you may also improve on any other type in
+    fielded = f"""These problems were fielded last. You decide which of them to answer and how; you may also improve on any other type in
 inbox/types.csv.
-{waiting_list(waiting)}
+{waiting_list(waiting)}"""
+    if resumed:
+        return f"""# Round {t}: write your entries
+{'' if problem else chr(10) + fielded + chr(10)}
+## What the league asks of you
+{asked + chr(10) + "Answer in outbox/replies.json, as before." if asked else 'Nothing in particular this round.'}
 
-Work like someone who has designed algorithms for many problems:
-1. Read the statement and name the structure: what is decided, what constrains it, what makes an instance hard, and how the
-   effect of a small change of a solution can be computed without computing everything again.
-2. Ask where you have met that structure before, in whatever type. Search kb/, your archive and your whole library for it,
-   not only what concerns the same type: a routing algorithm may hold the idea a scheduling problem needs.
-3. Note at least two designs that differ in kind, not in parameters, and try them against each other. Improving the latest entry
-   is one way among several: if the last versions gained little, the design itself is the limit.
-A good solver keeps improving until its time is used up. Your entries also meet older problems drawn at random, next to the
-first algorithm of the type, and the problem side may bring back any old problem, easy ones too: one that only answers the
-last problems gains nothing there."""
+You have {minutes:.0f} minutes, {plan['trials']} trials and {cfg['bench']['per_round']} benches, and you may field 1 to {plan[f'{side}_roster']} entries.
+inbox/ is updated for this round and outbox/ is empty; files, formats and limits are as before.
+
+{kb_line(*notes, cfg['kb_max_bytes'])}
+"""
+    if problem:
+        start = f"You decide what to pose{'' if new_types else ', within the types in inbox/types.csv'}."
+    else:
+        start = f"""{fielded}
+
+Before you design, look for the problem's structure in kb/, your archive and your whole library, in every type: a routing
+algorithm may hold the idea a scheduling problem needs. If the last versions of an entry gained little, the design itself is
+the limit: try one that differs in kind, not in parameters.
+Your entries also meet older problems drawn at random, next to the first algorithm of the type, and the problem side may
+bring back any old problem, easy ones too: one that only answers the last problems gains nothing there."""
     meets = "new problems meet the latest algorithms" if problem else "new algorithms meet the latest problems"
     return f"""# Round {t}: write your entries
-
+{HEIR if heir else ''}
 {start}
 
 ## What the league asks of you
@@ -271,8 +320,7 @@ what is saved counts, so save each entry and an updated outbox/roster.json as so
 
 ## Test
 You may ask for {plan['trials']} trials with the trial tool, of 1 to {cfg['trial']['max_entries']} entries on {cfg['trial']['instances']} fresh instances each.
-A first version is rarely right: test it, find out why it does not do what you expected, improve it and test again. Do not
-field a draft that did worse than what you already have. Problems of tier extended are tried with the standard time limit.
+Do not field a draft that did worse than what you already have. Problems of tier extended are tried with the standard time limit.
 Trials are not scores: the match uses new instances, so a change that only suits the trial is worthless.
 With the bench tool you may run {cfg['bench']['per_round']} scripts of your own from kb/ or outbox/ on the cluster: to test a tool before entries
 rely on it, to time a piece of code, or to see what a generator makes.
@@ -311,17 +359,18 @@ LKH = """ In RT.TSP a problem is only scored if LKH finishes, within 240 s in a 
 in a trial, which 2000 badly clustered points can exceed."""
 
 
-def reflect(t, minutes):
+def reflect(t, minutes, handover=None):
+    """handover: (context, window) when this is the conversation's last round."""
     return f"""# After the match of round {t}
 
 The match of this round is over. inbox/results.csv has the results in the types you played, one line per pair of entries;
-inbox/opponent/ has the other side's entries of this round, with code. You have about {minutes:.0f} minutes to record what the
-round taught you, while it is fresh:
+inbox/opponent/ has the other side's entries of this round, with code; yours are in library/ under the IDs in
+results.csv. You have about {minutes:.0f} minutes to record what the round taught you:
 - outbox/archive/<type>.md, e.g. outbox/archive/RT.TSP.md, for each type you have something to record about: what you tried,
   how it did and why, what to try next. It is added to archive/<type>.md, which keeps every round's record of that type and
   cannot be changed later. Code adds the round and the scores of your entries.
 - kb/: what holds beyond one type, such as methods, principles and tools. Change it as you see fit.
-"""
+{handing_over(*handover, "these records", "the other side") if handover else ""}"""
 
 
 def repair(failed, minutes):

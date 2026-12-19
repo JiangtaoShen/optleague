@@ -11,6 +11,7 @@ import pathlib
 import random
 import secrets
 import time
+import uuid
 
 from . import governance, ids, kb, lint, outbox, tasks, views
 from .agents import AgentsUnavailable
@@ -23,8 +24,10 @@ from .transport import ClusterUnavailable, JobFailed
 from .trial import SEED_BELOW, BenchDesk, ExperimentDesk, TrialDesk
 
 log = logging.getLogger("seos")
-FORMAT = 5                      # of the state; a run of another format cannot be continued
+FORMAT = 6                      # of the state; a run of another format cannot be continued
 STAGES = ("plan", "write", "admit", "play", "reflect")
+AGENTS = ("meta", *SIDES)       # each in its own folder, with its own conversation
+SESSIONS = "sessions"           # in the run's folder: the conversations as of the last commit
 RETRY_AGENT_S = 30
 LEAST_JOB_S = 100
 LIST_LIMIT = 20                 # entries of one kind listed in a task
@@ -55,6 +58,9 @@ class System:
         self.lib = {s: Library(self.side[s] / "library", s) for s in SIDES}
         self.types = Catalogue(self.lib["problem"].root)
         self.state, self.rows = self.store.load_state(), self.store.read("results")
+        self._ended = []                                          # conversations to remove once the stage is committed
+        if self.state and self.agents.label_of(self.store.path / SESSIONS) == self._label():
+            self.agents.put_back(self._sessions(), self.store.path / SESSIONS)   # as they were at the last commit
 
     # ---------- life of a run ----------
     def seed(self, seeds_dir):
@@ -79,9 +85,11 @@ class System:
             "feedback": {s: {"not_accepted": []} for s in SIDES}, "rounds_without_scores": 0, "standards": {},
             "kb_seen": {},                                       # per agent, its kb/ {path: bytes} when its last round began
             "elapsed_s": 0.0, "snapshots_until_s": 0.0,
+            "conversations": {who: self._conversation() for who in AGENTS},
             "judged": [i for s in SIDES for i in self.lib[s].cards]}             # seeds are ours
         self.store.save_state(self.state)
         self.store.commit("seeded")
+        self._keep_sessions()
 
     @staticmethod
     def _new_round(t):
@@ -99,20 +107,25 @@ class System:
         s["record"]["seconds"][stage] = round(took, 1)
         s["used_s"] += took
         s["elapsed_s"] += took
-        tags = []
+        tags, round_s = [], sum(s["record"]["seconds"].values())
         if stage == STAGES[-1]:
             tags = self._close_round()
         else:
             s["stage"] = STAGES[STAGES.index(stage) + 1]
         self.store.save_state(s)
         self.store.commit(f"round {t}: {stage}", tags)
+        self._keep_sessions()
+        for session in self._ended:
+            self.agents.forget(session)
+        self._ended = []
         if stage == STAGES[-1]:
             self.store.pack(before=t + 1)
         log.info("round %d: %s done in %.1f min", t, stage, took / 60)
         paid = self.store.costs(t) if stage == STAGES[-1] else {}
         if paid:
-            log.info("round %d cost $%.2f (%s); the run so far $%.2f", t, sum(a["usd"] for a in paid.values()),
-                     ", ".join(f"{name} {a['usd']:.2f}" for name, a in paid.items()), self.store.spent()["usd"])
+            log.info("round %d: %.1f min, $%.2f (%s); the run so far $%.2f in %.1f hours", t, round_s / 60,
+                     sum(a["usd"] for a in paid.values()), ", ".join(f"{name} {a['usd']:.2f}" for name, a in paid.items()),
+                     self.store.spent()["usd"], s["elapsed_s"] / 3600)
 
     def _close_round(self):
         """Evidence, indexes and records of a finished round; returns the tags for its commit."""
@@ -189,16 +202,61 @@ class System:
     def _lib_of(self, entry_id):
         return self.lib["problem" if entry_id.startswith("PRB") else "algorithm"]
 
+    # ---------- the agents' conversations ----------
+    @staticmethod
+    def _conversation(heir=False):
+        return {"id": str(uuid.uuid4()), "context": 0, "window": 0, "heir": heir}
+
+    def _home(self, who):
+        return self.meta if who == "meta" else self.side[who]
+
+    def _who(self, cwd):
+        return next(who for who in AGENTS if pathlib.Path(cwd).resolve() == self._home(who).resolve())
+
+    def _session(self, cwd):
+        """The conversation of the agent working in cwd; a fork of the run, elsewhere, has other ones."""
+        c = self.state["conversations"][self._who(cwd)]
+        return str(uuid.uuid5(uuid.UUID(c["id"]), str(pathlib.Path(cwd).resolve())))
+
+    def _sessions(self):
+        return [self._session(self._home(who)) for who in AGENTS]
+
+    def _label(self):
+        return f"round {self.state['round']}: {self.state['stage']}"
+
+    def _keep_sessions(self):
+        """After each commit: the conversations as they are, so that a restore can bring them back with world/."""
+        self.agents.keep(self._sessions(), self.store.path / SESSIONS, self._label())
+
+    def _due(self, who):
+        """(context, window) if the agent's conversation goes on and has reached its limit: it hands over in this round."""
+        c, role = self.state["conversations"][who], "meta" if who == "meta" else f"{who}_generator"
+        if c["context"] >= self.cfg["agents"][role]["handover_tokens"] and self.agents.has_session(self._session(self._home(who))):
+            return c["context"], c["window"] or c["context"]
+        return None
+
+    def _renew(self, who, heir):
+        """The agent's next call starts a new conversation; the old one is removed once the stage is committed.
+        heir: the old one handed over in kb/handover.md."""
+        self._ended.append(self._session(self._home(who)))
+        self.state["conversations"][who] = self._conversation(heir)
+        if heir:
+            self.state["record"].setdefault("handovers", []).append(who)
+
     def call(self, role, cwd, task, until, name=None, **options):
-        """One agent call with its prompts, transcript and cost on record. No answer: it is tried again, and once
-        more if the service answers a simple question. If it still fails, the fault lies in this call, not in the
-        service: it counts as cut short, and the round goes on."""
+        """One agent call with its prompts, transcript and cost on record. Later calls of the same agent in a round
+        continue its conversation. No answer: it is tried again, and once more if the service answers a simple
+        question. If it still fails, the fault lies in this call, not in the service: it counts as cut short, and the
+        round goes on."""
         t, name = self.state["round"], name or role
         for attempt in (1, 2, 3):
-            d = self.store.open_call(t, name)
-            res = self.agents.call(role, cwd, task, d, max(30, until - time.time()), **options)
-            info = {"status": res.status, "seconds": res.seconds, "usd": res.usd, "tokens": res.tokens, "models": res.models,
-                    "cost_complete": res.cost_complete, "error": res.error}
+            d, session, c = self.store.open_call(t, name), self._session(cwd), self.state["conversations"][self._who(cwd)]
+            res = self.agents.call(role, cwd, task, d, max(30, until - time.time()), session=session,
+                                   context=c["context"] if self.agents.has_session(session) else 0, **options)
+            if res.context:
+                c["context"], c["window"] = res.context, res.window
+            info = {"status": res.status, "seconds": res.seconds, "usd": res.usd, "estimated": res.estimated, "tokens": res.tokens,
+                    "models": res.models, "cost_complete": res.cost_complete, "context": res.context, "error": res.error}
             self.store.close_call(t, d, info)
             log.info("%s: %s, %.0f s, $%.3f %s", name, res.status, res.seconds, res.usd, res.error)
             if res.status != "unavailable":
@@ -307,14 +365,21 @@ class System:
         minutes = self.cfg["minutes"]["review" if review else "meta"]
         end, allowed = time.time() + minutes * 60, self.cfg["experiment"]["per_review" if review else "per_round"]
         desk = ExperimentDesk(self, t, allowed, end)
+        resumed, handover = self.agents.has_session(self._session(self.meta)), self._due("meta")
         task = tasks.meta(t, self.cfg, {side: self.lib[side].root.as_posix() for side in SIDES},
                           [f"{i} (defines the type {ids.class_of(i)})" if self._defines(i) else i for i in to_judge], publishable,
-                          s, review, allowed, minutes, notes, changed)
+                          s, review, allowed, minutes, notes, changed, resumed=resumed, handover=handover,
+                          heir=s["conversations"]["meta"]["heir"])
         options = {"readable": [self.lib[side].root for side in SIDES], "tool": {"experiment": desk}}
         self.call("meta", self.meta, task, end, **options)
         missing = self._left_undone(out, to_judge)
         if missing and end - time.time() > 60:                   # once; what is missing then waits for the next round
-            self.call("meta", self.meta, tasks.unfinished(missing, (end - time.time()) / 60) + task, end, name="meta_again", **options)
+            again = tasks.unfinished(missing, (end - time.time()) / 60)
+            if not self.agents.has_session(self._session(self.meta)):        # the first call never got going
+                again += "\nThis was the task:\n\n" + task
+            self.call("meta", self.meta, again, end, name="meta_again", **options)
+        if handover:                                             # the next round starts a new conversation
+            self._renew("meta", heir=True)
         self._space_after(self.meta, before)
         if desk.done:
             self.store.record("experiments", t, desk.done)
@@ -404,11 +469,15 @@ class System:
             "illegitimate": [{"id": v["id"], "reason": tasks.as_league(v["reason"])} for v in s["record"]["verdicts"] if not v["legitimate"]]}
         if any(feedback.values()):
             write_yaml(d / "inbox" / "feedback.yaml", {k: v for k, v in feedback.items() if v})
+        c = s["conversations"][side]
+        if c["window"] and c["context"] > 0.8 * c["window"]:     # it should have handed over in a reflection by now
+            self._renew(side, heir=False)
+        resumed = self.agents.has_session(self._session(d))
         before, notes, changed = self._space_before(side, d)
         desk, bench = TrialDesk(self, side, s["round"], opponents, s["plan"]["trials"], end), BenchDesk(self, side, s["round"], end)
         shelf = self.shelf() if side == "problem" else []
         self.call(f"{side}_generator", d, tasks.generator(side, s["round"], s["plan"], self.cfg, (notes, changed), (end - time.time()) / 60,
-                                                          self._waiting(), shelf),
+                                                          self._waiting(), shelf, resumed=resumed, heir=s["conversations"][side]["heir"]),
                   end, tool={"trial": desk, "bench": bench}, readable=[p for p, _ in shelf])
         self._space_after(d, before)
         s["record"]["trials"][side] = desk.used
@@ -549,7 +618,7 @@ class System:
 
     # ---------- stage 5: each side looks back on the match ----------
     def _reflect(self):
-        """While the results are fresh, each side whose entries played records what the round taught it."""
+        """Each side whose entries played records what the round taught it, in the conversation it wrote them in."""
         s, t = self.state, self.state["round"]
         rows = [r for r in self.rows if r["round"] == t]
         end = min(time.time() + self.cfg["minutes"]["reflect"] * 60, self.deadline)
@@ -571,8 +640,10 @@ class System:
         for i in s["rosters"][other]:
             if ids.class_of(i) in classes:
                 self.lib[other].export(i, d / "inbox" / "opponent")
-        before = kb.snapshot(d / "kb")
-        self.call(f"{side}_generator", d, tasks.reflect(t, (end - time.time()) / 60), end, name=f"{side}_reflect")
+        before, handover = kb.snapshot(d / "kb"), self._due(side)
+        self.call(f"{side}_generator", d, tasks.reflect(t, (end - time.time()) / 60, handover), end, name=f"{side}_reflect")
+        if handover:
+            self._renew(side, heir=True)
         self._space_after(d, before)
         facts = {}
         for i, e in sorted(views.evidence(rows, side, other).items()):

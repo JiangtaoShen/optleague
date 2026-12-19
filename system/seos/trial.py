@@ -20,6 +20,9 @@ from .transport import ClusterUnavailable, JobFailed
 log = logging.getLogger("seos")
 TURNAROUND_S = 100                  # queueing, unpacking and download of one trial
 BENCH_START_S = 40                  # of a bench job, for the sandbox and the import of the script
+BROKE_OFF = {"OUT_OF_MEMORY": "the job as a whole ran out of memory",            # what the code in it may have caused
+             "TIMEOUT": "the job as a whole ran past its time limit",
+             "FAILED": "the worker that runs the entries stopped with an error"}
 MAX_REQUESTS = 30                   # including those refused before anything ran
 PLURAL = {"trial": "trials", "bench": "benches", "experiment": "experiments"}
 SEED_BELOW = 2**31                  # for generate(seed) everywhere; numpy's older generators refuse larger seeds
@@ -55,7 +58,12 @@ class Desk:
             text = "Not run, and not counted: the cluster does not answer."
         except JobFailed as e:
             log.warning("%s failed: %s", self.kind, e)
-            text = f"The {self.kind} job broke down without a result."
+            if e.state in BROKE_OFF:
+                text = f"The {self.kind} job broke off without a result: {BROKE_OFF[e.state]}. It counts as one of your {PLURAL[self.kind]}."
+            else:                                       # the cluster's fault, not the code's
+                with self.lock:
+                    self.used, self.ran_out = self.used - 1, None
+                text = f"Not run to the end, and not counted: the cluster lost the {self.kind} job."
         left = max(0.0, self.end - time.time()) / 60
         return f"{text}\n{PLURAL[self.kind].capitalize()} left: {self.allowed - self.used}. Time left: {left:.1f} minutes."
 

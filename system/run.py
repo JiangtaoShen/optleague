@@ -132,6 +132,8 @@ def main():
         state = store.load_state() or sys.exit(f"there is no run {a.name}")
         print(f"{a.name}: round {state['round']}, {state['elapsed_s'] / 3600:.1f} running hours")
         print(views.costs(store.costs(), state["elapsed_s"] / 3600))
+        print()
+        print(views.rounds_cost(store.by_round(), store.read("rounds")))
         return
     store.path.mkdir(parents=True, exist_ok=True)
     lock = hold(store.path / "lock")

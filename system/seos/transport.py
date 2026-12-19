@@ -17,6 +17,7 @@ from . import children
 log = logging.getLogger("seos")
 PACKAGE = pathlib.Path(__file__).parent
 GZIP = b"\x1f\x8b"
+UNFINISHED = {"FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL", "PREEMPTED", "BOOT_FAIL", "DEADLINE"}   # Slurm: no result to come
 
 
 class ClusterUnavailable(Exception):
@@ -25,8 +26,12 @@ class ClusterUnavailable(Exception):
 
 
 class JobFailed(Exception):
-    """The job ran but gave no result."""
+    """The job ran but gave no result. state: how Slurm says it ended, "" if it did not say."""
     job = None
+
+    def __init__(self, message, state=""):
+        super().__init__(message)
+        self.state = state
 
 
 class Local:
@@ -51,7 +56,7 @@ class Local:
                 subprocess.run([sys.executable, "-m", "seos.worker.main", src, dst], env=env, check=True, timeout=limit_s + 120,
                                **children.group())
             except subprocess.SubprocessError as e:
-                raise JobFailed(str(e)[-500:])
+                raise JobFailed(str(e)[-500:], "TIMEOUT" if isinstance(e, subprocess.TimeoutExpired) else "FAILED")
             with open(dst, encoding="utf-8") as fh:
                 return json.load(fh)
 
@@ -145,14 +150,17 @@ find {self.base}/jobs -mindepth 1 -maxdepth 1 -type d -mtime +2 -exec rm -rf {{}
             raise
 
     def _wait(self, job, d, stop, poll_s):
-        """Looks for the result file at every poll but asks the queue only once a minute."""
-        state, asked, reached = "PENDING", time.time(), True
+        """Looks for the result file at every poll but asks the queue only once a minute. The home folder is NFS: the
+        login node may go on missing a file a compute node has just written, for up to a minute, unless it rereads the
+        folder first. So every look lists the folder, and a job that has left the queue gets result_wait_s more before it
+        counts as failed, unless Slurm says it broke off."""
+        state, asked, reached, left = "PENDING", time.time(), True, None
+        look = f"ls {d} >/dev/null 2>/dev/null; cat {d}/result.json.gz 2>/dev/null || "
         while time.time() < stop:
-            time.sleep(poll_s)
-            ask = time.time() - asked >= 55
+            time.sleep(poll_s if left is None else min(poll_s, 10))
+            ask = left is None and time.time() - asked >= 55
             try:
-                r = self.ssh(f"cat {d}/result.json.gz 2>/dev/null || " + (f"squeue -h -j {job} -o %T" if ask else "cat /dev/null"),
-                             tries=1)
+                r = self.ssh(look + (f"squeue -h -j {job} -o %T" if ask else "cat /dev/null"), tries=1)
                 reached = True
             except ClusterUnavailable:
                 reached = False
@@ -161,11 +169,20 @@ find {self.base}/jobs -mindepth 1 -maxdepth 1 -type d -mtime +2 -exec rm -rf {{}
                 return json.loads(gzip.decompress(r))
             if ask:
                 state, asked = r.decode(errors="replace").strip(), time.time()
-                if not state:                  # left the queue; allow for file-system delay, then give up
-                    time.sleep(5)
-                    r = self.ssh(f"cat {d}/result.json.gz 2>/dev/null || cat {d}/log.txt")
-                    if r[:2] == GZIP:
-                        return json.loads(gzip.decompress(r))
-                    raise JobFailed(f"job {job} ended without a result: {r.decode(errors='replace')[-800:]}")
+                if not state:                  # left the queue: how did it end?
+                    left = time.time()
+                    state = self._ended(job)
+            if left is not None and (time.time() - left >= self.cfg.get("result_wait_s", 120)
+                                     or state in UNFINISHED):
+                tail = self.ssh(f"cat {d}/log.txt 2>/dev/null || cat /dev/null", tries=1).decode(errors="replace")[-800:]
+                raise JobFailed(f"job {job} ended ({state or 'state unknown'}) without a result: {tail}", state)
         raise (JobFailed if reached and state != "PENDING" else ClusterUnavailable)(
             f"job {job} not finished in time, last seen {state}" + ("" if reached else ", cluster out of reach"))
+
+    def _ended(self, job):
+        """Slurm's final state of a job that has left the queue, such as COMPLETED or FAILED; "" if not known yet."""
+        try:
+            out = self.ssh(f"sacct -n -X -P -j {job} -o State", tries=1).decode(errors="replace").split()
+        except ClusterUnavailable:
+            return ""
+        return out[0] if out else ""

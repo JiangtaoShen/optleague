@@ -1,4 +1,8 @@
-"""Agents run locally as headless Claude Code processes confined to one directory each."""
+"""Agents run locally as headless Claude Code processes confined to one directory each.
+
+Each agent goes on in one conversation over many rounds, so it remembers what it did, until its context reaches a limit
+and it hands over in files to a new one. Claude Code must not compact a conversation on its own meanwhile. A call that
+Claude Code could not finish is priced from the tokens it saw."""
 import concurrent.futures as cf
 import contextlib
 import dataclasses
@@ -19,12 +23,15 @@ from .files import write
 log = logging.getLogger("seos")
 TOKENS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 KEEP = {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"}
+REREADS = 60                    # steps of a call that each read the conversation again, for its budget
 
 
 def agent_env():
     """A run started from inside another Claude Code session must not inherit that session's settings."""
     env = {k: v for k, v in os.environ.items() if k in KEEP or not k.startswith(("CLAUDE", "ANTHROPIC_"))}
-    return env | {"MCP_TOOL_TIMEOUT": "900000", "DISABLE_AUTOUPDATER": "1"}     # the version must not change during a run
+    return env | {"MCP_TOOL_TIMEOUT": "900000",
+                  "DISABLE_AUTOUPDATER": "1",          # the version must not change during a run
+                  "DISABLE_AUTO_COMPACT": "1"}         # a conversation ends by handing over in files, never by a summary
 
 
 class AgentsUnavailable(Exception):
@@ -41,6 +48,9 @@ class AgentResult:
     cost_complete: bool = True      # False: stopped from outside, so usd is missing and tokens are a lower bound
     error: str = ""
     read: list = dataclasses.field(default_factory=list)     # paths it opened with Read or searched with Grep
+    estimated: bool = False         # usd computed from the tokens seen, because Claude Code reported none
+    context: int = 0                # tokens in the agent's context at its last step
+    window: int = 0                 # the model's context window
 
 
 @contextlib.contextmanager
@@ -79,8 +89,78 @@ def lab_tool(tools):
         shutil.rmtree(spool, ignore_errors=True)
 
 
+def _projects():
+    return pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR") or pathlib.Path.home() / ".claude") / "projects"
+
+
+def _session_files(session):
+    return [p for p in _projects().glob(f"*/{session}*") if p.name in (session, f"{session}.jsonl")]
+
+
+def has_session(session):
+    """Whether Claude Code kept a conversation with this id, that is, whether a call can resume it."""
+    return any(p.suffix == ".jsonl" for p in _session_files(session))
+
+
+def forget(session):
+    """Removes a finished conversation; every call's transcript stays in the round's archive."""
+    for p in _session_files(session):
+        shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
+
+
+def keep(sessions, folder, label):
+    """A copy of these conversations as they are now, in folder/ under label, which replaces what was there."""
+    folder, root = pathlib.Path(folder), _projects()
+    new = folder.with_name(folder.name + ".new")
+    shutil.rmtree(new, ignore_errors=True)
+    new.mkdir(parents=True)
+    (new / "label.txt").write_text(label)
+    for session in sessions:
+        for p in _session_files(session):
+            to = new / p.relative_to(root)
+            to.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(p, to) if p.is_dir() else shutil.copy2(p, to)
+    shutil.rmtree(folder, ignore_errors=True)
+    new.rename(folder)
+
+
+def label_of(folder):
+    """The label of what keep() last put in folder/, or None."""
+    p = pathlib.Path(folder) / "label.txt"
+    return p.read_text() if p.exists() else None
+
+
+def put_back(sessions, folder):
+    """These conversations as keep() found them: one that did not exist then is removed."""
+    folder, root = pathlib.Path(folder), _projects()
+    for session in sessions:
+        forget(session)
+        for p in folder.glob(f"*/{session}*"):
+            if p.name in (session, f"{session}.jsonl"):
+                to = root / p.relative_to(folder)
+                to.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(p, to) if p.is_dir() else shutil.copy2(p, to)
+
+
+def price(usages, prices):
+    """USD of model messages [(model, usage)] at the list prices per million tokens; None if a model has no price.
+    Claude Code writes its cache for an hour; creation the usage does not split is priced so."""
+    usd = 0.0
+    for model, u in usages:
+        p = next((prices[k] for k in sorted(prices, key=len, reverse=True) if (model or "").startswith(k)), None)
+        if p is None:
+            return None
+        split = u.get("cache_creation") or {}
+        short = split.get("ephemeral_5m_input_tokens") or 0
+        usd += ((u.get("input_tokens") or 0) * p["input"] + short * p["cache_write_5m"]
+                + ((u.get("cache_creation_input_tokens") or 0) - short) * p["cache_write_1h"]
+                + (u.get("cache_read_input_tokens") or 0) * p["cache_read"] + (u.get("output_tokens") or 0) * p["output"]) / 1e6
+    return usd
+
+
 def read_transcript(path):
-    """The final result message, or what can be recovered from a call that was cut short."""
+    """The final result message, or what can be recovered from a call that was cut short; the usage of each model
+    message, with its model."""
     final, usage, models = None, {}, []
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
@@ -93,12 +173,31 @@ def read_transcript(path):
             final = d
         elif d.get("type") == "assistant" and isinstance(d.get("message"), dict):
             m = d["message"]
-            usage[m.get("id")] = m.get("usage") or {}             # repeated for every block of one message
+            usage[m.get("id")] = (m.get("model"), m.get("usage") or {})     # repeated for every block of one message
             models.append(m.get("model"))
+    messages = list(usage.values())
     if final:
         u, models = final.get("usage") or {}, list(final.get("modelUsage") or {}) or models
-        return final, {k: u.get(k, 0) for k in TOKENS}, sorted(set(filter(None, models)))
-    return None, {k: sum(u.get(k) or 0 for u in usage.values()) for k in TOKENS}, sorted(set(filter(None, models)))
+        return final, {k: u.get(k, 0) for k in TOKENS}, sorted(set(filter(None, models))), messages
+    return None, {k: sum(u.get(k) or 0 for _, u in messages) for k in TOKENS}, sorted(set(filter(None, models))), messages
+
+
+def this_call(final, resumed, models, prices):
+    """USD of this call alone: total_cost_usd counts the whole conversation, so a resumed one is priced from what Claude
+    Code reports since its last result, or else from this call's tokens."""
+    since = final.get("model_usage_since_last_result")
+    if isinstance(since, dict) and since:
+        return sum(v.get("costUSD") or 0 for v in since.values() if isinstance(v, dict))
+    if not resumed:
+        return final.get("total_cost_usd") or 0.0
+    return (price([(models[0], final.get("usage") or {})], prices) if len(models) == 1 else None) or 0.0
+
+
+def context_of(final, messages):
+    """Tokens in the context at the last model message, and the size of the model's context window."""
+    last = messages[-1][1] if messages else {}
+    window = max([m.get("contextWindow") or 0 for m in ((final or {}).get("modelUsage") or {}).values()] or [0])
+    return sum(last.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")), window
 
 
 def paths_read(path):
@@ -121,28 +220,41 @@ def paths_read(path):
 
 class ClaudeAgents:
     def __init__(self, cfg, prompts):
+        """cfg: per role its model, effort and spending cap, and `prices`: USD per million tokens per model."""
         self.cfg, self.prompts, self.exe = cfg, pathlib.Path(prompts), shutil.which("claude")
         if not self.exe:
             raise RuntimeError("claude is not on PATH")
         self.version = subprocess.run([self.exe, "--version"], capture_output=True, text=True, env=agent_env(),
                                       stdin=subprocess.DEVNULL).stdout.strip()
 
-    def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), tool=None, system=None):
-        """`tool`: {name from lab_tool.py: the function that answers it}."""
+    has_session, forget, keep, label_of, put_back = map(staticmethod, (has_session, forget, keep, label_of, put_back))
+
+    def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), tool=None, system=None, session=None,
+             context=0):
+        """`tool`: {name from lab_tool.py: the function that answers it}. `session`: the id of the agent's conversation;
+        the call resumes it if it exists, otherwise starts it. Without one the call keeps nothing. `context`: the tokens
+        the conversation holds, which every step of the call reads again: the budget of the call grows with them."""
         c, d = self.cfg[role], pathlib.Path(log_dir)
+        prices = self.cfg.get("prices") or {}
+        rate = next((prices[k]["cache_read"] for k in sorted(prices, key=len, reverse=True) if c["model"].startswith(k)), 0)
+        reread = context * REREADS * rate / 1e6
+        max_usd = round(c["max_usd"] + reread, 2)
         system = system or (self.prompts / f"{role}.md").read_text(encoding="utf-8")
         cmd = [self.exe, "-p", "--restricted", "--strict-mcp-config", "--disable-slash-commands",
-               "--no-session-persistence", "--output-format", "stream-json", "--verbose", "--model", c["model"],
-               "--effort", c["effort"], "--max-budget-usd", str(c["max_usd"]), "--permission-mode", "dontAsk",
+               "--output-format", "stream-json", "--verbose", "--model", c["model"],
+               "--effort", c["effort"], "--max-budget-usd", str(max_usd), "--permission-mode", "dontAsk",
                "--tools", "Read,Glob,Grep,Write,Edit", "--system-prompt", system,
                "--allowedTools", "Read", "Glob", "Grep", *(f"Edit(./{w}/**)" for w in writable)]
         cmd += [f"mcp__lab__{name}" for name in tool or ()]
+        resumed = bool(session) and has_session(session)
+        cmd += ["--resume", session] if resumed else ["--session-id", session] if session else ["--no-session-persistence"]
         for r in readable:
             cmd += ["--add-dir", str(r)]
         write(d / "system.md", system)
         write(d / "task.md", task)
-        write(d / "call.json", json.dumps({"model": c["model"], "effort": c["effort"], "max_usd": c["max_usd"],
-                                           "limit_s": round(seconds), "claude_code": self.version}))
+        write(d / "call.json", json.dumps({"model": c["model"], "effort": c["effort"], "max_usd": max_usd,
+                                           "limit_s": round(seconds), "claude_code": self.version,
+                                           "session": session, "resumed": resumed}))
         start, late = time.time(), False
         with lab_tool(tool) if tool else contextlib.nullcontext() as mcp, \
                 open(d / "transcript.jsonl", "wb") as out, open(d / "stderr.txt", "wb") as err:
@@ -154,17 +266,20 @@ class ClaudeAgents:
             except subprocess.TimeoutExpired:
                 late = True
         used = round(time.time() - start, 1)
-        final, tokens, models = read_transcript(d / "transcript.jsonl")
+        final, tokens, models, messages = read_transcript(d / "transcript.jsonl")
         read = paths_read(d / "transcript.jsonl")
-        if late and models:
-            return AgentResult("cut", used, tokens=tokens, models=models, cost_complete=False, error="time limit", read=read)
-        if final is None:
+        context, window = context_of(final, messages)
+        seen = {"tokens": tokens, "models": models, "context": context, "window": window}
+        if final is None:                       # stopped from outside: what the messages seen so far cost, a lower bound
+            usd = price(messages, self.cfg.get("prices") or {})
+            seen |= {"usd": usd or 0.0, "estimated": usd is not None, "cost_complete": False}
+            if late and models:
+                return AgentResult("cut", used, error="time limit", read=read, **seen)
             tail = (d / "stderr.txt").read_text(encoding="utf-8", errors="replace")[-500:]
-            return AgentResult("unavailable", used, tokens=tokens, models=models, cost_complete=False,
-                               error=tail or ("no answer in time" if late else "ended without a result"))
-        usd = final.get("total_cost_usd") or 0.0
+            return AgentResult("unavailable", used, error=tail or ("no answer in time" if late else "ended without a result"), **seen)
+        seen["usd"] = this_call(final, resumed, models, self.cfg.get("prices") or {})
         if final.get("is_error"):
             capped = str(final.get("subtype")).startswith("error_max")
-            return AgentResult("cut" if capped else "unavailable", used, usd, tokens, models,
-                               error=f"{final.get('subtype')}: {final.get('result')}"[:500], read=read)
-        return AgentResult("ok", used, usd, tokens, models, read=read)
+            return AgentResult("cut" if capped else "unavailable", used, error=f"{final.get('subtype')}: {final.get('result')}"[:500],
+                               read=read, **seen)
+        return AgentResult("ok", used, read=read, **seen)
