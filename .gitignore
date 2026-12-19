@@ -5,6 +5,7 @@
 !/system/
 !/reports/
 !/research_notes/
+!/paper/
 
 # Every run keeps its own history (runs/<name>/history.git) and archive. Transcripts may hold account details.
 /system/runs/
