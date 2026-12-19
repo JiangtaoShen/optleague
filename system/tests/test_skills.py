@@ -119,7 +119,7 @@ def test_the_call_turns_off_hooks_and_all_skills_but_the_agents_own(tmp_path, mo
     cmd, kw = ran[-1]
     settings = json.loads(cmd[cmd.index("--settings") + 1])
     assert settings == {"disableAllHooks": True, "disableSkillShellExecution": True, "disableBundledSkills": True,
-                        "enabledPlugins": {"cc-plugin-a@builtin": False}}
+                        "enabledPlugins": {"cc-plugin-a@builtin": False}, "language": "english"}
     assert kw["env"]["CLAUDE_CODE_DISABLE_BUNDLED_SKILLS"] == "1" and "--restricted" in cmd
     assert "--disable-slash-commands" not in cmd and "Skill" in cmd[cmd.index("--tools") + 1].split(",")
     plugin = pathlib.Path(cmd[cmd.index("--plugin-dir") + 1])

@@ -251,9 +251,9 @@ class ClaudeAgents:
             raise RuntimeError("claude is not on PATH")
         self.version = subprocess.run([self.exe, "--version"], capture_output=True, text=True, env=agent_env(),
                                       stdin=subprocess.DEVNULL).stdout.strip()
-        # Nothing that runs commands on this machine, and no skills but the agent's own
+        # Nothing that runs commands on this machine, no skills but the agent's own, and English whatever the user's settings say
         self.settings = json.dumps({"disableAllHooks": True, "disableSkillShellExecution": True, "disableBundledSkills": True,
-                                    "enabledPlugins": {p: False for p in builtin_plugins(self.exe)}})
+                                    "enabledPlugins": {p: False for p in builtin_plugins(self.exe)}, "language": "english"})
 
     has_session, forget, keep, label_of, put_back = map(staticmethod, (has_session, forget, keep, label_of, put_back))
 
