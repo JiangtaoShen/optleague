@@ -569,7 +569,7 @@ class System:
         record["new_entries"], record["new_types"] = {}, []
         for side in SIDES:
             lib, new, wrote = self.lib[side], [], side in s["plan"]["writers"]
-            for x in passed[side].values():
+            for x in sorted(passed[side].values(), key=lambda x: "type" not in x["card"]):    # a type before its other problems
                 if not lib.find_hash(code_hash(*lint.draft_code(side, x))):    # the same may come twice in one round
                     new.append(self._enter(side, x, s["round"]))
                     record["new_types"] += [x["card"]["class"]] if "type" in x["card"] and side == "problem" else []
@@ -590,28 +590,45 @@ class System:
         """Local checks, then the contract test on the cluster. Fills `passed`, returns the errors of the rest."""
         failed, entries = {side: {} for side in SIDES}, {}
         for side in SIDES:
+            defined = outbox.defined_here([*passed[side].values(), *drafts[side]]) if side == "problem" else {}
             for x in drafts[side]:
-                errors = lint.check_draft(side, x, self.lib[side], self.types, self.cfg["new_types"], self.shelf_check(side))
+                definer = outbox.definer_of(x, defined, self.types) if defined else None
+                x, checked = outbox.with_type_of(x, definer) if definer else (x, x)
+                errors = lint.check_draft(side, checked, self.lib[side], self.types, self.cfg["new_types"], self.shelf_check(side))
                 if errors:
                     failed[side][x["name"]] = errors
                 else:
-                    entries[f"{side}/{x['name']}"] = (side, x)
+                    entries[f"{side}/{x['name']}"] = (side, x, checked, definer)
         if not entries:
             return failed
         limit = min(240, max(60, self.deadline - time.time() - self.cfg["minutes"]["match"] * 60))
         bundle = {"mode": "check", "seeds": [secrets.randbelow(SEED_BELOW) for _ in range(2)],
-                  "entries": [{"key": k, "side": side} | self.draft_bundle(side, x) for k, (side, x) in entries.items()]}
+                  "entries": [{"key": k, "side": side} | self._check_bundle(side, checked, definer)
+                              for k, (side, _, checked, definer) in entries.items()]}
         try:
             checks = self.job("check", f"r{self.state['round']:05d}c{attempt}", bundle, limit)["checks"]
         except JobFailed:
             checks = {}
-        for k, (side, x) in entries.items():
+        for k, (side, x, _, _) in entries.items():
             r = checks.get(k, {"status": "failed", "error": "the test job broke down while this entry was in it"})
             if r["status"] == "ok":
                 passed[side][x["name"]] = x | {"checks": r["info"]}
             else:
                 failed[side][x["name"]] = [r["error"]]
+        for side, x, _, definer in entries.values():                 # no problem of a type that was not accepted
+            if definer and definer["name"] not in passed[side] and x["name"] in passed[side]:
+                del passed[side][x["name"]]
+                failed[side][x["name"]] = [f"its type {x['card']['class']} is defined in this round by {definer['name']}, "
+                                           "which was not accepted"]
         return failed
+
+    def _check_bundle(self, side, x, definer):
+        """A problem of a type defined in this round is tested as one of a type that is in: without the simple method, which only
+        the problem that defines the type must beat."""
+        b = self.draft_bundle(side, x)
+        if definer:
+            b.pop("simple")
+        return b
 
     def draft_bundle(self, side, x):
         cls, sample = x["card"]["class"], None

@@ -215,11 +215,9 @@ solution, and somebody can do better than the obvious method. You must show that
 A folder that defines a type holds, besides README.md and generator.py:
   card.yaml     as above, with a new class code XX.YYYY (two letters for the family, 2 to 8 letters or digits for the type, starting with a letter;
                 the code is also in the IDs), tier fast or standard, and
-                type: {{title: "...", structure: "...", objective: minimize or maximize, seconds: {SECONDS[0]} to {SECONDS[1]},
-                       sources: [...]}}
+                type: {{title: "...", structure: "...", objective: minimize or maximize, seconds: {SECONDS[0]} to {SECONDS[1]}<sources>}}
                 structure, in at most 160 characters: what is decided, what constrains it and what it costs. The algorithm side uses it to find problems it already understands.
-                seconds is the standard time limit of a run. sources: up to 8 problems on the shelf that it draws on,
-                each as <shelf>/<folder>; [] if it draws on none
+                seconds is the standard time limit of a run.<sources about>
   statement.md  everything the algorithm side needs, at most 120 lines: instance format with all fields and limits, solution
                 format, constraints with the tolerance for real numbers, objective, a tiny example with its cost
   rules.py      check_instance(instance): raises ValueError if an instance breaks a limit of the statement;
@@ -233,7 +231,8 @@ A folder that defines a type holds, besides README.md and generator.py:
 solve() returns a solution and calls report(solution) for every better one it finds on the way: at the time limit the process is
 killed and the best reported one counts.
 Once a type is in, it does not change. More problems of it need only card.yaml (without type), README.md and generator.py; add a solver.py
-when you have a better one, otherwise the last one is used. When the algorithms beat your solver, their gaps fall below 0.
+when you have a better one, otherwise the last one is used. In the round that defines the type, that is the solver.py of the folder
+that defines it. When the algorithms beat your solver, their gaps fall below 0.
 """
 SOLVE = """## What you write
 For every type except PK.OBPP: algorithm.py with solve(instance: dict, budget_s: float, seed: int, report). It returns a
@@ -241,6 +240,13 @@ solution in the format of the statement, and calls report(solution) whenever it 
 the process is killed and the best reported solution counts. Report improvements only: of several reports in quick
 succession just the last one is looked at. PK.OBPP has its own interface, see its statement.
 """
+
+
+def own_types(shelf):
+    """The own-types text; type.sources only where there is a shelf to draw on."""
+    return OWN_TYPES.replace("<sources>", ",\n                       sources: [...]" if shelf else "").replace(
+        "<sources about>", """ sources: up to 8 problems on the shelf that it draws on,
+                each as <shelf>/<folder>; [] if it draws on none""" if shelf else "")
 
 
 def shelf_text(shelf):
@@ -336,7 +342,7 @@ outbox/roster.json lists them:
   [{{"mode": "select", "id": "<full id>"}}, {{"mode": "refine", "parent": "<full id>", "dir": "<name>"}},
    {{"mode": "create", "dir": "<name>"}}]
 
-{(OWN_TYPES if new_types else '') if problem else SOLVE}
+{(own_types(shelf) if new_types else '') if problem else SOLVE}
 Code may import only {', '.join(sorted(ALLOWED_IMPORTS - {'__future__'}))}, and your own modules in kb/ (below). Python 3.12, one core, 4 GB memory, no files,
 no network. Importing the file must take under 30 s and does not count as run time, so let numba compile there by calling
 the functions once on tiny input.{LKH if problem else ''}

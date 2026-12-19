@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from own_type import OWN, TYPE
-from scripted import ALG, README, Scripted, define, draft, open_system
+from scripted import ALG, README, ROOT, Scripted, define, draft, open_system
 from seos import governance, ids, kb, lint, loop, outbox, tasks, views
 from seos.agents import AgentResult, lab_tool, paths_read, price, read_transcript, this_call
 from seos.files import read_jsonl
@@ -417,6 +417,39 @@ def test_the_problem_side_defines_a_type(setup):
     assert "it was closed: the league found the rules wrong" in str(errors)          # the sides know only the league
 
 
+def test_a_new_type_gets_more_problems_in_the_round_that_defines_it(setup):
+    """Other problems of a type defined in the same round need no type of their own: they take its solver, can be tried, and
+    are admitted with it; when the type is refused, they are too."""
+    make, agents = setup
+    s, results = make(), {}
+
+    def trouble(role, task):
+        if role != "problem_generator" or not task.startswith("# Round"):
+            return None
+        out = s.side["problem"] / "outbox"
+        desk = TrialDesk(s, "problem", s.state["round"], s.state["previous"]["algorithm"], 5, time.time() + 900)
+        draft(out, "more", "SC.WCT", OWN["generator.py"].replace("30", "40"), "problem")      # listed before its type
+        define(out, "jobs", "SC.WCT")
+        define(out, "easy", "SC.EASY", OWN | {"simple.py": OWN["solver.py"]})                 # refused: simple.py is as good
+        draft(out, "easy-more", "SC.EASY", OWN["generator.py"].replace("30", "40"), "problem")
+        results["trial"] = desk({"entries": ["more"]})
+        names = [{"mode": "create", "dir": n} for n in ("more", "jobs", "easy", "easy-more")]
+        (out / "roster.json").write_text(json.dumps(names))
+        return AgentResult("ok", 0.1)
+    agents.trouble = trouble
+    s.state["plan"]["problem_roster"] = 4
+    rec = play_round(s)
+    assert "simple.py of more" in results["trial"] and "no scored run" not in results["trial"], results["trial"]
+    failed = rec["first_check_failures"]["problem"]
+    assert set(failed) == {"easy", "easy-more"} and "defined in this round by easy, which was not accepted" in str(failed["easy-more"])
+    assert rec["new_types"] == ["SC.WCT"]
+    new = {s.lib["problem"].cards[i]["name"]: i for i in rec["new_entries"]["problem"]}
+    assert set(new) == {"jobs", "more"} and new["jobs"] < new["more"]
+    assert s.lib["problem"].solver_source(new["more"])[0] == OWN["solver.py"]
+    assert "simple_gaps" in s.lib["problem"].cards[new["jobs"]]["checks"] and "simple_gaps" not in s.lib["problem"].cards[new["more"]]["checks"]
+    assert any(r["problem"] == new["more"] and r["gap"] > 0.01 for r in s.rows if r["round"] == 1)
+
+
 def test_new_types_can_be_switched_off(setup, tmp_path):
     make, _ = setup
     s = make()
@@ -448,6 +481,19 @@ def test_the_problem_side_reads_the_shelf(setup, tmp_path):
     assert readable == [(tmp_path / "bench").resolve()] and writing["algorithm_generator"][1] == []
     assert f"{(tmp_path / 'bench').resolve().as_posix()}/: a bench" in task and "type.sources" in task and "gone" not in task
     assert "a bench" not in writing["algorithm_generator"][0]
+
+
+def test_without_a_shelf_the_task_says_nothing_of_one(setup):
+    """The default: CO-Bench and ALE-Bench are kept for the evaluation, so no folder to read and no type.sources in the task."""
+    assert yaml.safe_load((ROOT / "config/default.yaml").read_text(encoding="utf-8"))["shelf"] == []
+    make, agents = setup
+    s = make()
+    play_round(s)
+    task, readable = [(seen["task"], readable) for seen, readable in zip(agents.seen["problem_generator"],
+                                                                          agents.readable["problem_generator"])
+                      if seen["task"].startswith("# Round")][-1]
+    assert readable == [] and "Your own problem types" in task
+    assert "sources" not in task and "shelf" not in task and "public benchmarks" not in task
 
 
 def test_new_types_name_what_they_read_on_the_shelf(setup, tmp_path):

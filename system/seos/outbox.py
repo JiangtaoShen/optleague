@@ -44,6 +44,31 @@ def read_draft(side, d, lib=None, parent=None, readme=True):
             "modules": found, "module_errors": errors}
 
 
+def defined_here(drafts):
+    """{class: draft} of the drafts that define a problem type."""
+    return {x["card"]["class"]: x for x in drafts if isinstance(x["card"], dict) and "type" in x["card"]}
+
+
+def definer_of(x, defined, types):
+    """The draft that defines the type of problem x in this same round, if x is another problem of that type; else None."""
+    card = x["card"]
+    if not isinstance(card, dict) or "type" in card or str(card.get("class")) in types:
+        return None
+    return defined.get(str(card.get("class")))
+
+
+def with_type_of(x, definer):
+    """(the draft as it is entered, the draft as it is checked) for a problem of the type that `definer` defines in the same
+    round. Without a solver of its own it takes the definer's, as it would take the latest of the type in a later round. For
+    the checks it also carries the type, so that it is checked and tried as the definer is."""
+    if SOLVER not in x["files"] and SOLVER in definer["files"]:
+        x = x | {"files": x["files"] | {SOLVER: definer["files"][SOLVER]},
+                 "modules": (x.get("modules") or {}) | {"solver": (definer.get("modules") or {}).get("solver", {})}}
+    checked = x | {"card": x["card"] | {"type": definer["card"]["type"]},
+                   "files": {f: definer["files"][f] for f in TYPE_FILES if f in definer["files"]} | x["files"]}
+    return x, checked
+
+
 def read_roster(side, out, lib, plan):
     """(selected entries, drafts, problems) from roster.json"""
     roster = read_json(out / "roster.json", [])

@@ -136,11 +136,27 @@ class TrialDesk(Desk):
             draft = outbox.read_draft(self.side, d, lib, readme=False)
         except (OSError, ValueError, yaml.YAMLError) as e:
             raise Refused(f"{name}: cannot read card.yaml or {CODE_FILE[self.side]} ({type(e).__name__})")
+        definer = self._definer(draft, out) if self.side == "problem" else None
+        draft = outbox.with_type_of(draft, definer)[1] if definer else draft   # tried against the simple method of its type
         errors = lint.check_draft(self.side, draft, lib, self.sys.types, self.sys.cfg["new_types"],
                                  self.sys.shelf_check(self.side, during_call=True))
         if errors:
             raise Refused(f"{name}: " + "; ".join(errors))
         return self.sys.draft_bundle(self.side, draft)
+
+    def _definer(self, draft, out):
+        """The folder in outbox/ that defines the type of this problem, if that type is new in this round."""
+        card = draft["card"]
+        if not isinstance(card, dict) or "type" in card or str(card.get("class")) in self.sys.types:
+            return None
+        for d in sorted(p for p in out.iterdir() if p.is_dir()):
+            try:
+                c = lint.read_card(d / "card.yaml")
+                if isinstance(c, dict) and "type" in c and c.get("class") == card.get("class"):
+                    return outbox.read_draft(self.side, d, self.sys.lib[self.side], readme=False)
+            except (OSError, ValueError, yaml.YAMLError):
+                continue
+        return None
 
     def _report(self, runs, pairs):
         lines = ["entry,opponent,instance,status,gap,gap10,gap50,objective,reference,time_s,note"]

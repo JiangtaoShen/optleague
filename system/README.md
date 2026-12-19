@@ -51,7 +51,8 @@ type never changes. Limits: the whole instance is known at the start, and a solu
 
 `new_types: false` in the settings gives the closed league with the three built-in types only.
 
-**The shelf.** While it writes, the problem side may read the folders listed under `shelf` in the settings: public
+**The shelf.** Off by default (`shelf: []`): CO-Bench and ALE-Bench are kept for the evaluation (E3), so no run may
+have read them. When folders are listed, the problem side may read them while it writes: public
 benchmarks to learn from, combine, or pose in its own words. A new type may name the problems it drew on in
 `type.sources`, as `<shelf>/<folder>` (e.g. `co-bench/Aircraft landing`), or none; it may name only problems the problem
 side opened in that round: code checks the names against the shelf and against the files the side read or searched, taken

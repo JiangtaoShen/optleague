@@ -5,7 +5,7 @@ new_types: true                # the problem side may define problem types of it
 # What the Meta-Agent decides every round: [default, lowest, highest]
 plan:
   generation_minutes: [15, 4, 18]
-  trials: [4, 1, 8]            # test runs per side while it writes
+  trials: [4, 1, 12]           # test runs per side while it writes (12-19: 8 ran out with minutes left in real10)
   problem_roster: [4, 1, 12]   # most entries a side may field
   algorithm_roster: [4, 1, 12]
   instances_per_problem: [4, 1, 8]
@@ -80,8 +80,6 @@ hpc:
 
 # Read-only folders the problem side may read while it writes: problems to learn from, combine or pose in its own words.
 # Paths are relative to system/; a folder that does not exist is left out. The data stay outside git (licences, size).
-shelf:
-  - path: ../shelf/co-bench
-    about: "CO-Bench: 36 operations-research problems, each with a description, starter code and evaluation code"
-  - path: ../shelf/ale-bench
-    about: "ALE-Bench: 28 AtCoder Heuristic Contest problems with their statements"
+# Empty: CO-Bench and ALE-Bench (../shelf/) are kept for the evaluation (E3), so no run may have read them. To use them in
+# a run anyway, list them here, e.g. {path: ../shelf/co-bench, about: "CO-Bench: 36 operations-research problems, ..."}.
+shelf: []
