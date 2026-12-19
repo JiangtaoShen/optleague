@@ -17,7 +17,8 @@ SETTINGS = {"seed": 7, "instances": 2, "reference_time": 2, "parallel": 2, "job_
                 {"id": "open-01", "kind": "open", "structure": "jobs on one machine"}, {"id": "open-02", "kind": "open"},
                 {"id": "target-01", "kind": "targeted", "target": "panel RT.TSP"},
                 {"id": "target-02", "kind": "targeted", "target": "first PK.OBPP"}]},
-            "e2": {"minutes": 1, "max_usd": 1, "attempts": 2, "feedback_instances": 1, "tiers": {"start": 1, "easy": 1, "hard": 1}}}
+            "e2": {"minutes": 1, "max_usd": 1, "attempts": 2, "feedback_instances": 1, "tiers": {"start": 1, "easy": 1, "hard": 1}},
+            "memory": {"full": [], "no-skills": ["skills"], "only-skills": ["library", "notes", "archive"]}}
 VERSIONS = ["round-00000", "round-00001"]
 
 
@@ -29,13 +30,17 @@ def play_round(s):
 
 @pytest.fixture(scope="module")
 def league(tmp_path_factory):
-    """Two rounds: in round 1 the problem side defines SC.WCT and the algorithm side adds an algorithm for RT.TSP."""
+    """Two rounds: in round 1 the problem side defines SC.WCT and writes a skill, and the algorithm side adds an algorithm for
+    RT.TSP."""
     path = tmp_path_factory.mktemp("league") / "run"
     s = open_system(path, Scripted())
 
     def trouble(role, task):
         if role == "problem_generator" and task.startswith("# Round 1"):
             define(s.side["problem"] / "outbox", "jobs", "SC.WCT")
+            skill = s.side["problem"] / "kb/skills/pose/SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text("---\nname: pose\ndescription: when posing\n---\nfind what the solvers assume\n")
             (s.side["problem"] / "outbox/roster.json").write_text(json.dumps([{"mode": "create", "dir": "jobs"}]))
             return AgentResult("ok", 0.1)
     s.agents.trouble = trouble
@@ -69,9 +74,6 @@ def test_an_agent_is_exported_from_a_version_and_called_on_its_own(run, tmp_path
     assert sorted(p.name for p in (folders["algorithm"] / "types").iterdir()) == ["PK.OBPP.md", "RT.CVRP.md", "RT.TSP.md"]   # no SC.WCT yet
 
     agents, d = Expert(), folders["problem"]
-    skill = d / "kb/skills/pose/SKILL.md"                             # as a skill the side kept in its kb/ would be
-    skill.parent.mkdir(parents=True)
-    skill.write_text("---\nname: pose\ndescription: when posing\n---\nfind what the solvers assume\n")
     work = export.workspace(d, tmp_path / "work")
     res = export.ask(agents, d, work, "# Task open-02: pose a hard problem\n", tmp_path / "log", 60)
     c = agents.calls[-1]
@@ -162,6 +164,41 @@ def test_e2_designs_for_the_same_problems_at_every_version(run):
     assert len(agents.calls) == calls
     with pytest.raises(ValueError):                                     # one folder, one kind of evaluation
         ev.e1(VERSIONS)
+
+
+def test_e7_and_e8_agents_keep_parts_of_their_memory_and_run_on_other_models(run, tmp_path):
+    def parts(without):
+        d = export.export(run, "round-00001", "problem", tmp_path / f"export{len(list(tmp_path.iterdir()))}", without)
+        return d, sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file() and p.parts[len(d.parts)] in ("kb", "library", "archive"))
+    full = parts([])[1]
+    assert "kb/notes.md" in full and "kb/skills/pose/SKILL.md" in full and any(f.startswith("library/SC/WCT/type/") for f in full)
+    assert parts(["skills"])[1] == [f for f in full if not f.startswith("kb/skills/")]
+    assert parts(["notes"])[1] == [f for f in full if not f.startswith("kb/") or f.startswith("kb/skills/")]
+    d, kept = parts(["library", "notes", "archive"])
+    assert kept == ["kb/skills/pose/SKILL.md"] and export.about(d)["without"] == ["library", "notes", "archive"]
+    text = export.context(d, "problem", True, export.about(d)["without"])
+    assert "library/:" not in text and "archive/" not in text and "types you defined" not in text and "kb/skills/" in text
+    with pytest.raises(ValueError):
+        export.export(run, "round-00001", "problem", tmp_path / "x", ["weights"])
+
+    agents = Expert()
+    settings = SETTINGS | {"e1": SETTINGS["e1"] | {"tasks": SETTINGS["e1"]["tasks"][1:2]}}
+    ev = Evaluation(run, "e7", settings, agents, Local(4))
+    ev.e1(["round-00001", "round-00001+no-skills", "round-00001+only-skills@claude-haiku-5-5"])
+    assert sorted(str(c["model"]) for c in agents.calls) == ["None", "None", "claude-haiku-5-5"]
+    ev.e1(["round-00000"])                                              # a later command adds to the same tables
+    problems = {r["agent"]: r for r in read(run / "evaluations/e7/problems.csv")}
+    assert list(problems) == ["round-00000", "round-00001", "round-00001+no-skills", "round-00001+only-skills@claude-haiku-5-5"]
+    assert all(r["status"] == "ok" for r in problems.values())
+    only = problems["round-00001+only-skills@claude-haiku-5-5"]
+    assert (only["snapshot"], only["memory"], only["model"]) == ("round-00001", "only-skills", "claude-haiku-5-5")
+    assert [json.loads(problems[a]["skills_called"]) for a in problems] == [[], ["pose"], [], ["pose"]]
+    skills = read(run / "evaluations/e7/skills.csv")
+    assert sorted((r["agent"], r["skill"]) for r in skills) == [("round-00001", "pose"), ("round-00001+only-skills@claude-haiku-5-5", "pose")]
+    assert len({r["sha"] for r in skills}) == 1
+    assert {r["agent"] for r in read(run / "evaluations/e7/results.csv")} == set(problems)
+    with pytest.raises(ValueError):
+        ev.e1(["round-00001+no-weights"])
 
 
 class Lib:

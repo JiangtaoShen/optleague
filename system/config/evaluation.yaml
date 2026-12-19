@@ -1,10 +1,20 @@
-# Offline evaluations of a run's snapshots (evaluate.py; ../reports/评估方案v4.md, E1 and E2). The same for every snapshot.
+# Offline evaluations of a run's snapshots (evaluate.py; ../reports/评估方案v4.md E1, E2; ../paper/主张与实验.md E7, E8). The same for every snapshot.
 seed: 20261219                 # draws the fixed instances every snapshot is scored on, and E2's feedback instances
 instances: 5                   # fixed instances per problem
 reference_time: 2              # of the reference in RT.CVRP and in the problem side's types: fixed here, whatever the run set
 parallel: 6                    # agent calls at the same time; in E2 also the problems x snapshots that share one job per attempt
 job_minutes: 40                # time limit of one cluster job
 max_runs: 400                  # runs in one cluster job
+
+memory:                        # what of its memory an agent keeps (--memory; E7 in ../paper/主张与实验.md). The parts:
+                               # library (L), skills (Σ, kb/skills/), notes (K, the rest of kb/), archive (H)
+  full: []
+  no-library: [library]
+  no-skills: [skills]
+  no-notes: [notes]
+  no-archive: [archive]
+  only-skills: [library, notes, archive]
+  none: [library, skills, notes, archive]     # with --models, the control of E8: the model without the memory
 
 e1:                            # the problem agents pose
   minutes: 15                  # per task

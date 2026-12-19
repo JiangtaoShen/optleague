@@ -258,12 +258,12 @@ class ClaudeAgents:
     has_session, forget, keep, label_of, put_back = map(staticmethod, (has_session, forget, keep, label_of, put_back))
 
     def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), tool=None, system=None, session=None,
-             context=0, skills=None):
+             context=0, skills=None, model=None):
         """`tool`: {name from lab_tool.py: the function that answers it}. `session`: the id of the agent's conversation;
         the call resumes it if it exists, otherwise starts it. Without one the call keeps nothing. `context`: the tokens
         the conversation holds, which every step of the call reads again: the budget of the call grows with them.
-        `skills`: the agent's kb/skills, loaded as a plugin rebuilt for this call."""
-        c, d = self.cfg[role], pathlib.Path(log_dir)
+        `skills`: the agent's kb/skills, loaded as a plugin rebuilt for this call. `model`: another model than the role's."""
+        c, d = self.cfg[role] | ({"model": model} if model else {}), pathlib.Path(log_dir)
         prices = self.cfg.get("prices") or {}
         rate = next((prices[k]["cache_read"] for k in sorted(prices, key=len, reverse=True) if c["model"].startswith(k)), 0)
         reread = context * REREADS * rate / 1e6

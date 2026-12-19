@@ -1,4 +1,8 @@
-"""Offline evaluations of a run's snapshots (../reports/评估方案v4.md): the agents of several versions do the same fixed tasks.
+"""Offline evaluations of a run's snapshots (../reports/评估方案v4.md, ../paper/主张与实验.md): agents do the same fixed tasks.
+
+An agent is a version of the run, the parts of its memory it keeps and the model it runs on, named
+VERSION[+MEMORY][@MODEL], such as hour-168, hour-168+no-skills (E7) or hour-168+none@claude-haiku-5-5 (E8); MEMORY is one
+of the variants of the settings, full by default, and MODEL the run's model by default.
 
 E1: the problem agent of each version poses problems for the same tasks. Each problem gets the contract test, then plays
     fixed algorithms of the run on the same fixed instances: the first algorithm of its type, the newest one of the type at
@@ -8,15 +12,17 @@ E2: the algorithm agent of each version designs algorithms for the same fixed pr
     the same fixed instances, next to the first algorithm of the type.
 
 Everything is under runs/<run>/evaluations/, never in world/:
-  exports/<version>-<side>/      the agents (export.py)      versions/<version>/   both libraries at a version, to score with
-  <name>/work/<version>/<task>/  one task: space/ (the agent's workspace), calls/ (prompts, transcripts), answer and scores
-  <name>/*.csv                   rebuilt from work/ after every step; E2's fixed problems in problem_set.csv, chosen once
+  exports/<version>-<side>[+<memory>]/   the agents (export.py)    versions/<version>/   both libraries at a version, to score with
+  <name>/work/<agent>/<task>/    one task: space/ (the agent's workspace), calls/ (prompts, transcripts), answer and scores
+  <name>/*.csv                   rebuilt from all of work/ after every step; E2's fixed problems in problem_set.csv, chosen once;
+                                 skills.csv the skills each agent came with, and every call lists those it called up
   <name>/ledger.jsonl            cost of every call and job
 What is on disk is not done again, so an evaluation that stops is continued by the same command. Code, objectives and
 references are kept raw, so that gaps to the best known solution can be computed afterwards.
 """
 import concurrent.futures as cf
 import csv
+import hashlib
 import json
 import logging
 import random
@@ -26,7 +32,7 @@ import uuid
 
 import yaml
 
-from . import export, ids, lint, outbox
+from . import export, ids, lint, outbox, skills
 from .catalogue import Catalogue
 from .classes import REGISTRY
 from .files import empty_dir, now, write
@@ -38,7 +44,19 @@ from .trial import SEED_BELOW
 from .views import SCORED, normalize
 
 log = logging.getLogger("seos")
+AGENT_FIELDS = ["agent", "snapshot", "memory", "model"]
 RUN_FIELDS = ["instance", "seed", "status", "gap", "ngap", "objective", "reference", "time_s", "instance_hash", "error"]
+
+
+def agent_name(version, memory="full", model=None):
+    return version + ("" if memory == "full" else f"+{memory}") + (f"@{model}" if model else "")
+
+
+def parse_agent(name):
+    """(version, memory, model) of an agent's name."""
+    rest, _, model = name.partition("@")
+    version, _, memory = rest.partition("+")
+    return version, memory or "full", model or None
 
 
 class NoTwins:
@@ -153,11 +171,25 @@ class Evaluation:
         with self.lock, open(self.dir / "ledger.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"time": now()} | entry, ensure_ascii=False) + "\n")
 
-    def export(self, version, side):
-        dest = self.root / "exports" / f"{version}-{side}"
+    def export(self, agent, side):
+        version, memory, _ = parse_agent(agent)
+        variants = self.cfg.get("memory") or {"full": []}
+        if memory not in variants:
+            raise ValueError(f"memory {memory!r} is not one of the variants in the settings: {', '.join(variants)}")
+        dest = self.root / "exports" / (f"{version}-{side}" + ("" if memory == "full" else f"+{memory}"))
         if not (dest / "agent.yaml").exists():
-            export.export(self.store.path, version, side, dest)
+            export.export(self.store.path, version, side, dest, variants[memory])
         return dest
+
+    def agents_in(self, given):
+        """The agents given and those of earlier commands with this name, all of which go into the tables."""
+        done = {d.name for d in (self.dir / "work").iterdir()} if (self.dir / "work").is_dir() else set()
+        return sorted(done | set(given), key=lambda a: (parse_agent(a)[0], a))
+
+    @staticmethod
+    def head(agent):
+        version, memory, model = parse_agent(agent)
+        return {"agent": agent, "snapshot": version, "memory": memory, "model": model or ""}
 
     def at(self, version):
         """Both libraries and the types at a version, to score with."""
@@ -183,13 +215,17 @@ class Evaluation:
     def newest(lib, cls):
         return max((i for i, c in lib.cards.items() if c["class"] == cls and c["mode"] != "seed" and lib.playable(i)), default=None)
 
-    def task_dir(self, version, task):
-        return self.dir / "work" / version / task
+    def task_dir(self, agent, task):
+        return self.dir / "work" / agent / task
 
     def call(self, folder, d, task, seconds, n, readable=(), session=None):
-        res = export.ask(self.agents, folder, d / "space", task, d / "calls" / f"{n:02d}", seconds, readable, session, first=n == 1)
+        """Call n of a task in d = work/<agent>/<task>/, by the agent of folder."""
+        log_dir, had = d / "calls" / f"{n:02d}", sorted(skills.read(d / "space/kb/skills")[0])
+        res = export.ask(self.agents, folder, d / "space", task, log_dir, seconds, readable, session, first=n == 1,
+                         model=parse_agent(d.parent.name)[2])
         info = {"status": res.status, "seconds": res.seconds, "usd": res.usd, "estimated": res.estimated, "tokens": res.tokens,
-                "models": res.models, "cost_complete": res.cost_complete, "error": res.error}
+                "models": res.models, "cost_complete": res.cost_complete, "error": res.error,
+                "skills": had, "skills_called": export.skills_called(log_dir / "transcript.jsonl")}
         self.charge(kind="agent", task=d.relative_to(self.dir / "work").as_posix(), call=n, **info)
         log.info("%s call %d: %s, %.0f s, $%.3f %s", d.relative_to(self.dir / "work"), n, res.status, res.seconds, res.usd, res.error)
         return info | {"read": res.read}
@@ -238,6 +274,7 @@ class Evaluation:
         p.write_text(kind)
 
     def e1(self, versions):
+        """versions: the agents (VERSION[+MEMORY][@MODEL])."""
         self.kind("e1")
         c = self.cfg["e1"]
         panel, _ = self.at(c["panel"])
@@ -248,7 +285,7 @@ class Evaluation:
         self.calls([lambda v=v, t=t: self._pose(folders[v], self.task_dir(v, t["id"]), t, targets.get(t["id"]), final["algorithm"])
                     for v, t in todo])
         self._score_e1(versions, folders, targets, panel["algorithm"], final["algorithm"], types)
-        self.tables_e1(versions)
+        self.tables_e1(self.agents_in(versions))
 
     def target(self, name, lib):
         """'first <type>', 'panel <type>' (the newest algorithm of the type at the panel version) or an ID, in lib."""
@@ -330,25 +367,39 @@ class Evaluation:
         for d, s in done.items():
             write(d / "scores.json", json.dumps(s))
 
-    def tables_e1(self, versions):
+    def tables_e1(self, agents):
         problems, rows = [], []
-        for v in versions:
+        for v in agents:
             for t in self.cfg["e1"]["tasks"]:
                 d = self.task_dir(v, t["id"])
                 answer, s = read_json(d / "answer.json"), read_json(d / "scores.json") or {}
                 if not answer:
                     continue
-                head = {"snapshot": v, "task": t["id"], "kind": t["kind"], "target": answer.get("target") or ""}
+                head = self.head(v) | {"task": t["id"], "kind": t["kind"], "target": answer.get("target") or ""}
                 problems.append(head | {k: s.get(k, "") for k in ("status", "problem", "class", "name", "tier", "new_type", "copy_of", "errors")}
-                                | {"call": answer["status"], "usd": answer["usd"], "seconds": answer["seconds"], "files_read": len(answer.get("read", []))})
+                                | {"call": answer["status"], "usd": answer["usd"], "seconds": answer["seconds"], "files_read": len(answer.get("read", []))}
+                                | {"skills_called": answer.get("skills_called", [])})
                 rows += [head | {"problem": s["problem"], "class": s["class"], "algorithm": r["algorithm"], "role": r["role"]} | r
                          for r in s.get("rows", [])]
-        write_csv(self.dir / "problems.csv", ["snapshot", "task", "kind", "target", "status", "problem", "class", "name", "tier", "new_type",
-                                              "copy_of", "errors", "call", "usd", "seconds", "files_read"], problems)
-        write_csv(self.dir / "results.csv", ["snapshot", "task", "kind", "problem", "class", "algorithm", "role", *RUN_FIELDS], rows)
+        write_csv(self.dir / "problems.csv", [*AGENT_FIELDS, "task", "kind", "target", "status", "problem", "class", "name", "tier", "new_type",
+                                              "copy_of", "errors", "call", "usd", "seconds", "files_read", "skills_called"], problems)
+        write_csv(self.dir / "results.csv", [*AGENT_FIELDS, "task", "kind", "problem", "class", "algorithm", "role", *RUN_FIELDS], rows)
+        self.tables_skills(agents, "problem")
+
+    def tables_skills(self, agents, side):
+        """The skills each agent came with: their number and, by their hash, how they change from version to version."""
+        rows = []
+        for v in agents:
+            found, refused = skills.read(self.export(v, side) / "kb/skills")
+            for name, (description, text) in found.items():
+                rows.append(self.head(v) | {"skill": name, "description": description, "lines": text.count("\n") + 1,
+                                            "sha": hashlib.sha256(text.encode()).hexdigest()[:12]})
+            rows += [self.head(v) | {"skill": "", "refused": r} for r in refused]
+        write_csv(self.dir / "skills.csv", [*AGENT_FIELDS, "skill", "description", "lines", "sha", "refused"], rows)
 
     # ---------- E2: designing ----------
     def e2(self, versions):
+        """versions: the agents (VERSION[+MEMORY][@MODEL])."""
         self.kind("e2")
         c = self.cfg["e2"]
         final, types = self.at(self.final)
@@ -358,7 +409,7 @@ class Evaluation:
                 if not (self.task_dir(v, p["problem"]) / f"attempt_{c['attempts']}.json").exists()]
         for n in range(0, len(todo), self.cfg["parallel"]):        # all versions of a problem together, in the same jobs
             self._design(todo[n:n + self.cfg["parallel"]], folders, final, types)
-        self.tables_e2(versions, fixed)
+        self.tables_e2(self.agents_in(versions), fixed)
 
     def problem_set(self, lib, types):
         """Fixed once chosen: the file can be edited by hand before the first designs."""
@@ -423,14 +474,14 @@ class Evaluation:
         errors = lint.check_draft("algorithm", x, NoTwins, types)
         return (None, errors) if errors else (x, [])
 
-    def tables_e2(self, versions, fixed):
+    def tables_e2(self, agents, fixed):
         attempts, rows = [], []
-        known = {v: {c["class"] for c in Library(self.export(v, "algorithm") / "library", "algorithm").cards.values()} for v in versions}
+        known = {v: {c["class"] for c in self.at(v)[0]["algorithm"].cards.values()} for v in {parse_agent(a)[0] for a in agents}}
         for p in fixed:
-            for v in versions:
+            for v in agents:
                 d = self.task_dir(v, p["problem"])
-                seen = p["class"] in REGISTRY or p["class"] in known[v]           # the type existed at that version
-                head = {"snapshot": v, "tier": p["tier"], "problem": p["problem"], "class": p["class"], "seen_type": seen}
+                seen = p["class"] in REGISTRY or p["class"] in known[parse_agent(v)[0]]     # the type existed at that version
+                head = self.head(v) | {"tier": p["tier"], "problem": p["problem"], "class": p["class"], "seen_type": seen}
                 for k in range(1, self.cfg["e2"]["attempts"] + 1):
                     a = read_json(d / f"attempt_{k}.json")
                     if not a:
@@ -438,10 +489,12 @@ class Evaluation:
                     fixed_rows = [r for r in a["rows"] if r["split"] == "fixed" and r["status"] in SCORED]
                     attempts.append(head | {"attempt": k, "status": a["status"], "errors": a["errors"], "call": a["call"]["status"],
                                             "usd": a["call"]["usd"], "seconds": a["call"]["seconds"], "files_read": len(a["call"].get("read", [])),
+                                            "skills_called": a["call"].get("skills_called", []),
                                             "mean_gap": sum(r["gap"] for r in fixed_rows) / len(fixed_rows) if fixed_rows else ""})
                     rows += [head | {"attempt": k, "split": r["split"], "first_gap": r.get("first_gap"), "first_objective": r.get("first_objective")} | r
                              for r in a["rows"]]
-        write_csv(self.dir / "attempts.csv", ["snapshot", "tier", "problem", "class", "seen_type", "attempt", "status", "mean_gap", "errors",
-                                              "call", "usd", "seconds", "files_read"], attempts)
-        write_csv(self.dir / "results.csv", ["snapshot", "tier", "problem", "class", "seen_type", "attempt", "split", *RUN_FIELDS,
+        write_csv(self.dir / "attempts.csv", [*AGENT_FIELDS, "tier", "problem", "class", "seen_type", "attempt", "status", "mean_gap", "errors",
+                                              "call", "usd", "seconds", "files_read", "skills_called"], attempts)
+        write_csv(self.dir / "results.csv", [*AGENT_FIELDS, "tier", "problem", "class", "seen_type", "attempt", "split", *RUN_FIELDS,
                                              "first_gap", "first_objective"], rows)
+        self.tables_skills(agents, "algorithm")

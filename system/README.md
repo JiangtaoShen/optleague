@@ -145,24 +145,40 @@ the folder where it lies, so every task starts from the same agent. No trial or 
     .venv/bin/python evaluate.py NAME export hour-024 problem          # into runs/NAME/evaluations/exports/hour-024-problem/
     .venv/bin/python evaluate.py ask FOLDER task.md WORK               # one call; the answer is in WORK/outbox/
 
-The evaluations of `../reports/评估方案v4.md` let the agents of several versions do the same fixed tasks, with the settings
-of `config/evaluation.yaml`. Scoring runs on the cluster as in the league (the worker's check and match), on fixed instances
+Its memory has four parts (`../paper/系统表述.md`): the library (L), the skills in `kb/skills/` (Σ), the rest of `kb/` (K,
+notes and code modules) and `archive/` (H). `--memory` exports it without some of them, as a variant of
+`config/evaluation.yaml` (`no-library`, `no-skills`, `no-notes`, `no-archive`, `only-skills`, `none`): a part left out is an
+empty folder that the call's context does not mention. Without its library a problem side has no types of its own either.
+
+The evaluations of `../reports/评估方案v4.md` (E1, E2) and `../paper/主张与实验.md` (E7, E8) let several agents do the same
+fixed tasks, with the settings of `config/evaluation.yaml`. An agent is a version, the memory it keeps and the model it runs
+on, named `VERSION[+MEMORY][@MODEL]`; every version given is evaluated with every `--memory` variant (default `full`) and
+on every model of `--models` (default: the run's). Scoring runs on the cluster as in the league (the worker's check and match), on fixed instances
 from a fixed seed, with the reference time fixed whatever the Meta-Agent set. The libraries that score are those of
 `--final` (default: the last round).
 
     .venv/bin/python evaluate.py NAME e1 --versions hour-000 hour-012 hour-024    # default: every hour-NNN
     .venv/bin/python evaluate.py NAME e2 --versions hour-000 hour-012 hour-024
+    .venv/bin/python evaluate.py NAME e2 --name e7 --versions hour-168 \
+        --memory full no-library no-skills no-notes no-archive only-skills         # E7: one part of the memory left out
+    .venv/bin/python evaluate.py NAME e2 --name e8 --versions hour-168 \
+        --memory full none --models claude-haiku-5-5 claude-sonnet-5-5             # E8: the memory on another model, and without it
 
 | | What happens | Results in `runs/NAME/evaluations/e1` or `e2` |
 |---|---|---|
-| E1 | The problem agent of each version answers the same posing tasks: open ones ("pose a hard problem", some of a given structure) and targeted ones ("break this algorithm": the first algorithm of a type, or its newest one at the `panel` version). Each problem gets the contract test, then plays on the fixed instances: the type's first algorithm, its newest one at the `panel` version and the target; a type the agent defines plays its own `simple.py` | `problems.csv` (status, contract test, `copy_of` an entry of its library, cost), `results.csv` (one row per run: role of the algorithm, gap, ngap, objective, reference, instance hash) |
-| E2 | The algorithm agent of each version designs an algorithm for each problem of a fixed set, in `attempts` calls of one conversation; after each it sees its results on fresh instances. Every attempt is also scored on the fixed instances, next to the type's first algorithm. The set (start = seeds; easy, medium, hard = problems entered in the first, middle and last third of the rounds, hard ones by their median gap in the run; spread over types) is written to `problem_set.csv` once and may be edited before the first design | `attempts.csv` (status, mean gap on the fixed instances, cost, files read, whether the version had seen the type), `results.csv` (per run, split feedback or fixed, with the first algorithm's gap on the same instance) |
+| E1 | The problem agent of each agent's version answers the same posing tasks: open ones ("pose a hard problem", some of a given structure) and targeted ones ("break this algorithm": the first algorithm of a type, or its newest one at the `panel` version). Each problem gets the contract test, then plays on the fixed instances: the type's first algorithm, its newest one at the `panel` version and the target; a type the agent defines plays its own `simple.py` | `problems.csv` (status, contract test, `copy_of` an entry of its library, cost, skills called up), `results.csv` (one row per run: role of the algorithm, gap, ngap, objective, reference, instance hash) |
+| E2 | Each algorithm agent designs an algorithm for each problem of a fixed set, in `attempts` calls of one conversation; after each it sees its results on fresh instances. Every attempt is also scored on the fixed instances, next to the type's first algorithm. The set (start = seeds; easy, medium, hard = problems entered in the first, middle and last third of the rounds, hard ones by their median gap in the run; spread over types) is written to `problem_set.csv` once and may be edited before the first design | `attempts.csv` (status, mean gap on the fixed instances, cost, files read, skills called up, whether the version had seen the type), `results.csv` (per run, split feedback or fixed, with the first algorithm's gap on the same instance) |
 
-Every call and job is charged to `ledger.jsonl` beside the results, never to the run's ledger; `world/` is only read. Each
-task keeps its workspace, prompts and transcripts in `work/<version>/<task>/`. What is done is on disk and not done again,
+Every table begins with the agent, its version, memory and model, and holds the agents of every command run under that
+`--name`, so a later command (`--versions hour-000` beside E7, say) adds its rows. `skills.csv` lists the skills each agent
+came with (description, lines, a hash of the text, so that changes from version to version show); each call's
+`skills_called` comes from the Skill calls in its transcript. Every call and job is charged to `ledger.jsonl` beside the
+results, never to the run's ledger; `world/` is only read. Each task keeps its workspace, prompts and transcripts in
+`work/<agent>/<task>/`. What is done is on disk and not done again,
 so a stopped evaluation is continued by the same command. Objectives and references are raw, so gaps to the best known
 solution, confidence intervals and trends are computed afterwards. Not here yet: the language models of E1's solver panel,
-the model alone and EoH/ReEvo as controls, and the judge of E1's legality.
+EoH/ReEvo as controls, another kind of coding agent for E8, and the judge of E1's legality. Another model runs with the
+run's effort setting; that every model takes it is not checked yet.
 
 The defaults are 16 E1 tasks and 36 E2 problems x 5 attempts per version: hundreds of real agent calls. Try a small
 config with one or two versions first.

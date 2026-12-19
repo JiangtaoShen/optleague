@@ -152,11 +152,17 @@ class Expert:
         self.forgotten.append(session)
 
     def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), tool=None, system=None, session=None,
-             context=0, skills=None):
+             context=0, skills=None, model=None):
+        """Calls up every skill it has, as Claude Code's transcript would show it."""
         cwd = pathlib.Path(cwd)
         with self.lock:
             self.calls.append({"role": role, "task": task, "session": session, "readable": list(readable), "system": system, "skills": skills,
-                               "writable": writable, "files": sorted(p.relative_to(cwd).as_posix() for p in cwd.rglob("*") if p.is_file())})
+                               "model": model, "writable": writable,
+                               "files": sorted(p.relative_to(cwd).as_posix() for p in cwd.rglob("*") if p.is_file())})
+        uses = [{"type": "tool_use", "name": "Skill", "input": {"skill": f"kb:{f.parent.name}"}} for f in sorted(pathlib.Path(skills).glob("*/SKILL.md"))] \
+            if skills else []
+        pathlib.Path(log_dir, "transcript.jsonl").write_text(
+            json.dumps({"type": "system", "subtype": "init"}) + "\n" + json.dumps({"type": "assistant", "message": {"content": uses}}) + "\n")
         self.answer(role, cwd, task)
         return AgentResult("ok", 0.1, usd=0.01, read=[])
 
