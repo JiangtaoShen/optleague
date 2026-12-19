@@ -9,7 +9,7 @@ the experiments in `../reports/评估方案v4.md`.
 
 | Stage | What happens |
 |---|---|
-| plan | The **Meta-Agent** looks for what holds the system back, checks it with matches of its own (`experiment` tool), and decides: who writes, which old entries return as opponents, what each side must achieve, time, places and trials. It keeps a list of issues with the expected effect and a date to check it, judges new entries and approves publication. At least every 10 rounds it gets more time for a review |
+| plan | The **Meta-Agent** sets the strategy of the contest and oversees it: from the results, and matches of its own if it wants (`experiment` tool), it decides who writes, which old entries return as opponents, what each side must achieve, time, places and trials; it judges new entries and approves publication. At least every 10 rounds it gets more time for a review |
 | write | The **Problem** and the **Algorithm Generator** work in parallel and answer each request of the Meta-Agent, which they know only as "the league": code replaces any name of the Meta-Agent in what reaches them, and they write to it in `outbox/to_league.md`. The problem side poses what it likes, of old types or new ones; the algorithm side chooses what to answer. Each sees the other side's latest entries with code (except `solver.py`), the statements of all types, the raw scores, and what became of its own submissions. Each may test drafts with a few trials, and run scripts of its own in the sandbox with the `bench` tool |
 | admit | Format and static scan locally; reproducibility, feasibility and a contract test on the cluster. One chance to repair. What passes enters the library. Each side also keeps its own library: it retires entries and corrects summaries and READMEs; a corrected README is judged again |
 | play | The match on the cluster: 1 = new problems x previous algorithms, 2 = previous problems x new algorithms, 3 = new x new, called = new x entries the Meta-Agent called back, look_back = new problems x older algorithms, first = problems x the first algorithm of the type, yardstick = random older problems x new, previous and first algorithms. |
@@ -85,7 +85,7 @@ Waiting and undone work do not count as running time.
 | Path | Content | Undone with a stage? |
 |---|---|---|
 | `world/meta`, `world/problem_side`, `world/algorithm_side` | the agents' directories: inbox, outbox, `kb/` (each agent's own space, in any form), `attic/` (what it emptied or cut), `archive/` (per type, what a side recorded after each match; append-only), library | yes |
-| `world/system/` | `state.json`; one file per round in `results/` (every run with its seed), `rounds/` (plan, issues, verdicts, rosters, replies, library changes, failures, times), `experiments/` and `snapshots/`; `setup/` (the settings, prompts and code of this run) | yes |
+| `world/system/` | `state.json`; one file per round in `results/` (every run with its seed), `rounds/` (plan, verdicts, rosters, replies, library changes, failures, times), `experiments/` and `snapshots/`; `setup/` (the settings, prompts and code of this run) | yes |
 | `history.git` | every version of `world/`, one per stage. Tags: `round-00012`, `hour-024` | - |
 | `ledger.jsonl` | cost of every agent call (USD, tokens, model, context) and cluster job (core hours); a call stopped from outside is priced from its tokens at `agents.prices` | no |
 | `archive/round_*.tar.gz` | per agent call: prompts, transcript, settings, result; per cluster job: code and outcome | no |
@@ -168,7 +168,7 @@ A run keeps the settings it was created with. It refuses to continue with change
     seos/files.py       file helpers                     seos/modules.py     kb/ modules an entry imports, frozen into it
     seos/agents.py      Claude Code calls                seos/transport.py   Slurm jobs
     seos/children.py    agents and local jobs die with the run, however it ends
-    seos/governance.py  limits of the plan, issue list   seos/outbox.py      what the two sides hand in
+    seos/governance.py  limits of the plan               seos/outbox.py      what the two sides hand in
     seos/trial.py       what trials, benches, experiments may run   seos/lab_tool.py    the tools the agents see
     seos/classes/       the three built-in types: schema, checker, objective, reference
     seos/catalogue.py   all types, built-in and defined by the problem side
@@ -177,7 +177,6 @@ A run keeps the settings it was created with. It refuses to continue with change
     prompts/            fixed roles and beliefs of the three agents
     seeds/              starting problems and algorithms
     hpc/                environment build and sandbox tests
-    tools/              render_prompts.py writes ../reports/三个agent提示词.md from a finished round
 
 ## Tests
 

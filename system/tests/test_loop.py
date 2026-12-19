@@ -337,20 +337,19 @@ def test_a_restore_brings_the_conversations_back(setup):
 
 
 def test_meta_agent_is_sent_back_once(setup):
-    """It may not skip the verdicts or a check that is due; what it has saved stays."""
+    """It may not skip the verdicts; what it has saved stays."""
     make, agents = setup
     s = make()
-    agents.plan = {"issues": [{"symptom": "a", "action": "b", "check_round": 2}]}
-    assert "meta_again" not in play_round(s)["agents"]                   # nothing to judge, nothing due
-    agents.plan, calls = {}, len(agents.seen["meta"])
+    assert "meta_again" not in play_round(s)["agents"]                   # nothing to judge yet
+    calls = len(agents.seen["meta"])
     rec = play_round(s)
     first, second = agents.seen["meta"][calls:]
-    assert second["task"].startswith("# You stopped") and "due for I-001" in second["task"] and "verdicts on" in second["task"]
+    assert second["task"].startswith("# You stopped") and "verdicts on" in second["task"]
     assert "This was the task" not in second["task"]                     # it goes on in the same conversation
     assert "outbox/plan.json" in second and "meta_again" in rec["agents"]
     fair = [{"id": i, "legitimate": True, "reason": "x"} for side in s.lib for i, c in s.lib[side].cards.items() if i not in s.state["judged"]]
-    agents.verdicts, agents.plan = fair, {"issues": [{"id": "I-001", "status": "solved", "result": "yes"}]}
-    assert "meta_again" not in play_round(s)["agents"] and s.state["issues"]["closed"]
+    agents.verdicts = fair
+    assert "meta_again" not in play_round(s)["agents"]
 
 
 def test_the_problem_side_defines_a_type(setup):
@@ -531,22 +530,6 @@ def test_opponents_in_either_form():
     assert governance.opponents({"opponents": ["a", 1, {}]}) == ["a"]
     assert governance.opponents({"opponents": {"problem": ["a"], "algorithm": ["b", None], "x": "c"}}) == ["a", "b"]
     assert governance.opponents({"opponents": "a"}) == governance.opponents({}) == []
-
-
-def test_issue_list():
-    new = {"symptom": "only one class", "action": "play all", "check_round": 500}
-    issues, changes = governance.update_issues({"open": [], "closed": [], "count": 0}, {"issues": [
-        new, {"symptom": "no action"}, 5, {"id": "I-009", **new}, {**new, "check_round": True}]}, 7, 12)
-    assert [i["id"] for i in issues["open"]] == ["I-001", "I-002"] == [c["id"] for c in changes]
-    assert issues["open"][0]["check_round"] == 37 and issues["open"][1]["check_round"] == 12
-    issues, _ = governance.update_issues(issues, {"issues": [{"id": "I-001", "status": "solved"}]}, 8, 12)
-    assert len(issues["open"]) == 2                              # closed only with a result
-    issues, changes = governance.update_issues(issues, {"issues": [{"id": "I-001", "status": "solved", "result": "gap halved"}, *[new] * 20]}, 9, 3)
-    assert [i["id"] for i in issues["closed"]] == ["I-001"] and issues["closed"][0]["closed_round"] == 9
-    assert [i["id"] for i in issues["open"]] == ["I-002", "I-003", "I-004"] and len(changes) == 3
-    for t in range(10, 40):
-        issues, _ = governance.update_issues(issues, {"issues": [{"id": i["id"], "status": "dropped", "result": "x"} for i in issues["open"]] + [new]}, t, 3)
-    assert len(issues["closed"]) == 12 and issues["count"] == 34 and issues["closed"][-1]["closed_round"] == 39
 
 
 def test_yardstick_compares_on_the_same_instances():

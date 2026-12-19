@@ -39,7 +39,6 @@ governance:
   review_every: 10             # rounds at most between two reviews; the Meta-Agent may ask sooner
   max_opponents: 8             # entries per side the Meta-Agent may call back as opponents
   max_requests: 3              # per side and round
-  max_issues: 12               # open at the same time
 
 experiment:                    # the Meta-Agent's own matches; never counted as scores
   per_round: 2

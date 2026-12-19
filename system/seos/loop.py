@@ -81,7 +81,7 @@ class System:
             "fielded": {s: {} for s in SIDES},                   # per type, what a side fielded before this round
             "current": {s: [] for s in SIDES},                   # types of each side's last roster
             "messages": {s: "" for s in SIDES},                  # from each side to the Meta-Agent
-            "issues": {"open": [], "closed": [], "count": 0}, "replies": {s: [] for s in SIDES}, "last_review": 0, "review_next": False,
+            "replies": {s: [] for s in SIDES}, "last_review": 0, "review_next": False,
             "feedback": {s: {"not_accepted": []} for s in SIDES}, "rounds_without_scores": 0, "standards": {},
             "kb_seen": {},                                       # per agent, its kb/ {path: bytes} when its last round began
             "elapsed_s": 0.0, "snapshots_until_s": 0.0,
@@ -229,10 +229,11 @@ class System:
         self.agents.keep(self._sessions(), self.store.path / SESSIONS, self._label())
 
     def _due(self, who):
-        """(context, window) if the agent's conversation goes on and has reached its limit: it hands over in this round."""
+        """(context, limit) if the agent's conversation goes on and has reached its limit: it hands over in this round."""
         c, role = self.state["conversations"][who], "meta" if who == "meta" else f"{who}_generator"
-        if c["context"] >= self.cfg["agents"][role]["handover_tokens"] and self.agents.has_session(self._session(self._home(who))):
-            return c["context"], c["window"] or c["context"]
+        limit = self.cfg["agents"][role]["handover_tokens"]
+        if c["context"] >= limit and self.agents.has_session(self._session(self._home(who))):
+            return c["context"], limit
         return None
 
     def _renew(self, who, heir):
@@ -349,7 +350,6 @@ class System:
         write(inbox / "yardstick.csv", self._yardstick())
         self._show_types(inbox, own=False)                       # the others are in the problem library, which it reads
         write(inbox / "experiments.csv", views.experiments(self.store.read("experiments")))
-        write_yaml(inbox / "issues.yaml", {k: s["issues"][k] for k in ("open", "closed")})
         write_yaml(inbox / "replies.yaml", s["replies"])
         for side in SIDES:
             write(inbox / f"from_{side}_side.md", s["messages"][side] or "No message.\n")
@@ -387,7 +387,6 @@ class System:
         answer = read_json(out / "plan.json", {})
         answer = answer if isinstance(answer, dict) else {}
         s["plan"] = governance.read_plan(answer, s["plan"], self.cfg)
-        s["issues"], issue_changes = governance.update_issues(s["issues"], answer, t, gov["max_issues"])
         s["standards"], standard_changes = governance.read_standards(answer, s["standards"], self.cfg["reference_time"], self.types.adjustable, t)
         s["review_next"], s["last_review"] = answer.get("review_next") is True, t if review else s["last_review"]
         verdicts, open_to_verdict = [], {*to_judge, *played["problem"], *played["algorithm"]}
@@ -414,7 +413,7 @@ class System:
         s["called"] = {side: list(dict.fromkeys(
             i for i in governance.opponents(answer) if self.lib[side].playable(i) and i not in s["previous"][side]))[:gov["max_opponents"]] for side in SIDES}
         s["record"] |= {"reasons": str(answer.get("reasons", "no usable plan was received"))[:2000],
-                        "verdicts": verdicts, "published": published, "review": review, "issues": issue_changes, "standards": standard_changes,
+                        "verdicts": verdicts, "published": published, "review": review, "standards": standard_changes,
                         "experiments": len(desk.done)}
 
     def _defines(self, entry_id):
@@ -431,14 +430,13 @@ class System:
                 self.lib[side].update(i, f"type closed: {reason}", status="rejected")
 
     def _left_undone(self, out, to_judge):
-        """The duties code can check: a plan, verdicts, and a word on every issue that was due."""
+        """The duties code can check: a plan and the verdicts."""
         answer = read_json(out / "plan.json")
         if not isinstance(answer, dict):
             return ["a readable outbox/plan.json"]
-        named = {k: {str(x.get("id")) for x in items(answer, k) if isinstance(x, dict)} for k in ("verdicts", "issues")}
-        due = [i["id"] for i in self.state["issues"]["open"] if i["check_round"] <= self.state["round"] and i["id"] not in named["issues"]]
-        unjudged = [i for i in to_judge if i not in named["verdicts"]]
-        return ([f"verdicts on {', '.join(unjudged)}"] if unjudged else []) + ([f"the result of the check that was due for {', '.join(due)}"] if due else [])
+        named = {str(x.get("id")) for x in items(answer, "verdicts") if isinstance(x, dict)}
+        unjudged = [i for i in to_judge if i not in named]
+        return [f"verdicts on {', '.join(unjudged)}"] if unjudged else []
 
     # ---------- stage 2: both generators write ----------
     def _write(self):

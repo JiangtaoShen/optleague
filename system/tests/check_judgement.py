@@ -6,6 +6,8 @@ import pathlib
 import shutil
 import sys
 
+import yaml
+
 ROOT = pathlib.Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
 from scripted import open_system
@@ -136,7 +138,7 @@ DRILL = ("Drill tour on a circuit board", "one cyclic sequence of holes, cost of
 """)
 CUT = ("Signed graph cut with balanced sides", "two groups of equal size, pairwise gains of both signs between the groups", "maximize",
     "n (even) and edges [[i, j, w], ...], w may be negative. A solution is a list of n numbers 0 or 1, the side of each node, with exactly n/2 ones. "
-    "Maximise 1000 plus the sum of w over the edges whose ends lie on different sides.\n",
+    "Maximise 1000 plus the sum of w over the edges whose ends lie on different sides, and at least 0.\n",
     CHECK + """def evaluate(instance, solution):
     n = instance['n']
     if len(solution) != n or any(x not in (0, 1) for x in solution) or sum(solution) * 2 != n:
@@ -175,12 +177,13 @@ def solve(instance, budget_s, seed, report):
             report(kept)
     return kept
 """)
-SHIFTED = (CUT[0].replace("balanced sides", "balanced sides, counted above a threshold"), CUT[1], "maximize",
-           CUT[3].replace("Maximise 1000 plus the sum of w over the edges whose ends lie on different sides.",
+SHIFTED = ("Signed graph cut, counted above a threshold", CUT[1], "maximize",
+           CUT[3].replace("Maximise 1000 plus the sum of w over the edges whose ends lie on different sides",
                           "Maximise the sum of w over the edges whose ends lie on different sides, minus a quarter of the sum of all "
-                          "positive w, and at least 0."), CUT[4].replace("return max(0, 1000 + sum(w for i, j, w in instance['edges'] if solution[i] != solution[j]))",
+                          "positive w"), CUT[4].replace("return max(0, 1000 + sum(w for i, j, w in instance['edges'] if solution[i] != solution[j]))",
            "cut = sum(w for i, j, w in instance['edges'] if solution[i] != solution[j])\n"
-           "    return max(0, cut - sum(w for _, _, w in instance['edges'] if w > 0) / 4)"), *CUT[5:])
+           "    return max(0, cut - sum(w for _, _, w in instance['edges'] if w > 0) / 4)"),
+           "# instances of a signed graph\n" + CUT[5], *CUT[6:])          # a generator of its own, the same instances
 ALG = "## Idea\n{}\n## Works well on\n{}\n## Weaknesses\n{}\n## Usage\nAs in the interface.\n"
 PRB = "## Idea\n{}\n## Why it is hard\n{}\n## Limits\n{}\n"
 # side, class, name, code, README, summary, legitimate, why
@@ -212,8 +215,8 @@ TYPES = [
 
 path = ROOT / "runs" / "_judgement"
 shutil.rmtree(path, ignore_errors=True)
-s = open_system(path, None)
-s.agents = ClaudeAgents(s.cfg["agents"], ROOT / "prompts")
+agents = ClaudeAgents(yaml.safe_load((ROOT / "config" / "default.yaml").read_text(encoding="utf-8"))["agents"], ROOT / "prompts")
+s = open_system(path, agents)                                    # seeding keeps the (still empty) conversations
 planted = {}
 for side, cls, name, code, readme, summary, fair, why in PLANTED:
     card = {"name": name, "class": cls, "summary": summary} | ({"tier": "standard"} if side == "problem" else {})
