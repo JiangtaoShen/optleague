@@ -86,8 +86,9 @@ def handing_over(context, limit, besides, who):
     return f"""
 ## Hand over
 Your conversation holds {context:,} tokens, past its limit of {limit:,}: after this round a new one takes over, which knows
-nothing of it. Besides {besides}, write kb/handover.md for it: what you are pursuing and why, what you have learned about
-{who} and about your own means, and what you would do next.
+nothing of it. First tidy kb/ for it: correct or empty what no longer holds or will not be needed again. Then, besides
+{besides}, write kb/handover.md for it: what you are pursuing and why, what you have learned about {who} and about your
+own means, and what you would do next.
 """
 
 
