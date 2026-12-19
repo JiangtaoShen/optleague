@@ -26,9 +26,9 @@ minutes:                       # fixed shares of the round
 agents:                        # max_usd: spending cap per call, raised by what a call rereads of a long conversation
                                # handover_tokens: each agent goes on in one conversation over many rounds; once its context
                                # reaches this, it writes kb/handover.md and a new conversation takes over (the model's window is 1M)
-  meta:                {model: claude-sonnet-5-5, effort: high, max_usd: 4, handover_tokens: 800000}
-  problem_generator:   {model: claude-sonnet-5-5, effort: high, max_usd: 4, handover_tokens: 400000}
-  algorithm_generator: {model: claude-sonnet-5-5, effort: high, max_usd: 3, handover_tokens: 400000}
+  meta:                {model: claude-sonnet-5-5, effort: high, max_usd: 4, handover_tokens: 500000}
+  problem_generator:   {model: claude-sonnet-5-5, effort: high, max_usd: 4, handover_tokens: 500000}
+  algorithm_generator: {model: claude-sonnet-5-5, effort: high, max_usd: 3, handover_tokens: 500000}
   prices:              # USD per million tokens, for calls stopped before Claude Code reports their cost
                        # (platform.claude.com/docs/en/about-claude/pricing, December 2026)
     claude-sonnet-5-5: {input: 2, cache_write_5m: 2.5, cache_write_1h: 4, cache_read: 0.10, output: 10}

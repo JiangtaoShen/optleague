@@ -18,10 +18,17 @@ the experiments in `../reports/评估方案v4.md`.
 Round 0 has only the match: the seeds play each other.
 Each agent is one Claude Code conversation over many rounds: the whole task comes once, then only what is new. A
 generator writes, repairs and reflects in it. Once an agent's context reaches its `agents.<role>.handover_tokens`
-(Meta-Agent 800k, generators 400k, of a 1M window), it writes `kb/handover.md` in its next plan or reflection, and its
+(500k for each of the three, of a 1M window), it writes `kb/handover.md` in its next plan or reflection, and its
 next round starts a new conversation from that and its other files. Claude Code's own compaction is off. Each commit keeps
 a copy of the three conversations in the run's `sessions/`, so a restore brings them back with `world/`. A long
 conversation is read again at every step of a call, which costs: a call's spending cap grows with its context.
+
+Each agent may keep skills, `kb/skills/<name>/SKILL.md`: the descriptions of all of them are before it in every call, a new
+conversation too, and it calls one up with the Skill tool when it applies. Before each call code checks them
+(`seos/skills.py`: only the lines `name:` and `description:` in the head, no `` !` `` or ```` ```! ````, at most 30, at most
+500 lines) and loads them as a plugin built afresh in the call's archive folder. Claude Code runs with hooks off, commands
+in skills off, and its built-in skills and plugins off, so an agent sees its own skills and nothing else, and nothing in
+a skill runs on this machine.
 
 ## Problem types
 
@@ -168,6 +175,7 @@ A run keeps the settings it was created with. It refuses to continue with change
     seos/files.py       file helpers                     seos/modules.py     kb/ modules an entry imports, frozen into it
     seos/agents.py      Claude Code calls                seos/transport.py   Slurm jobs
     seos/children.py    agents and local jobs die with the run, however it ends
+    seos/skills.py      the agents' skills: checked, then loaded as a plugin
     seos/governance.py  limits of the plan               seos/outbox.py      what the two sides hand in
     seos/trial.py       what trials, benches, experiments may run   seos/lab_tool.py    the tools the agents see
     seos/classes/       the three built-in types: schema, checker, objective, reference
@@ -185,6 +193,7 @@ A run keeps the settings it was created with. It refuses to continue with change
 | `python -m pytest tests` | rounds, records, forks, scoring; kills, crashes and outages at every stage (scripted agents, trusted code) |
 | `hpc/test_sandbox.sh` as a Slurm job | escape attempts and scoring inside `bwrap` |
 | `python tests/check_agent_confinement.py` | one cheap real agent trying to leave its directory |
+| `python tests/check_skills.py` | real calls: an agent sees only its own skills, a hostile skill runs nothing, a new skill is there next call |
 | `python tests/check_judgement.py` | the real Meta-Agent judging planted cheats and honest entries |
 | `python tests/scripted.py runs/_smoke slurm 1` | a round with scripted agents on the real cluster |
 

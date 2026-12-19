@@ -2,6 +2,7 @@
 import json
 import re
 
+from . import skills
 from .catalogue import SECONDS
 from .library import CODE_FILE
 from .lint import ALLOWED_IMPORTS, README_HEADINGS
@@ -41,8 +42,23 @@ gap in units of the gap of the type's first algorithm on the same instance: 0 = 
 first algorithm."""
 
 
+SKILLS = f"""How you work in a kind of situation, which you want to recall whenever it comes up, you may keep as a skill, one
+for each kind: kb/skills/<name>/SKILL.md. It begins with these lines, and nothing else stands between them:
+---
+name: <the name of its folder: a-z 0-9 -, at most 40 characters>
+description: <when it applies, one line of at most {skills.DESCRIPTION} characters>
+---
+In every call, a new conversation too, the descriptions of all your skills are before you, and you call one up with the Skill
+tool as {skills.PLUGIN}:<name>. SKILL.md has at most {skills.LINES} lines and no !` or ```!; other files in its folder you read as
+files. At most {skills.MOST} skills. A skill that breaks these rules is not loaded, and you are told why."""
+
+
+def refusals(refused):
+    return f"\nSkills not loaded: {'; '.join(refused)}." if refused else ""
+
+
 def knowledge(kb, limit, code=False, others="Nobody else reads it or tidies it.", memory=None):
-    (files, size), changed = kb
+    (files, size), changed, refused = kb
     over = " You are over it: make room first." if size > limit else ""
     entries = """
 Your entries may import Python modules you keep there: kb/tools/ls.py is `from tools import ls` or `import tools.ls`, under the
@@ -52,7 +68,8 @@ not change it; the other side sees them with its code.""" if code else ""
     return f"""## Your own space
 kb/ is yours, in whatever form and order you choose. {memory} {others} It holds {files} file{'' if files == 1 else 's'}, {size / 1e6:.1f} MB; the limit is {limit / 1e6:.0f} MB.{over}
 Since your last round: {'; '.join(changed) or 'no change'}.
-To delete a file, write it empty. What you empty or cut to less than half is kept in attic/, as it was.{entries}"""
+To delete a file, write it empty. What you empty or cut to less than half is kept in attic/, as it was.{entries}
+{SKILLS}{refusals(refused)}"""
 
 
 def sections(side):
@@ -74,13 +91,13 @@ nothing of it. Besides {besides}, write kb/handover.md for it: what you are purs
 """
 
 
-def kb_line(notes, changed, limit):
+def kb_line(notes, changed, refused, limit):
     files, size = notes
     over = " You are over the limit: make room first." if size > limit else ""
-    return f"""kb/: {files} file{'' if files == 1 else 's'}, {size / 1e6:.1f} MB of {limit / 1e6:.0f} MB.{over} Since your last round: {'; '.join(changed) or 'no change'}."""
+    return f"""kb/: {files} file{'' if files == 1 else 's'}, {size / 1e6:.1f} MB of {limit / 1e6:.0f} MB.{over} Since your last round: {'; '.join(changed) or 'no change'}.{refusals(refused)}"""
 
 
-def meta(t, cfg, libraries, to_judge, publishable, state, review, experiments, minutes, notes, changed, resumed=False,
+def meta(t, cfg, libraries, to_judge, publishable, state, review, experiments, minutes, notes, changed, refused=(), resumed=False,
          handover=None, heir=False):
     """The whole task when a conversation starts; while it goes on, only what is new in this round.
     handover: (context, limit) when this is the conversation's last round; heir: a conversation handed over to this one."""
@@ -105,7 +122,7 @@ Not judged yet: {to_judge or 'none this round'}. Give a verdict for each one you
 outbox/plan.json, outbox/to_problem_side.md and outbox/to_algorithm_side.md, as before. publish only from
 {publishable or 'none this round'}; the last review was round {state['last_review']}.
 {last}
-{kb_line(notes, changed, cfg['kb_max_bytes'])}
+{kb_line(notes, changed, refused, cfg['kb_max_bytes'])}
 """
     return f"""# Round {t}: {'review and ' if review else ''}plan
 
@@ -174,7 +191,7 @@ The whole round must end within {cfg['round_minutes']} minutes, your own time in
 outbox/to_problem_side.md and outbox/to_algorithm_side.md: your reading of the results for each side, at most 40 lines
 each. Raw scores are attached by code.
 {last}
-{knowledge((notes, changed), cfg['kb_max_bytes'], memory=META_MEMORY)}
+{knowledge((notes, changed, refused), cfg['kb_max_bytes'], memory=META_MEMORY)}
 """
 
 
@@ -350,7 +367,8 @@ results.csv. You have about {minutes:.0f} minutes to record what the round taugh
 - outbox/archive/<type>.md, named by the type code, for each type you have something to record about: what this round
   taught you about it. It is added to archive/<type>.md, which keeps every round's record of that type and cannot be
   changed later. Code adds the round and the scores of your entries.
-- kb/: what holds beyond one type. Change it as you see fit.
+- kb/: what holds beyond one type; a way of working that you want to recall whenever its kind of situation comes up, as
+  a skill in kb/skills/. Change it as you see fit.
 {handing_over(*handover, "these records", "the other side") if handover else ""}"""
 
 

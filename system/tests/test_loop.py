@@ -431,7 +431,7 @@ def test_new_types_can_be_switched_off(setup, tmp_path):
         assert check(x | {"card": x["card"] | {"class": cls}}), cls
     assert "rules.py: evaluate is not defined" in str(check(x | {"files": x["files"] | {"rules.py": "def check_instance(i): pass"}}))
     assert "also needs simple.py" in str(check(x | {"files": {k: v for k, v in x["files"].items() if k != "simple.py"}}))
-    assert "Your own problem types" not in tasks.generator("problem", 1, s.state["plan"], s.cfg | {"new_types": False}, ((0, 0), []), 9, [])
+    assert "Your own problem types" not in tasks.generator("problem", 1, s.state["plan"], s.cfg | {"new_types": False}, ((0, 0), [], []), 9, [])
     assert check(x | {"card": x["card"] | {"type": TYPE | {"sources": ["ALE-Bench: ahc005", "own idea"]}}}) == []
 
 

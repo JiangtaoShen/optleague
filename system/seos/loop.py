@@ -13,7 +13,7 @@ import secrets
 import time
 import uuid
 
-from . import governance, ids, kb, lint, outbox, tasks, views
+from . import governance, ids, kb, lint, outbox, skills, tasks, views
 from .agents import AgentsUnavailable
 from .catalogue import Catalogue
 from .classes import REGISTRY
@@ -253,7 +253,8 @@ class System:
         for attempt in (1, 2, 3):
             d, session, c = self.store.open_call(t, name), self._session(cwd), self.state["conversations"][self._who(cwd)]
             res = self.agents.call(role, cwd, task, d, max(30, until - time.time()), session=session,
-                                   context=c["context"] if self.agents.has_session(session) else 0, **options)
+                                   context=c["context"] if self.agents.has_session(session) else 0,
+                                   skills=pathlib.Path(cwd) / "kb" / "skills", **options)
             if res.context:
                 c["context"], c["window"] = res.context, res.window
             info = {"status": res.status, "seconds": res.seconds, "usd": res.usd, "estimated": res.estimated, "tokens": res.tokens,
@@ -306,11 +307,12 @@ class System:
                 self.store.close_job(t, record, res, seconds=round(time.time() - start, 1), **info)
 
     def _space_before(self, who, root):
-        """Before an agent's round: (its kb/ as it is, (files, bytes), what changed in it since its last round)."""
+        """Before an agent's round: (its kb/ as it is, (files, bytes), what changed in it since its last round, why
+        skills of it are not loaded)."""
         notes, files = kb.tidy(root / "kb"), kb.snapshot(root / "kb")
         now, seen = {k: len(v) for k, v in files.items()}, self.state["kb_seen"].get(who)
         self.state["kb_seen"][who] = now
-        return files, notes, kb.changes(seen, now) if seen is not None else []
+        return files, notes, kb.changes(seen, now) if seen is not None else [], skills.read(root / "kb" / "skills")[1]
 
     @staticmethod
     def _space_after(root, before):
@@ -356,7 +358,7 @@ class System:
         write_yaml(inbox / "last_plan.yaml", s["plan"] | {"opponents": s["called"], "fielded": played})
         write(inbox / "activity.csv", views.activity(self.store.read("rounds"), SIDES))
         write(inbox / "spaces.csv", self._spaces())
-        before, notes, changed = self._space_before("meta", self.meta)
+        before, notes, changed, refused = self._space_before("meta", self.meta)
         judged, has_played = set(s["judged"]), {r[side] for r in self.rows for side in SIDES}
         to_judge = newest([[c for i, c in self.lib[side].cards.items() if i in has_played - judged] for side in SIDES], self.cfg["judge_at_once"])
         publishable = newest([[c for i, c in self.lib[side].cards.items() if i in judged and c["status"] == "active"
@@ -368,7 +370,7 @@ class System:
         resumed, handover = self.agents.has_session(self._session(self.meta)), self._due("meta")
         task = tasks.meta(t, self.cfg, {side: self.lib[side].root.as_posix() for side in SIDES},
                           [f"{i} (defines the type {ids.class_of(i)})" if self._defines(i) else i for i in to_judge], publishable,
-                          s, review, allowed, minutes, notes, changed, resumed=resumed, handover=handover,
+                          s, review, allowed, minutes, notes, changed, refused, resumed=resumed, handover=handover,
                           heir=s["conversations"]["meta"]["heir"])
         options = {"readable": [self.lib[side].root for side in SIDES], "tool": {"experiment": desk}}
         self.call("meta", self.meta, task, end, **options)
@@ -471,10 +473,10 @@ class System:
         if c["window"] and c["context"] > 0.8 * c["window"]:     # it should have handed over in a reflection by now
             self._renew(side, heir=False)
         resumed = self.agents.has_session(self._session(d))
-        before, notes, changed = self._space_before(side, d)
+        before, notes, changed, refused = self._space_before(side, d)
         desk, bench = TrialDesk(self, side, s["round"], opponents, s["plan"]["trials"], end), BenchDesk(self, side, s["round"], end)
         shelf = self.shelf() if side == "problem" else []
-        self.call(f"{side}_generator", d, tasks.generator(side, s["round"], s["plan"], self.cfg, (notes, changed), (end - time.time()) / 60,
+        self.call(f"{side}_generator", d, tasks.generator(side, s["round"], s["plan"], self.cfg, (notes, changed, refused), (end - time.time()) / 60,
                                                           self._waiting(), shelf, resumed=resumed, heir=s["conversations"][side]["heir"]),
                   end, tool={"trial": desk, "bench": bench}, readable=[p for p, _ in shelf])
         self._space_after(d, before)

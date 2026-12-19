@@ -18,6 +18,7 @@ import threading
 import time
 
 from . import children
+from .skills import PLUGIN, build as build_skills
 from .files import write
 
 log = logging.getLogger("seos")
@@ -31,7 +32,31 @@ def agent_env():
     env = {k: v for k, v in os.environ.items() if k in KEEP or not k.startswith(("CLAUDE", "ANTHROPIC_"))}
     return env | {"MCP_TOOL_TIMEOUT": "900000",
                   "DISABLE_AUTOUPDATER": "1",          # the version must not change during a run
-                  "DISABLE_AUTO_COMPACT": "1"}         # a conversation ends by handing over in files, never by a summary
+                  "DISABLE_AUTO_COMPACT": "1",         # a conversation ends by handing over in files, never by a summary
+                  "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1"}          # an agent's skills are its own (seos/skills.py)
+
+
+def builtin_plugins(exe):
+    """The plugins built into Claude Code, which an agent's call turns off: they would bring skills of their own."""
+    try:
+        out = subprocess.run([exe, "plugin", "list", "--json"], capture_output=True, text=True, env=agent_env(),
+                             stdin=subprocess.DEVNULL, timeout=60).stdout
+        return sorted(p["id"] for p in json.loads(out) if str(p.get("id", "")).endswith("@builtin"))
+    except (subprocess.SubprocessError, ValueError, TypeError, KeyError):
+        return []
+
+
+def at_start(transcript):
+    """The plugins and skills Claude Code loaded for a call, from the first line of its transcript."""
+    try:
+        with open(transcript, encoding="utf-8") as f:
+            for line in f:
+                m = json.loads(line)
+                if m.get("type") == "system" and m.get("subtype") == "init":
+                    return {"plugins": [p.get("name") for p in m.get("plugins") or []], "skills": m.get("skills") or []}
+    except (OSError, ValueError):
+        pass
+    return {"plugins": [], "skills": []}
 
 
 class AgentsUnavailable(Exception):
@@ -226,35 +251,42 @@ class ClaudeAgents:
             raise RuntimeError("claude is not on PATH")
         self.version = subprocess.run([self.exe, "--version"], capture_output=True, text=True, env=agent_env(),
                                       stdin=subprocess.DEVNULL).stdout.strip()
+        # Nothing that runs commands on this machine, and no skills but the agent's own
+        self.settings = json.dumps({"disableAllHooks": True, "disableSkillShellExecution": True, "disableBundledSkills": True,
+                                    "enabledPlugins": {p: False for p in builtin_plugins(self.exe)}})
 
     has_session, forget, keep, label_of, put_back = map(staticmethod, (has_session, forget, keep, label_of, put_back))
 
     def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), tool=None, system=None, session=None,
-             context=0):
+             context=0, skills=None):
         """`tool`: {name from lab_tool.py: the function that answers it}. `session`: the id of the agent's conversation;
         the call resumes it if it exists, otherwise starts it. Without one the call keeps nothing. `context`: the tokens
-        the conversation holds, which every step of the call reads again: the budget of the call grows with them."""
+        the conversation holds, which every step of the call reads again: the budget of the call grows with them.
+        `skills`: the agent's kb/skills, loaded as a plugin rebuilt for this call."""
         c, d = self.cfg[role], pathlib.Path(log_dir)
         prices = self.cfg.get("prices") or {}
         rate = next((prices[k]["cache_read"] for k in sorted(prices, key=len, reverse=True) if c["model"].startswith(k)), 0)
         reread = context * REREADS * rate / 1e6
         max_usd = round(c["max_usd"] + reread, 2)
         system = system or (self.prompts / f"{role}.md").read_text(encoding="utf-8")
-        cmd = [self.exe, "-p", "--restricted", "--strict-mcp-config", "--disable-slash-commands",
+        cmd = [self.exe, "-p", "--restricted", "--strict-mcp-config",
                "--output-format", "stream-json", "--verbose", "--model", c["model"],
                "--effort", c["effort"], "--max-budget-usd", str(max_usd), "--permission-mode", "dontAsk",
-               "--tools", "Read,Glob,Grep,Write,Edit", "--system-prompt", system,
-               "--allowedTools", "Read", "Glob", "Grep", *(f"Edit(./{w}/**)" for w in writable)]
+               "--tools", "Read,Glob,Grep,Write,Edit,Skill", "--system-prompt", system, "--settings", self.settings,
+               "--allowedTools", "Read", "Glob", "Grep", "Skill", *(f"Edit(./{w}/**)" for w in writable)]
         cmd += [f"mcp__lab__{name}" for name in tool or ()]
         resumed = bool(session) and has_session(session)
         cmd += ["--resume", session] if resumed else ["--session-id", session] if session else ["--no-session-persistence"]
         for r in readable:
             cmd += ["--add-dir", str(r)]
+        plugin, names, refused = build_skills(pathlib.Path(skills), d / "skills") if skills else (None, [], [])
+        if plugin:
+            cmd += ["--plugin-dir", str(plugin)]
         write(d / "system.md", system)
         write(d / "task.md", task)
         write(d / "call.json", json.dumps({"model": c["model"], "effort": c["effort"], "max_usd": max_usd,
                                            "limit_s": round(seconds), "claude_code": self.version,
-                                           "session": session, "resumed": resumed}))
+                                           "session": session, "resumed": resumed, "skills": names, "skills_refused": refused}))
         start, late = time.time(), False
         with lab_tool(tool) if tool else contextlib.nullcontext() as mcp, \
                 open(d / "transcript.jsonl", "wb") as out, open(d / "stderr.txt", "wb") as err:
@@ -266,6 +298,10 @@ class ClaudeAgents:
             except subprocess.TimeoutExpired:
                 late = True
         used = round(time.time() - start, 1)
+        loaded = at_start(d / "transcript.jsonl")
+        if [p for p in loaded["plugins"] if p != PLUGIN]:
+            log.warning("%s: Claude Code loaded plugins that are not the agent's own: %s", role, loaded["plugins"])
+        write(d / "loaded.json", json.dumps(loaded))
         final, tokens, models, messages = read_transcript(d / "transcript.jsonl")
         read = paths_read(d / "transcript.jsonl")
         context, window = context_of(final, messages)

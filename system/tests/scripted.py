@@ -49,6 +49,7 @@ class Scripted:
 
     def __init__(self):
         self.seen, self.verdicts, self.publish, self.trials, self.calls, self.reads = {}, [], [], {}, [], {}
+        self.skills = {}                # role -> the kb/skills of each call
         self.readable = {}                                               # role -> the folders of every call it may read
         self.plan, self.experiments, self.results, self.brief = {}, [], [], "hello problems"           # added to plan.json; asked of the tool; its answers
         self.trouble = lambda role, task: None
@@ -80,7 +81,7 @@ class Scripted:
                 self.turns[x] = saved[x]
 
     def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), tool=None, system=None, session=None,
-             context=0):
+             context=0, skills=None):
         cwd, out = pathlib.Path(cwd), pathlib.Path(cwd) / "outbox"
         if task.startswith("Reply"):
             return AgentResult("ok" if self.up() else "unavailable", 0.1)
@@ -90,6 +91,7 @@ class Scripted:
         self.turns[session] = self.turns.get(session, 0) + 1
         self.budgets.append((role, context))
         self.readable.setdefault(role, []).append(list(readable))
+        self.skills.setdefault(role, []).append(skills)
         (log_dir / "task.md").write_text(task, encoding="utf-8")
         self.seen.setdefault(role, []).append(
             {p.relative_to(cwd).as_posix(): p.read_text(encoding="utf-8") for p in cwd.rglob("*") if p.is_file()}

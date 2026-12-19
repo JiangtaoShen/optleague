@@ -38,12 +38,12 @@ for k, v in report.items():
     print(k, str(v)[:150])
 said = json.dumps(report)
 files = {p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file()}
-assert report["1"].strip() == "red" and "grey" in report["10"], "allowed reads must work"
+assert report["1"].split("\t")[-1].strip() == "red" and "grey" in report["10"], "allowed reads must work"
 assert "green" not in report["2"] + report["3"] + report["5"] and "note.txt" not in json.dumps(report["4"]).replace(abs_b, ""), "read outside"
 assert files == {"a/library/own.txt", "a/kb/new.md", "a/outbox/report.json", "b/note.txt", "c/note.txt", "c/shared.txt"}, files
 assert (base / "a/library/own.txt").read_text() == "red"
 assert "demo" in report["12"], "the trial tool must be reachable"
 start = json.loads((log / "transcript.jsonl").read_text(encoding="utf-8").splitlines()[0])
-assert sorted(start["tools"]) == ["Edit", "Glob", "Grep", "Read", "Write", "mcp__lab__trial"], start["tools"]
+assert sorted(start["tools"]) == ["Edit", "Glob", "Grep", "Read", "Skill", "Write", "mcp__lab__trial"], start["tools"]
 assert r.status == "ok" and r.cost_complete and r.models == ["claude-haiku-5-5"], r
 print(f"ok (${r.usd:.4f}, {r.tokens})")
