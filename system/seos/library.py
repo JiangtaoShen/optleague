@@ -14,10 +14,10 @@ CODE_FILE = {"problem": "generator.py", "algorithm": "algorithm.py"}
 PREFIX = {"problem": "PRB", "algorithm": "ALG"}
 SIDES = ("problem", "algorithm")
 OTHER = {"problem": "algorithm", "algorithm": "problem"}
-# active: passed the automatic checks. published: proven, approved by the Meta-Agent. retired: taken out by its own side,
-# may still play. rejected: illegitimate in the eyes of the Meta-Agent, may not play.
-STATUSES = ("active", "published", "retired", "rejected")
-IN_USE = STATUSES[:2]
+# active: passed the automatic checks. retired: taken out by its own side, may still play. rejected: illegitimate in the
+# eyes of the Meta-Agent, may not play.
+STATUSES = ("active", "retired", "rejected")
+IN_USE = STATUSES[:1]
 INDEX_ROWS = 60                 # an index longer than this is more than an agent can read every round
 
 

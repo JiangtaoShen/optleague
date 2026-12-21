@@ -1,27 +1,19 @@
-round_minutes: 40              # hard limit for a whole round; pauses do not count
+round_minutes: 60              # hard limit for a whole round; pauses do not count
 
 new_types: true                # the problem side may define problem types of its own; false: only those in seos/classes
 
-# What the Meta-Agent decides every round: [default, lowest, highest]
-plan:
-  generation_minutes: [15, 4, 18]
-  trials: [4, 1, 12]           # test runs per side while it writes (12-19: 8 ran out with minutes left in real10)
-  problem_roster: [4, 1, 12]   # most entries a side may field
-  algorithm_roster: [4, 1, 12]
-  instances_per_problem: [4, 1, 8]
-  look_back: [2, 1, 6]         # older entries drawn at random per type and side
-
-# The reference in RT.CVRP (PyVRP) and in a type the problem side defined (its solver) gets this many times the algorithms'
-# time. The Meta-Agent sets it per type, up or down: [default, lowest, highest]
+# The reference of a problem-side trial, which has no fixed instances yet: its solver with this many times the algorithms'
+# time; [default, lowest, highest]. The league's own scores are regrets against the best known (references below).
 reference_time: [2, 0.5, 10]
 
 minutes:                       # fixed shares of the round
   meta: 7
-  review: 14                   # instead of meta, when the Meta-Agent steps back for a review
+  plan_again: 2                # for a plan that failed the check
+  write: 20                    # both sides at once
   repair: 4
-  match: 8                     # always kept free for the match
-  match_longest: 12            # a match never takes longer
-  reflect: 4                   # for each side to record what the match taught it
+  match: 15                    # always kept free for the match
+  match_longest: 15            # a match never takes longer
+  reflect: 10                  # each side reflects and consolidates its kb/, in one call
 
 agents:                        # max_usd: spending cap per call, raised by what a call rereads of a long conversation
                                # handover_tokens: each agent goes on in one conversation over many rounds; once its context
@@ -36,24 +28,26 @@ agents:                        # max_usd: spending cap per call, raised by what 
     claude-haiku-5-5:  {input: 0.10, cache_write_5m: 0.125, cache_write_1h: 0.20, cache_read: 0.01, output: 0.50}   # prompts up to 100k tokens
 
 governance:
-  review_every: 10             # rounds at most between two reviews; the Meta-Agent may ask sooner
-  max_opponents: 8             # entries per side the Meta-Agent may call back as opponents
+  max_opponents: 6             # entries per side the Meta-Agent names as opponents, per type
+  focus: 2                     # focus types a round
+  n_open: 4                    # a new type only while fewer than this are open
+  revisit_every: 10            # rounds after which a type in plateau is due a revisit (a reminder only)
   max_requests: 3              # per side and round
 
-experiment:                    # the Meta-Agent's own matches; never counted as scores
-  per_round: 2
-  per_review: 5
-  seconds: 180
-  instances: 4                 # at most, per problem
-  max_entries: 8               # per side
-  max_runs: 128
-  poll_s: 15
+match:                         # per round: for each type played, the new entries of both sides against the Meta-Agent's
+                               # opponents, the type's strongest algorithm and a sample of older entries
+  instances: 5                 # drawn from the score pool of each problem, the same for every pair of that problem
+  holdout: 2                   # held-out instances (always the first ones) on which the round's new algorithms and the
+                               # strongest play too: the frontier and the plateau signal are measured on them, never fed back
+  sample: 2                    # older entries per type and side, drawn at random
+  max_runs: 400                # sampled pairs go first, then instances, down to 3
 
 trial:
+  per_round: 12                # per side
   seconds: 120                 # for the runs of one trial
-  instances: 2
+  instances: 2                 # fresh ones, for a draft problem of the problem side
   max_entries: 3
-  max_runs: 24
+  max_runs: 60                 # of one trial; the algorithm side's trials use up to all trial instances of each problem
   poll_s: 15
 
 bench:                         # each side's own scripts, run like entries
@@ -61,11 +55,28 @@ bench:                         # each side's own scripts, run like entries
   seconds: 150                 # for one job, of which about 40 go to starting it
   poll_s: 15
 
+# Fixed instances and long references (references.py). A problem's instances are made once, when it is admitted.
+references:
+  pools: {score: 30, trial: 10, holdout: 10}
+  minutes: 10                  # first long runs of the problem's solver on every instance
+  seeds: 2                     # solver seeds of the first long runs
+  extend_minutes: 30           # once more for instances whose runs were still improving in their second half
+  extend_seeds: 4
+  improving: 0.002             # relative gain in the second half of a run above which it counts as still improving
+  cores: 64                    # of one reference job: about 16 core hours per problem take some 20 minutes
+  least_gain: 0.002            # interval check: the long runs beat a run with the algorithms' time by at least this
+  short_within: 0.10           # ... and by at most this
+  headroom: 0.05               # the strongest older algorithms must stay at least this far from the best known
+
 judge_at_once: 12              # new entries the Meta-Agent judges per round
-publish_min_runs: 6            # scored runs an entry needs before it can be published
-kb_max_bytes: 5000000       # each agent's kb/: notes, code, data, tools in any form; stated in the task, not enforced
-snapshot_hours: [0, 3, 6, 12]  # running time, then every 12 hours
-snapshot_every_hours: 12
+
+kb:                            # each side's kb/ (kb.py): stated in the task and checked in the health report, not enforced
+  max_bytes: 2000000
+  lib_modules: 40
+  skills_soft: 20
+  skills_hard: 30
+  unused_rounds: 15            # a file not read, imported, called up or changed for this long is listed
+  scratch_rounds: 5            # a file in scratch/ untouched for this long goes to attic/
 
 backend: slurm                 # slurm | local (no sandbox: trusted code only)
 hpc:
@@ -77,9 +88,3 @@ hpc:
   poll_s: 30
   queue_allowance_s: 300
   result_wait_s: 120            # NFS: the login node may see a result file a compute node wrote up to a minute late
-
-# Read-only folders the problem side may read while it writes: problems to learn from, combine or pose in its own words.
-# Paths are relative to system/; a folder that does not exist is left out. The data stay outside git (licences, size).
-# Empty: CO-Bench and ALE-Bench (../shelf/) are kept for the evaluation (E3), so no run may have read them. To use them in
-# a run anyway, list them here, e.g. {path: ../shelf/co-bench, about: "CO-Bench: 36 operations-research problems, ..."}.
-shelf: []

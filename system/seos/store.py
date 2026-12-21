@@ -95,7 +95,7 @@ class Store:
         return self._git("rev-parse", "--verify", f"{version}^{{commit}}").strip()
 
     def versions(self):
-        """The tags, such as round-00012 and hour-024."""
+        """The tags, such as round-00012."""
         return self._git("tag").split()
 
     def extract(self, version, dest, paths=()):

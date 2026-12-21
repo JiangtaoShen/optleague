@@ -46,11 +46,11 @@ class Local:
     def ready(self):
         pass
 
-    def run(self, key, bundle, limit_s, stop_at=None, poll_s=None):
+    def run(self, key, bundle, limit_s, stop_at=None, poll_s=None, cores=None):
         with tempfile.TemporaryDirectory() as d:
             src, dst = os.path.join(d, "b.json"), os.path.join(d, "r.json")
             with open(src, "w", encoding="utf-8") as fh:
-                json.dump(bundle | {"cores": self.cores}, fh)
+                json.dump(bundle | {"cores": cores or self.cores}, fh)
             env = os.environ | {"SEOS_SANDBOX": "none", "PYTHONPATH": str(PACKAGE.parent)}
             try:
                 subprocess.run([sys.executable, "-m", "seos.worker.main", src, dst], env=env, check=True, timeout=limit_s + 120,
@@ -103,16 +103,19 @@ class Slurm:
     def ready(self):
         self.ssh("ls seos/env.tar.gz")
 
-    def run(self, key, bundle, limit_s, stop_at=None, poll_s=None):
+    def run(self, key, bundle, limit_s, stop_at=None, poll_s=None, cores=None):
+        """cores: for this job instead of the usual number, with memory in proportion (reference jobs)."""
         key = f"{key}-{int(time.time())}"          # a replayed round must never read an old result
         c, d = self.cfg, f"{self.base}/jobs/{key}"
+        n = cores or c["cores"]
+        mem = max(c["mem_gb"], -(-c["mem_gb"] * n // c["cores"]))
         minutes = int(limit_s // 60) + 4
         script = f"""#!/bin/bash
 #SBATCH -J seos-{key}
 #SBATCH -p {c['partition']}
 #SBATCH -C {c['constraint']}
-#SBATCH -c {c['cores']}
-#SBATCH --mem={c['mem_gb']}G
+#SBATCH -c {n}
+#SBATCH --mem={mem}G
 #SBATCH -t {minutes}
 #SBATCH -o {d}/log.txt
 set -e

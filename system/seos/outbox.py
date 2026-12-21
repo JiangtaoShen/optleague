@@ -69,11 +69,11 @@ def with_type_of(x, definer):
     return x, checked
 
 
-def read_roster(side, out, lib, plan):
-    """(selected entries, drafts, problems) from roster.json"""
+def read_roster(side, out, lib, limit):
+    """(selected entries, drafts, problems) from roster.json, at most `limit` items of it"""
     roster = read_json(out / "roster.json", [])
     selected, drafts, problems = [], [], []
-    for item in (roster if isinstance(roster, list) else [])[:plan[f"{side}_roster"]]:
+    for item in (roster if isinstance(roster, list) else [])[:limit]:
         item = item if isinstance(item, dict) else {}
         mode, name, parent = item.get("mode"), str(item.get("dir")), None
         if mode == "select":
@@ -140,8 +140,6 @@ def tidy(side, out, lib):
             problems.append(f"{p.name}: {'; '.join(errors)}")
         elif readme != target.read_text(encoding="utf-8"):
             write(target, readme)
-            if lib.cards[p.stem]["status"] == "published":       # approved with another README
-                lib.update(p.stem, "new README, to be approved again", status="active")
             lib.log(f"{p.stem}: README corrected by its side")
             done.append({"id": p.stem, "readme": True})
     return done, problems

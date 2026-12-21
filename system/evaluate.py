@@ -4,8 +4,11 @@
   python evaluate.py ask FOLDER TASK.md WORK [--inbox DIR] [--model X]         one call of an exported agent; its answer is in WORK/outbox/
   python evaluate.py RUN e1 [--versions V ...] [--memory M ...] [--models X ...] [--name e1]   the problem agents pose the same problems
   python evaluate.py RUN e2 [--versions V ...] [--memory M ...] [--models X ...] [--name e2]   the algorithm agents solve the same problems
+  python evaluate.py RUN pose --versions V --name T          the problem agent of V poses a test set, frozen in evaluations/T/
+  python evaluate.py RUN e2 --testset T ...                  E2 on that test set instead of problems of the run
+  python evaluate.py RUN lib --testset T --versions V ...    each version's library on the test set as it stands, no agent
 
-Versions are tags of runs/RUN/history.git, every hour-NNN by default. Every version is evaluated with every memory variant
+Versions are tags of runs/RUN/history.git: round 0, every tenth round and the last one by default. Every version is evaluated with every memory variant
 (config/evaluation.yaml, full by default: E7 leaves out parts of the memory) and on every model (the run's by default: E8
 gives the memory to another model). --final (default: the last round) fixes the libraries that score. Results:
 runs/RUN/evaluations/NAME/*.csv, with the agents of every command under that name. The same command continues an
@@ -23,11 +26,18 @@ import run as league
 from seos import children, export
 from seos.agents import ClaudeAgents
 from seos.evaluation import Evaluation, agent_name
+from seos.testset import TestSet
 from seos.store import Store
 from seos.transport import Local, Slurm
 
 ROOT = pathlib.Path(__file__).resolve().parent
 log = logging.getLogger("seos")
+
+
+def default_versions(tags, every=10):
+    """round-00000, every tenth round and the last round: the versions of a run that are compared by default."""
+    rounds = sorted(v for v in tags if v.startswith("round-"))
+    return sorted({v for v in rounds if int(v[6:]) % every == 0} | set(rounds[-1:]))
 
 
 def main():
@@ -41,6 +51,7 @@ def main():
     ap.add_argument("--model", help="ask: another model than the agent's")
     ap.add_argument("--final")
     ap.add_argument("--name")
+    ap.add_argument("--testset", help="e2, lib: the name of a posed and frozen test set")
     ap.add_argument("--config", default=ROOT / "config" / "evaluation.yaml")
     ap.add_argument("--inbox", help="ask: a folder whose files become the call's inbox/")
     ap.add_argument("--minutes", type=float, default=15, help="ask: time limit of the call")
@@ -61,7 +72,7 @@ def main():
     store = Store(ROOT / "runs" / a.first)
     if not store.exists():
         sys.exit(f"there is no run {a.first}")
-    if a.what not in ("export", "e1", "e2"):
+    if a.what not in ("export", "e1", "e2", "pose", "lib"):
         sys.exit(f"unknown command {a.what}")
     settings = yaml.safe_load(pathlib.Path(a.config).read_text(encoding="utf-8"))
     unknown = set(a.memory) - set(settings["memory"])
@@ -81,17 +92,27 @@ def main():
     children.end_with_me()
     logging.getLogger().addHandler(logging.FileHandler(store.path / "evaluations" / name / "evaluation.log", encoding="utf-8"))
     cfg = store.settings()
-    roles = {"e1": "problem_generator", "e2": "algorithm_generator"}
+    roles = {"pose" if a.what == "pose" else "e1": "problem_generator", "e2": "algorithm_generator"}
     agents = ClaudeAgents({role: cfg["agents"][role] | {"max_usd": settings[e]["max_usd"]} for e, role in roles.items()}
                           | {"prices": cfg["agents"].get("prices") or {}}, store.setup / "prompts")
     transport = Slurm(f"{a.first}-eval", cfg["hpc"]) if cfg["backend"] == "slurm" else Local()
     transport.prepare()
     transport.ready()
-    versions = a.versions or sorted(v for v in store.versions() if v.startswith("hour-"))
+    versions = a.versions or default_versions(store.versions())
     named = [agent_name(v, m, x) for v in versions for m in a.memory for x in a.models or [None]]
-    ev = Evaluation(store.path, name, settings, agents, transport, a.final)
+    if a.what == "lib" and not a.testset:
+        sys.exit("lib needs --testset")
+    if a.what in ("pose", "lib") or a.testset:
+        ev = TestSet(store.path, name, settings, agents, transport, a.final, a.testset)
+    else:
+        ev = Evaluation(store.path, name, settings, agents, transport, a.final)
     log.info("%s of %s: agents %s, scored with the libraries of %s", name, a.first, " ".join(named), ev.final)
-    getattr(ev, a.what)(named)
+    if a.what == "pose":
+        if len(named) != 1:
+            sys.exit("pose takes one version, that of the agent that poses")
+        ev.pose(named[0])
+    else:
+        getattr(ev, {"lib": "libraries"}.get(a.what, a.what))(named)
     lock.close()
 
 

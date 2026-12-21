@@ -41,10 +41,21 @@ def define(out, name, cls, files=OWN, **about):
 def draft(out, name, cls, code, side):
     d = out / name
     d.mkdir(parents=True, exist_ok=True)
-    card = {"name": name, "class": cls, "summary": "test entry"} | ({"tier": "fast"} if side == "problem" else {})
+    card = {"name": name, "class": cls, "summary": "test entry"} | ({"tier": "fast" if cls == "PK.OBPP" else "standard"} if side == "problem" else {})
     (d / "card.yaml").write_text(yaml.safe_dump(card))
     (d / "README.md").write_text(README[side])
     (d / ("generator.py" if side == "problem" else "algorithm.py")).write_text(code)
+
+
+def playable(readable):
+    """{side: {type: [ids]}} of the entries in the libraries a call may read, oldest first."""
+    out = {"problem": {}, "algorithm": {}}
+    for root in map(pathlib.Path, readable):
+        for card in sorted(root.glob("*/*/*/card.yaml")):
+            c = yaml.safe_load(card.read_text())
+            if c["status"] != "rejected":
+                out["problem" if c["id"].startswith("PRB") else "algorithm"].setdefault(c["class"], []).append(c["id"])
+    return out
 
 
 class Scripted:
@@ -54,7 +65,8 @@ class Scripted:
         self.seen, self.verdicts, self.publish, self.trials, self.calls, self.reads = {}, [], [], {}, [], {}
         self.skills = {}                # role -> the kb/skills of each call
         self.readable = {}                                               # role -> the folders of every call it may read
-        self.plan, self.experiments, self.results, self.brief = {}, [], [], "hello problems"           # added to plan.json; asked of the tool; its answers
+        self.plan, self.plan_back, self.brief = {}, {}, "hello problems"    # added to plan.json; added when it comes back
+        self.focus = ["RT.TSP", "PK.OBPP"]
         self.trouble = lambda role, task: None
         self.up = lambda: True                                           # the answer to the question whether the service works
         self.conversations, self.kept = [], set()                        # (role, first line of the task, session); sessions kept
@@ -107,16 +119,21 @@ class Scripted:
             (cwd / "kb").mkdir(exist_ok=True)
             (cwd / "kb" / "handover.md").write_text(f"what {role} was doing")
         if role.startswith("meta"):
-            self.results = [tool["experiment"](x) for x in self.experiments]
-            (out / "plan.json").write_text(json.dumps({
-                "generation_minutes": 99, "instances_per_problem": 1, "third_evaluation": True,
-                "reasons": "test", "verdicts": self.verdicts, "publish": self.publish} | self.plan))
-            (out / "to_problem_side.md").write_text(self.brief)
+            if task.startswith("# Round"):
+                entries = playable(readable)
+                focus = [c for c in self.focus if c in entries["problem"]]
+                (out / "plan.json").write_text(json.dumps({
+                    "focus": [{"type": c, "reason": "test"} for c in focus],
+                    "opponents": {c: {side: entries[side].get(c, [])[:6] for side in entries} for c in focus},
+                    "revisit": None, "new_type": {"open": False, "reason": "test"}, "states": [],
+                    "requests": {"problem": ["a request"], "algorithm": []},
+                    "reasons": "test", "verdicts": self.verdicts} | self.plan))
+                (out / "to_problem_side.md").write_text(self.brief)
+            elif self.plan_back:
+                (out / "plan.json").write_text(json.dumps(json.loads((out / "plan.json").read_text()) | self.plan_back))
         elif task.startswith("# After the match"):
-            (out / "archive").mkdir()
-            (out / "archive" / "RT.TSP.md").write_text(f"lesson of call {len(self.calls)}")
-            (out / "archive" / "XX.md").write_text("no such type")
-            (cwd / "kb").mkdir(exist_ok=True)
+            (cwd / "kb" / "types" / "RT.TSP").mkdir(parents=True, exist_ok=True)
+            (cwd / "kb" / "types" / "RT.TSP" / "card.md").write_text(f"lesson of call {len(self.calls)}")
             (cwd / "kb" / "notes.md").write_text("short")
         elif task.startswith("# Repair"):
             if role == "algorithm_generator":
@@ -181,9 +198,16 @@ class Expert:
             draft(out, "problem", cls[1] if cls else "RT.TSP", TSP % 30, "problem")
 
 
-def config_without_shelf():
-    """The settings of a run, without a shelf: a test that wants one says so."""
-    cfg = yaml.safe_load((ROOT / "config/default.yaml").read_text(encoding="utf-8")) | {"shelf": []}
+SMALL = {"references": {"pools": {"score": 3, "trial": 2, "holdout": 1}, "minutes": 0.02, "seeds": 1, "extend_minutes": 0.04,
+                        "extend_seeds": 1, "cores": 2},
+         "match": {"instances": 2, "holdout": 1, "sample": 1, "max_runs": 60}}
+
+
+def small_config():
+    """The settings of a run, with small pools and short references: a test that wants more says so."""
+    cfg = yaml.safe_load((ROOT / "config/default.yaml").read_text(encoding="utf-8"))
+    for k, v in SMALL.items():
+        cfg[k] = cfg[k] | v
     path = pathlib.Path(tempfile.gettempdir()) / "seos_test_config.yaml"
     path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
     return path
@@ -191,7 +215,7 @@ def config_without_shelf():
 
 def new_store(path):
     store = Store(path)
-    store.create(config_without_shelf())
+    store.create(small_config())
     return store
 
 

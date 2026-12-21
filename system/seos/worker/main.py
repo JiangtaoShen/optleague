@@ -3,7 +3,17 @@
 Bundle "check": {"mode": "check", "deadline_s", "entries": [{"key", "side", "class", "code"}], "seeds"}
 Bundle "bench": {"mode": "bench", "deadline_s", "code", "seconds"}: a script an agent runs for itself
 Bundle "match": {"mode": "match", "deadline_s", "problems": {id: {class, tier, code}},
-                 "algorithms": {id: {class, code}}, "pairs": [[evaluation, prob, alg]], "seeds": [...]}
+                 "algorithms": {id: {class, code}}, "pairs": [[evaluation, prob, alg]], "seeds": [...], "preview"?}:
+                 fresh instances with a reference each; with "preview" (a problem side's trial) the solver of a problem
+                 of a type of its own also runs with the algorithms' time ("solver_short"), for the interval check
+Bundle "league": {"mode": "league", "deadline_s", "problems", "algorithms", "pairs": [[evaluation, prob, alg, pools?]],
+                  "instances": {prob: [[pool_key, seed], ...]}}: the league's own matches and trials, on the fixed instances
+                  of each problem and without a reference: the league keeps the best known solution of each instance. A
+                  pair with pools plays only the instances of those pools
+Bundle "reference": {"mode": "reference", "deadline_s", "problems": {id: {class, tier, code, solver, type?}},
+                     "tasks": [{"key", "problem", "seed", "kind": "short" | "long", "seconds", "solver_seed"}]}:
+                     the problem's own solver on the instance generate(seed), with the algorithms' time (short) or for
+                     `seconds` (long); a built-in type without a solver of the problem side uses its outside solver
 Entries of a type the problem side defined also have "type" {rules, seconds, objective}; its problems have "solver" and
 "reference_time" (its time, as a multiple of the algorithms'), in the check also "simple" when they define the type; its algorithms have "sample" in the check, the code of a generator.
 """
@@ -133,6 +143,41 @@ def make_reference(prob, inst):
                                         prob.get("reference_time", 2.0))}
 
 
+def reference_run(prob, inst, task):
+    """One run of a problem's solver: objective at the end and at half time, to tell whether it was still improving."""
+    cls = host.type_of(prob["class"], prob.get("type"))
+    seconds = cls.budget(inst, TIERS[prob["tier"]]) if task["kind"] == "short" else float(task["seconds"])
+    if time.time() + seconds > END + 60:
+        raise NotRun("not enough time left in this job")
+    if prob.get("solver"):
+        r = host.play(prob["solver"], cls, inst, seconds / cls.budget(inst, 1.0), int(task["solver_seed"]))
+        return {"objective": r["objective"], "objective50": r["objective50"], "seconds": seconds}
+    if task["kind"] == "short":
+        raise NotRun("a built-in type has no solver of its own to run with the algorithms' time")
+    return {"objective": float(cls.reference(inst, seconds)), "objective50": None, "seconds": seconds,
+            "bound": getattr(cls, "REFERENCE_IS_BOUND", False)}
+
+
+def references(pool, b):
+    """All tasks of a reference job; every instance is made once, however many runs it gets."""
+    probs, tasks = b["problems"], b["tasks"]
+    made = {k: pool.apply_async(_guard, (make_instance, probs[k[0]], k[1])) for k in dict.fromkeys((t["problem"], t["seed"]) for t in tasks)}
+    made = {k: _result(j) for k, j in made.items()}
+    jobs = [(t, pool.apply_async(_guard, (reference_run, probs[t["problem"]], made[t["problem"], t["seed"]]["instance"], t)))
+            for t in tasks if made[t["problem"], t["seed"]]["status"] == "ok"]
+    done = [(t, _result(j)) for t, j in jobs]
+    rows = [t | {"instance_hash": digest(made[t["problem"], t["seed"]]["instance"])} | r for t, r in done]
+    rows += [t | {"status": made[t["problem"], t["seed"]]["status"], "error": made[t["problem"], t["seed"]].get("error")}
+             for t in tasks if made[t["problem"], t["seed"]]["status"] != "ok"]
+    return rows, sum(r["wall_s"] for r in [*made.values(), *(r for _, r in done)])
+
+
+def solver_short(prob, inst):
+    """The problem's own solver with the algorithms' time: the short run of the interval check."""
+    cls = host.type_of(prob["class"], prob.get("type"))
+    return {"objective": host.play(prob["solver"], cls, inst, TIERS[prob["tier"]], 0)["objective"]}
+
+
 def run_match(prob, alg, inst, seed):
     cls, factor = host.type_of(prob["class"], prob.get("type")), TIERS[prob["tier"]]
     if time.time() + cls.budget(inst, factor) > END + 60:                   # would be cut off half-way: do not start
@@ -164,6 +209,10 @@ def main(bundle_path, result_path):
             jobs = [(e["key"], pool.apply_async(_guard, (check_entry, e, b["seeds"]))) for e in b["entries"]]
             out["checks"] = {k: _result(j) for k, j in jobs}
             out["busy_core_s"] = sum(r["wall_s"] for r in out["checks"].values())
+        elif b["mode"] == "league":
+            out["runs"], out["busy_core_s"] = league(pool, b)
+        elif b["mode"] == "reference":
+            out["runs"], out["busy_core_s"] = references(pool, b)
         else:
             out["runs"], out["busy_core_s"] = match(pool, b)
     out["job_s"] = time.time() - float(os.environ.get("SEOS_T0", t0))      # from the start of the job script
@@ -179,15 +228,18 @@ def match(pool, b):
     inst = {k: pool.apply_async(_guard, (make_instance, probs[k[0]], seeds[k[1]])) for k in keys}
     inst = {k: _result(j) for k, j in inst.items()}
     good = [k for k in keys if inst[k]["status"] == "ok"]
-    refs, jobs = {}, []
+    refs, shorts, jobs = {}, {}, []
     for i, seed in enumerate(seeds):                       # instance 0 of every pair first, if time should run out
         for k in [k for k in good if k[1] == i]:
             refs[k] = pool.apply_async(_guard, (make_reference, probs[k[0]], inst[k]["instance"]))
+            if b.get("preview") and probs[k[0]].get("type") and probs[k[0]].get("solver"):   # its reference is that solver too
+                shorts[k] = pool.apply_async(_guard, (solver_short, probs[k[0]], inst[k]["instance"]))
         jobs += [(ev, p, a, i, pool.apply_async(_guard, (run_match, probs[p], algs[a], inst[p, i]["instance"], algorithm_seed(seed, a))))
                  for ev, p, a in b["pairs"] if (p, i) in refs]
     runs = [(ev, p, a, i, _result(j)) for ev, p, a, i, j in jobs]
     refs = {k: _result(j) for k, j in refs.items()}
-    busy = sum(r["wall_s"] for r in [*inst.values(), *refs.values(), *(r[4] for r in runs)])
+    shorts = {k: _result(j) for k, j in shorts.items()}
+    busy = sum(r["wall_s"] for r in [*inst.values(), *refs.values(), *shorts.values(), *(r[4] for r in runs)])
 
     rows = [{"evaluation": ev, "problem": p, "algorithm": a, "instance": i, "error": inst[p, i]["error"],
              "status": "not_run" if inst[p, i]["status"] == "not_run" else "problem_failed"}
@@ -204,9 +256,36 @@ def match(pool, b):
                 r |= host.gaps(r, ref)
             elif r["status"] == "failed":
                 r |= {"gap": 1.0, "gap10": 1.0, "gap50": 1.0}
+            short = shorts[k].get("objective") if k in shorts else None
             rows.append({"evaluation": ev, "problem": p, "algorithm": a, "instance": i, "reference": ref,
-                         "instance_hash": digest(inst[k]["instance"]), **r})
+                         "instance_hash": digest(inst[k]["instance"]), **({"solver_short": short} if k in shorts else {}), **r})
     return rows, busy
+
+
+def league(pool, b):
+    """Runs on fixed instances, the first instance of every pair first, should time run out."""
+    probs, algs, instances = b["problems"], b["algorithms"], b["instances"]
+    made = {(p, k): pool.apply_async(_guard, (make_instance, probs[p], seed)) for p, ks in instances.items() for k, seed in ks}
+    made = {key: _result(j) for key, j in made.items()}
+    seeds = {(p, k): seed for p, ks in instances.items() for k, seed in ks}
+    jobs, rows = [], []
+    mine = [(pair[:3], [x for x in instances[pair[1]] if len(pair) < 4 or x[0].split("/")[0] in pair[3]]) for pair in b["pairs"]]
+    for i in range(max(map(len, instances.values()), default=0)):
+        for (ev, p, a), ks in mine:
+            if i >= len(ks):
+                continue
+            k = ks[i][0]
+            base = {"evaluation": ev, "problem": p, "algorithm": a, "instance": i, "pool_key": k}
+            if made[p, k]["status"] != "ok":
+                rows.append(base | {"status": "not_run" if made[p, k]["status"] == "not_run" else "problem_failed",
+                                    "error": made[p, k].get("error")})
+                continue
+            inst = made[p, k]["instance"]
+            jobs.append((base | {"instance_hash": digest(inst)},
+                         pool.apply_async(_guard, (run_match, probs[p], algs[a], inst, algorithm_seed(seeds[p, k], a)))))
+    done = [(base, _result(j)) for base, j in jobs]
+    rows += [base | r for base, r in done]
+    return rows, sum(r["wall_s"] for r in [*made.values(), *(r for _, r in done)])
 
 
 if __name__ == "__main__":

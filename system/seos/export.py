@@ -35,7 +35,7 @@ PARTS = ("library", "skills", "notes", "archive")       # L, Σ, K, H
 
 
 def export(run, version, side, dest, without=()):
-    """The agent of one side ("problem" or "algorithm") at a version of the run in folder run, such as hour-024.
+    """The agent of one side ("problem" or "algorithm") at a version of the run in folder run, such as round-00050.
     without: parts of its memory (PARTS) it is exported without."""
     if set(without) - set(PARTS):
         raise ValueError(f"unknown parts of memory {sorted(set(without) - set(PARTS))}; the parts are {', '.join(PARTS)}")

@@ -1,11 +1,14 @@
 """Runs the agents ask for themselves. Never counted as scores.
 
-Trials: a generator tests drafts against the opponents of this round while it writes.
+Trials: a generator tests drafts against the opponents of this round while it writes. The algorithm side's trials run on
+the fixed trial instances of each problem and give regrets against the best known; the problem side's trials of a draft,
+which has no fixed instances yet, run on fresh ones and give regrets against the best found there, with a preview of the
+headroom check and, in a type of its own, of the interval check.
 Benches: a generator runs a script of its own, e.g. to test a tool or to measure on instances.
-Experiments: the Meta-Agent plays any entries of the two libraries against each other to check a suspicion.
 """
 import json
 import logging
+import math
 import secrets
 import statistics
 import threading
@@ -13,9 +16,11 @@ import time
 
 import yaml
 
-from . import ids, lint, modules, outbox, views
+from . import ids, lint, modules, outbox, references
+from .classes import REGISTRY
 from .library import CODE_FILE, OTHER
 from .transport import ClusterUnavailable, JobFailed
+from .views import note as views_note
 
 log = logging.getLogger("seos")
 TURNAROUND_S = 100                  # queueing, unpacking and download of one trial
@@ -24,7 +29,7 @@ BROKE_OFF = {"OUT_OF_MEMORY": "the job as a whole ran out of memory",           
              "TIMEOUT": "the job as a whole ran past its time limit",
              "FAILED": "the worker that runs the entries stopped with an error"}
 MAX_REQUESTS = 30                   # including those refused before anything ran
-PLURAL = {"trial": "trials", "bench": "benches", "experiment": "experiments"}
+PLURAL = {"trial": "trials", "bench": "benches"}
 SEED_BELOW = 2**31                  # for generate(seed) everywhere; numpy's older generators refuse larger seeds
 
 
@@ -71,7 +76,7 @@ class Desk:
         """Run time of a job that still returns in time. Uses up one of the allowed requests."""
         seconds = min(self.cfg["seconds"], self.end - time.time() - TURNAROUND_S)
         if seconds < 45:
-            raise Refused(f"too little time left for this; finish your {'plan' if self.kind == 'experiment' else 'entries'}")
+            raise Refused("too little time left for this; finish your entries")
         with self.lock:
             if self.used >= self.allowed:
                 raise Refused(f"no {PLURAL[self.kind]} left")
@@ -80,11 +85,11 @@ class Desk:
                 self.ran_out = round((self.end - time.time()) / 60, 1)
         return seconds
 
-    def _play(self, number, letters, pairs, problems, algorithms, instances, seconds):
+    def _play(self, number, letters, pairs, problems, algorithms, instances, seconds, preview=False):
         problems = {k: v | {"tier": "standard" if v["tier"] == "extended" else v["tier"]} for k, v in problems.items()}     # ten times longer does not fit
         bundle = {"mode": "match", "seeds": [secrets.randbelow(SEED_BELOW) for _ in range(instances)],
                   "pairs": [[self.kind, p, a] for p, a in pairs],
-                  "problems": problems, "algorithms": algorithms}
+                  "problems": problems, "algorithms": algorithms, "preview": preview}
         return self.sys.job(self.kind, f"r{self.t:05d}{letters}{number}", bundle, seconds, stop_at=self.end,
                             poll_s=self.cfg["poll_s"])["runs"]
 
@@ -113,16 +118,45 @@ class TrialDesk(Desk):
             pairs += [(n, o) for o in dict.fromkeys([i for i in asked if ids.class_of(i) == e["class"]] or known)]
         if not pairs:
             raise Refused("the other side has nothing of this type; the entry will still get its contract test after you finish")
+        theirs |= {o: self.sys.bundle(other, o) for _, o in pairs if o not in theirs}
+        if self.side == "algorithm":
+            return self._on_trial_instances(number, pairs, mine, theirs)
         instances = self.cfg["instances"]
         if len(pairs) * instances > self.cfg["max_runs"]:
             raise Refused(f"{len(pairs)} pairs x {instances} instances is more than {self.cfg['max_runs']} runs; name fewer entries "
                           "or opponents")
         seconds = self._seconds()
-        theirs |= {o: self.sys.bundle(other, o) for _, o in pairs if o not in theirs}
-        problems, algorithms = (mine, theirs) if self.side == "problem" else (theirs, mine)
-        runs = self._play(number, f"t{self.side[0]}", [(n, o) if self.side == "problem" else (o, n) for n, o in pairs],
-                          problems, algorithms, instances, seconds)
-        return self._report(runs, pairs)
+        runs = self._play(number, "tp", pairs, mine, theirs, instances, seconds, preview=True)
+        return self._report(runs, pairs, mine)
+
+    def _on_trial_instances(self, number, pairs, mine, theirs):
+        """An algorithm side's trial: on the fixed trial instances of each problem, as many as fit in max_runs."""
+        book, problems = self.sys.book, list(dict.fromkeys(o for _, o in pairs))
+        missing = [p for p in problems if book.get(p) is None]
+        if missing:
+            raise Refused(f"{', '.join(missing)} have no trial instances")
+        per = max(1, self.cfg["max_runs"] // len(pairs))
+        instances = {p: [list(x) for x in book.instances(p, ("trial",))[:per]] for p in problems}
+        seconds = self._seconds()
+        bundle = {"mode": "league", "pairs": [["trial", o, n] for n, o in pairs], "instances": instances,
+                  "problems": theirs, "algorithms": mine}
+        runs = self.sys.job("trial", f"r{self.t:05d}ta{number}", bundle, seconds, stop_at=self.end, poll_s=self.cfg["poll_s"])["runs"]
+        runs = [r | {"round": self.t} for r in runs]
+        book.note_runs([r for r in runs if r["algorithm"] in self.sys.lib["algorithm"].cards])   # drafts do not raise the bar
+        lines = ["entry,problem,instance,status,regret,regret10,regret50,objective,best,time_s,note"]
+        for r in sorted(runs, key=lambda r: (r["algorithm"], r["problem"], r["instance"])):
+            best = book.best(r["problem"], r["pool_key"])
+            num = [references.regret(r.get(f"objective{k}"), best, r["status"]) if r["status"] in ("ok", "failed") else None
+                   for k in ("", "10", "50")] + [r.get("objective"), best, r.get("time_s")]
+            lines.append(",".join([r["algorithm"], r["problem"], r["pool_key"], r["status"],
+                                   *(f"{x:.4g}" if isinstance(x, (int, float)) else "" for x in num), views_note(r)]))
+        for n in dict.fromkeys(n for n, _ in pairs):
+            g = [references.regret(r.get("objective"), book.best(r["problem"], r["pool_key"]), r["status"])
+                 for r in runs if r["algorithm"] == n and r["status"] in ("ok", "failed")]
+            lines.append(f"# {n}: mean regret {statistics.mean(g):.4g} over {len(g)} runs" if g else f"# {n}: no scored run")
+        lines.append("# regret against the best solution known for each instance; best: that solution's objective, as minimised "
+                     "inside the league (the negative of the value in a type that is maximised)")
+        return "\n".join(lines)
 
     def _entry(self, name):
         lib = self.sys.lib[self.side]
@@ -138,8 +172,7 @@ class TrialDesk(Desk):
             raise Refused(f"{name}: cannot read card.yaml or {CODE_FILE[self.side]} ({type(e).__name__})")
         definer = self._definer(draft, out) if self.side == "problem" else None
         draft = outbox.with_type_of(draft, definer)[1] if definer else draft   # tried against the simple method of its type
-        errors = lint.check_draft(self.side, draft, lib, self.sys.types, self.sys.cfg["new_types"],
-                                 self.sys.shelf_check(self.side, during_call=True))
+        errors = lint.check_draft(self.side, draft, lib, self.sys.types, self.sys.cfg["new_types"])
         if errors:
             raise Refused(f"{name}: " + "; ".join(errors))
         return self.sys.draft_bundle(self.side, draft)
@@ -158,21 +191,59 @@ class TrialDesk(Desk):
                 continue
         return None
 
-    def _report(self, runs, pairs):
-        lines = ["entry,opponent,instance,status,gap,gap10,gap50,objective,reference,time_s,note"]
-        own, opp = ("problem", "algorithm") if self.side == "problem" else ("algorithm", "problem")
-        for r in sorted(runs, key=lambda r: (r[own], r[opp], r["instance"])):
-            num = [f"{r[k]:.4g}" if isinstance(r.get(k), float) else "" for k in ("gap", "gap10", "gap50")] + \
-                  [f"{r[k]:.10g}" if isinstance(r.get(k), (int, float)) and not isinstance(r.get(k), bool) else ""
-                   for k in ("objective", "reference")] + \
-                  [f"{r['time_s']:.4g}" if isinstance(r.get("time_s"), float) else ""]
+    def _report(self, runs, pairs, mine):
+        """A problem side's trial: the regret of each run against the best found on its instance (the reference included,
+        except where it is a lower bound), and per draft a preview of the two checks of its admission. The league's best
+        known comes from long runs and is at least as good, so its regrets and the solver's gain are at least as large."""
+        refs = self.sys.cfg["references"]
+        h, low, high = refs["headroom"], refs["least_gain"], refs["short_within"]
+        bound = lambda p: getattr(REGISTRY.get(mine[p]["class"]), "REFERENCE_IS_BOUND", False) and not mine[p].get("solver")
+        best, floor = {}, {}
+        for r in runs:
+            k = (r["problem"], r["instance"])
+            found = [r.get("solver_short")] + ([r.get("objective")] if r["status"] == "ok" else [])
+            if not bound(r["problem"]):
+                found.append(r.get("reference"))
+            elif isinstance(r.get("reference"), (int, float)):
+                floor[k] = r["reference"]
+            found = [v for v in found if isinstance(v, (int, float)) and not isinstance(v, bool)] + ([best[k]] if k in best else [])
+            if found:
+                best[k] = min(found)
+        num = lambda v, f: f"{v:{f}}" if isinstance(v, (int, float)) and not isinstance(v, bool) else ""
+        lines = ["entry,opponent,instance,status,regret,regret10,regret50,objective,best,reference,time_s,note"]
+        scored = {}
+        for r in sorted(runs, key=lambda r: (r["problem"], r["algorithm"], r["instance"])):
+            k = (r["problem"], r["instance"])
+            reg = [references.regret(r.get(f"objective{x}"), best.get(k), r["status"]) if r["status"] in ("ok", "failed") else None
+                   for x in ("", "10", "50")]
+            if reg[0] is not None:
+                to = min(best.get(k), floor.get(k, math.inf)) if k in best else None
+                scored.setdefault(r["problem"], {}).setdefault(r["algorithm"], []).append(references.regret(r.get("objective"), to, r["status"]))
             note = " ".join(str(r.get("error") or r.get("note") or "").split()).replace(",", ";")[-300:]
-            lines.append(",".join([r[own], r[opp], str(r["instance"]), r["status"], *num, note]))
+            lines.append(",".join([r["problem"], r["algorithm"], str(r["instance"]), r["status"], *(num(x, ".4g") for x in reg),
+                                   num(r.get("objective"), ".10g"), num(best.get(k), ".10g"), num(r.get("reference"), ".10g"),
+                                   num(r.get("time_s"), ".4g"), note]))
         for n in dict.fromkeys(n for n, _ in pairs):
-            g = [r["gap"] for r in runs if r[own] == n and r.get("gap") is not None]
-            lines.append(f"# {n}: median gap {statistics.median(g):.4g} over {len(g)} runs" if g else f"# {n}: no scored run")
-        lines.append("# objective: this run's cost or value; reference: what its gap is measured against, the reference solver's "
-                     "value on the same instance")
+            means = {a: statistics.mean(v) for a, v in scored.get(n, {}).items()}
+            if not means:
+                lines.append(f"# {n}: no scored run, so no preview")
+                continue
+            a = min(means, key=means.get)
+            to = "the lower bound" if bound(n) else "the best found"
+            lines.append(f"# {n}: headroom check: the strongest opponent here, {a}, has a mean regret of {means[a]:.4g} to {to}; "
+                         f"at least {h} is needed: {'passes' if means[a] >= h else 'fails'}")
+            pairs_short = {(r["problem"], r["instance"]): (r["solver_short"], r["reference"]) for r in runs if r["problem"] == n
+                           and isinstance(r.get("solver_short"), (int, float)) and isinstance(r.get("reference"), (int, float))}
+            if pairs_short:
+                gain = statistics.mean((s_ - ref) / max(abs(ref), 1e-12) for s_, ref in pairs_short.values())
+                verdict = (f"fails already: at most {high:.0%} is allowed" if gain > high else
+                           f"passes the lower limit of {low:.1%}; the upper limit of {high:.0%} is checked against the long runs"
+                           if gain >= low else f"below {low:.1%} here: the long runs must gain more, or the check fails")
+                lines.append(f"# {n}: interval check: your solver with {self.sys.cfg['reference_time'][0]} times the algorithms' time gains {gain:.2%} over "
+                             f"a run with their time; the league's long runs gain at least as much: {verdict}")
+        lines.append("# best: the lowest objective found on the instance here, by your solver or an opponent, as minimised inside the "
+                     "league; reference: your solver's (or, in a built-in type, the outside solver's) result with more time. "
+                     "The league's best known comes from long runs, so its regrets are at least as large as these")
         return "\n".join(lines)
 
 
@@ -202,51 +273,3 @@ class BenchDesk(Desk):
         return (f"{rel} ran for {res['time_s']:.1f} s{'; ' + res['note'] if res['note'] else ''}.\n"
                 f"main() returned{' (cut to 20000 characters)' if len(value) > 20000 else ''}:\n{value[:20000]}\n"
                 f"It printed{' (the last 8000 characters)' if res['cut'] else ''}:\n{res['printed']}")
-
-
-class ExperimentDesk(Desk):
-    def __init__(self, system, t, allowed, end):
-        super().__init__(system, "experiment", t, allowed, end)
-        self.done = []
-
-    def _run(self, args, number):
-        question = " ".join(str(args.get("question") or "").split())[:300]
-        if not question:
-            raise Refused("say in `question` what you want to find out")
-        mine = {side: self._entries(side, args.get(f"{side}s")) for side in ("problem", "algorithm")}
-        pairs = [(p, a) for p in mine["problem"] for a in mine["algorithm"] if ids.class_of(p) == ids.class_of(a)]
-        if not pairs:
-            raise Refused("no problem and algorithm of the same class")
-        asked = args.get("instances", 2)
-        instances = min(self.cfg["instances"], max(1, asked)) if isinstance(asked, int) else 2
-        if len(pairs) * instances > self.cfg["max_runs"]:
-            raise Refused(f"{len(pairs)} pairs x {instances} instances is more than {self.cfg['max_runs']} runs")
-        rows = self._play(number, "x", pairs, mine["problem"], mine["algorithm"], instances, self._seconds())
-        with self.lock:
-            self.done.append({"round": self.t, "question": question, "rows": rows})
-        return self._report(rows)
-
-    def _entries(self, side, names):
-        lib = self.sys.lib[side]
-        names = list(dict.fromkeys(map(str, names))) if isinstance(names, list) else []
-        if not 1 <= len(names) <= self.cfg["max_entries"]:
-            raise Refused(f"give 1 to {self.cfg['max_entries']} {side}s")
-        unknown = [n[:60] for n in names if not lib.playable(n)]
-        if unknown:
-            raise Refused(f"not in the {side} library, or illegitimate: {', '.join(unknown)}")
-        return {n: self.sys.bundle(side, n) for n in names}
-
-    @staticmethod
-    def _report(rows):
-        out, by = [views.table(["problem", "algorithm", "runs", "failed", "not_scored", "median_gap", "lowest_gap", "highest_gap",
-                                "time_s", "note"], views.pairs(rows)).rstrip()], {}
-        scored = [r for r in rows if r["status"] in views.SCORED]
-        by_instance = {}
-        for r in scored:
-            by_instance.setdefault((r["problem"], r["instance"]), {})[r["algorithm"]] = r["gap"]
-        for (_, _), gaps in by_instance.items():
-            for a, gap in gaps.items():
-                by.setdefault(a, []).append((gap, gap <= min(gaps.values()) + 1e-9))
-        out += [f"# {a}: mean gap {statistics.mean(g for g, _ in v):.4g} over {len(v)} runs, best or equal best on {sum(b for _, b in v)}"
-                for a, v in sorted(by.items(), key=lambda x: statistics.mean(g for g, _ in x[1]))]
-        return "\n".join(out)

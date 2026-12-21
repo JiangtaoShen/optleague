@@ -1,0 +1,45 @@
+# A small E2 on a test set posed after the run (seos/testset.py): 20 problems, 3 versions, short calls. A demo, not the
+# preregistered evaluation of ../paper/主张与实验.md: the same steps at a size that costs tens of dollars.
+#   python evaluate.py main pose --versions round-00100 --name demo-ts --config config/evaluation_demo.yaml
+#   python evaluate.py main lib --testset demo-ts --versions round-00000 round-00050 round-00100 --name demo-lib --config config/evaluation_demo.yaml
+#   python evaluate.py main e2  --testset demo-ts --versions round-00000 round-00050 round-00100 --name demo-e2  --config config/evaluation_demo.yaml
+seed: 20261221
+instances: 4                   # fixed instances per problem
+reference_time: 2
+parallel: 6
+job_minutes: 40
+max_runs: 400
+max_usd: 60                    # E2 starts no further batch once its calls have cost this much
+
+memory:
+  full: []
+
+e1:                            # not used here; evaluate.py reads its max_usd for the problem agent of e1
+  max_usd: 3
+
+pose:                          # the problem agent of the last version poses; the first that pass in each group are kept
+  minutes: 12
+  repair_minutes: 6
+  max_usd: 3                   # per problem
+  keep: {old_early: 5, old_late: 5, new: 10}
+  old_early: [PK.OBPP, RT.CVRP, SC.NWJS, GR.COLOR, NP.MWAY, CP.THIEF]           # types of rounds 0-50: known at round 50
+  old_late: [QA.QAP, NT.ADDSEQ, ML.DTREE, BM.BICOVER, CD.CODE, TT.ROBIN]        # types of rounds 51-100: only round 100 knows them
+  new:                         # structures for new types, none of them a type of the run
+    - "a project schedule with precedence relations and renewable resources"
+    - "staff rostering with coverage demands and rest rules"
+    - "a vehicle route with paired pickups and deliveries under a capacity"
+    - "a maximum-weight clique in a weighted graph"
+    - "a knapsack with several capacity dimensions and pairwise item interactions"
+    - "an orienteering tour that collects prizes within a length budget"
+    - "a linear ordering of the vertices of a weighted tournament"
+    - "few disks or monitors that cover a set of points or a network"
+    - "a network design with fixed costs on the arcs and flows to route"
+    - "weighted clauses over boolean variables, as many satisfied as possible"
+    - "placing pieces on a grid so that local adjacency rules hold"
+    - "jobs on parallel machines with sequence-dependent setup times"
+
+e2:
+  minutes: 7                   # per attempt
+  max_usd: 1.5                 # per attempt
+  attempts: 2                  # in one conversation; after the first, the results on fresh instances
+  feedback_instances: 2

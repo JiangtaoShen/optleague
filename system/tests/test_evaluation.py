@@ -43,7 +43,7 @@ def league(tmp_path_factory):
             skill.write_text("---\nname: pose\ndescription: when posing\n---\nfind what the solvers assume\n")
             (s.side["problem"] / "outbox/roster.json").write_text(json.dumps([{"mode": "create", "dir": "jobs"}]))
             return AgentResult("ok", 0.1)
-    s.agents.trouble = trouble
+    s.agents.trouble, s.agents.plan = trouble, {"new_type": {"open": True, "reason": "x"}}
     play_round(s)
     play_round(s)
     return path
@@ -81,7 +81,7 @@ def test_an_agent_is_exported_from_a_version_and_called_on_its_own(run, tmp_path
     assert c["readable"] == [d.resolve()] and c["writable"] == ("outbox", "kb") and c["session"] is None
     assert c["skills"] == work / "kb/skills"                            # its own skills, from the copy of kb/
     assert c["task"].startswith("# On your own") and f"{d.resolve().as_posix()}/" in c["task"] and "solver.py" in c["task"]
-    assert c["files"] == ["kb/notes.md", "kb/skills/pose/SKILL.md"] and (work / "outbox/problem/generator.py").exists()
+    assert c["files"] == ["kb/notes.md", "kb/skills/pose/SKILL.md", "kb/types/RT.TSP/card.md"] and (work / "outbox/problem/generator.py").exists()
     assert (d / "kb/notes.md").read_text() == "short" and not (d / "outbox").exists()          # the export stays as it was
     with pytest.raises(RuntimeError):
         export.export(run, "round-00009", "problem", tmp_path / "nothing")

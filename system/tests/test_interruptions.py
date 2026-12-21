@@ -9,7 +9,7 @@ import time
 import pytest
 
 import run
-from scripted import ROOT, TSP, Scripted, draft, open_system, config_without_shelf
+from scripted import ROOT, TSP, Scripted, draft, open_system, small_config
 from seos import loop
 from seos.agents import AgentResult
 from seos import kb
@@ -114,7 +114,7 @@ def test_one_agent_that_always_fails_does_not_stop_the_league(setup, tmp_path):
     run.play(s, 1, tmp_path / "STOP")
     rec = s.store.read("rounds")[-1]
     assert rec["agents"]["algorithm_generator"]["status"] == "cut" and "too long" in rec["agents"]["algorithm_generator"]["error"]
-    assert rec["new_entries"]["problem"] and agents.calls.count("problem_generator") == 3      # wrote, repaired, reflected
+    assert rec["new_entries"]["problem"] and agents.calls.count("problem_generator") == 2      # wrote, reflected: nothing to repair
     check_complete(s, 2)
 
 
@@ -125,13 +125,13 @@ def test_cluster_away(setup, tmp_path):
     s.transport = Flaky({("trial", 1): ClusterUnavailable, ("check", 1): ClusterUnavailable, ("check", 3): ClusterUnavailable,
                          ("match", 1): ClusterUnavailable, ("match", 2): ClusterUnavailable})
     run.play(s, 1, tmp_path / "STOP")
-    assert "not counted: the cluster" in agents.trials["ran"] and "Trials left: 4" in agents.trials["junk"]
+    assert "not counted: the cluster" in agents.trials["ran"] and f"Trials left: {s.cfg['trial']['per_round']}" in agents.trials["junk"]
     assert agents.calls.count("problem_generator") - agents.calls.count("problem_generator_repair") >= 2
     assert sum(t["task"].startswith("# Round") for t in agents.seen["problem_generator"]) == 1
     tries = {k: v for k, v in archived(s, 1).items() if k.startswith("r00001m")}
     assert len(tries) == 3 and sum('"ClusterUnavailable"' in v for v in tries.values()) == 2
     rec = s.store.read("rounds")[-1]
-    assert list(rec["first_check_failures"]["problem"]) == ["windows"]
+    assert list(rec["first_check_failures"]["algorithm"]) == ["broken"]
     check_complete(s, 2)
 
 
@@ -143,7 +143,7 @@ def test_broken_job(setup, tmp_path):
     run.play(s, 1, tmp_path / "STOP")
     rows = [r for r in s.rows if r["round"] == 1]
     assert rows and {r["status"] for r in rows} == {"not_run"} and s.state["rounds_without_scores"] == 1
-    assert list(s.store.read("rounds")[-1]["first_check_failures"]["problem"]) == ["windows"]
+    assert list(s.store.read("rounds")[-1]["first_check_failures"]["algorithm"]) == ["broken"]
     check_complete(s, 2)
     s.transport = Flaky({("match", n): JobFailed for n in range(1, 9)})
     with pytest.raises(loop.NoScores):
@@ -183,7 +183,7 @@ def test_a_trial_job_that_breaks_off(setup, tmp_path, state, counted, says):
     s.transport = Flaky({("trial", 1): lambda message: JobFailed("slurmstepd: node log", state)})
     run.play(s, 1, tmp_path / "STOP")
     ran = agents.trials["ran"]
-    assert says in ran and "node log" not in ran and f"Trials left: {4 - counted}" in agents.trials["junk"]
+    assert says in ran and "node log" not in ran and f"Trials left: {s.cfg['trial']['per_round'] - counted}" in agents.trials["junk"]
 
 
 def test_a_failed_restore_is_waited_for(setup, tmp_path, monkeypatch):
@@ -233,12 +233,10 @@ def test_malformed_output_costs_only_itself(setup, tmp_path):
             (out / "outbox/roster.json").write_text("{")
             return AgentResult("ok", 1.0)
     agents.trouble = trouble
-    s.cfg["plan"]["problem_roster"] = [40, 1, 40]
-    s.state["plan"]["problem_roster"] = 40
     run.play(s, 1, tmp_path / "STOP")
     rec = s.store.read("rounds")[-1]
     assert rec["new_entries"]["problem"] == []
-    assert rec["library_changes"]["algorithm"] == [] and len(s.state["feedback"]["algorithm"]["not_accepted"]) == 6
+    assert rec["library_changes"]["algorithm"] == [] and len(s.state["feedback"]["algorithm"]["not_accepted"]) == 6 + 2     # and no entry for either type
     check_complete(s, 2, played=1)                                       # nothing was fielded
     assert s.state["rounds_without_scores"] == 1
     assert tree(make()) == tree(s)
@@ -266,7 +264,7 @@ def test_killed_while_being_created(tmp_path):
     """What an unfinished creation left behind must not be in the way."""
     for _ in range(2):
         store = Store(tmp_path / "new")
-        store.create(config_without_shelf())
+        store.create(small_config())
         store._git("add", "-A")
 
 

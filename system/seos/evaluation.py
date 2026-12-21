@@ -1,7 +1,7 @@
 """Offline evaluations of a run's snapshots (../reports/评估方案v4.md, ../paper/主张与实验.md): agents do the same fixed tasks.
 
 An agent is a version of the run, the parts of its memory it keeps and the model it runs on, named
-VERSION[+MEMORY][@MODEL], such as hour-168, hour-168+no-skills (E7) or hour-168+none@claude-haiku-5-5 (E8); MEMORY is one
+VERSION[+MEMORY][@MODEL], such as round-00100, round-00100+no-skills (E7) or round-00100+none@claude-haiku-5-5 (E8); MEMORY is one
 of the variants of the settings, full by default, and MODEL the run's model by default.
 
 E1: the problem agent of each version poses problems for the same tasks. Each problem gets the contract test, then plays
@@ -37,11 +37,27 @@ from .catalogue import Catalogue
 from .classes import REGISTRY
 from .files import empty_dir, now, write
 from .library import SIDES, Library, code_hash
-from .loop import draft_bundle, entry_bundle, shelf
+from .loop import draft_bundle, entry_bundle
 from .store import Store
 from .transport import JobFailed
 from .trial import SEED_BELOW
-from .views import SCORED, normalize
+from .views import SCORED
+
+NGAP_CAP = 2.0
+
+
+def normalize(rows, first):
+    """ngap: the gap in units of that of the type's first algorithm {type: id} on the same instance: 0 = as good as the
+    reference, 1 = as good as the first algorithm. Unlike the gap it does not change when a type adds a constant to its
+    objective. None where the first algorithm was not scored or not worse than the reference. (E1 and E2 still compare
+    with the reference: they move to regret with their rewrite.)"""
+    simple = {(r["problem"], r["instance"]): r["objective"] for r in rows
+              if r["status"] == "ok" and r["algorithm"] == first.get(ids.class_of(r["problem"]))}
+    for r in rows:
+        s, ref = simple.get((r["problem"], r["instance"])), r.get("reference")
+        if r["status"] in SCORED and s is not None and ref is not None and s - ref > 1e-9 * max(1.0, abs(ref)):
+            r["ngap"] = NGAP_CAP if r["status"] == "failed" else max(-1.0, min(NGAP_CAP, (r["objective"] - ref) / (s - ref)))
+    return rows
 
 log = logging.getLogger("seos")
 AGENT_FIELDS = ["agent", "snapshot", "memory", "model"]
@@ -171,6 +187,10 @@ class Evaluation:
         with self.lock, open(self.dir / "ledger.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"time": now()} | entry, ensure_ascii=False) + "\n")
 
+    def spent(self):
+        p = self.dir / "ledger.jsonl"
+        return sum(json.loads(line).get("usd") or 0.0 for line in p.read_text(encoding="utf-8").splitlines()) if p.exists() else 0.0
+
     def export(self, agent, side):
         version, memory, _ = parse_agent(agent)
         variants = self.cfg.get("memory") or {"full": []}
@@ -218,10 +238,11 @@ class Evaluation:
     def task_dir(self, agent, task):
         return self.dir / "work" / agent / task
 
-    def call(self, folder, d, task, seconds, n, readable=(), session=None):
-        """Call n of a task in d = work/<agent>/<task>/, by the agent of folder."""
+    def call(self, folder, d, task, seconds, n, readable=(), session=None, first=None):
+        """Call n of a task in d = work/<agent>/<task>/, by the agent of folder. first: whether the call begins with the
+        context, by default only call 1."""
         log_dir, had = d / "calls" / f"{n:02d}", sorted(skills.read(d / "space/kb/skills")[0])
-        res = export.ask(self.agents, folder, d / "space", task, log_dir, seconds, readable, session, first=n == 1,
+        res = export.ask(self.agents, folder, d / "space", task, log_dir, seconds, readable, session, first=n == 1 if first is None else first,
                          model=parse_agent(d.parent.name)[2])
         info = {"status": res.status, "seconds": res.seconds, "usd": res.usd, "estimated": res.estimated, "tokens": res.tokens,
                 "models": res.models, "cost_complete": res.cost_complete, "error": res.error,
@@ -302,7 +323,7 @@ class Evaluation:
         if target:
             lib.export(target, d / "space/inbox/target")
         minutes = self.cfg["e1"]["minutes"]
-        info = self.call(folder, d, pose_task(task, minutes, target), minutes * 60, 1, readable=[p for p, _ in shelf(self.run_cfg)])
+        info = self.call(folder, d, pose_task(task, minutes, target), minutes * 60, 1)
         write(d / "answer.json", json.dumps(info | {"task": task, "target": target}))
 
     def _read_problem(self, folder, d):
@@ -408,6 +429,9 @@ class Evaluation:
         todo = [(p, v) for p in fixed for v in versions
                 if not (self.task_dir(v, p["problem"]) / f"attempt_{c['attempts']}.json").exists()]
         for n in range(0, len(todo), self.cfg["parallel"]):        # all versions of a problem together, in the same jobs
+            if self.cfg.get("max_usd") and self.spent() >= self.cfg["max_usd"]:
+                log.warning("stopped: $%.2f spent, the settings allow $%s", self.spent(), self.cfg["max_usd"])
+                break
             self._design(todo[n:n + self.cfg["parallel"]], folders, final, types)
         self.tables_e2(self.agents_in(versions), fixed)
 

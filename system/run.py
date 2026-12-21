@@ -1,7 +1,7 @@
 """Create or continue a run.
 
   python run.py NAME [--rounds N]              play N more rounds (default 1; 0 = until runs/NAME/STOP exists)
-  python run.py NAME --from OTHER VERSION      create NAME from a version of another run: hour-024, round-00012, ...
+  python run.py NAME --from OTHER VERSION      create NAME from a version of another run, such as round-00012
   python run.py NAME --costs                   show what each agent has cost so far, also while the run is active
   python run.py NAME --accept-new-code         continue although the code or the prompts changed since the run began
 

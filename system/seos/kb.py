@@ -1,7 +1,7 @@
-"""Each agent's own space, kb/: notes, code, data and tools, kept in whatever form the agent chooses, and each side's
-archive: per type, what it recorded after every round, which nobody can change.
+"""Each agent's own space, kb/: notes, code, data and tools. The league sets the skeleton of a side's kb/ (see health);
+the content is the side's.
 
-Code does not order kb/. It deletes emptied files (agents cannot remove files) and e-mail addresses in text, and keeps in
+Code does not rewrite kb/. It deletes emptied files (agents cannot remove files) and e-mail addresses in text, and keeps in
 attic/ what an agent emptied or cut to less than half, so that nothing is lost by a careless rewrite.
 """
 import pathlib
@@ -10,8 +10,6 @@ import re
 from .files import write
 from .lint import EMAIL
 
-ARCHIVE_CHARS = 6000            # one round's record of one type
-TYPE_FILE = re.compile(r"[A-Z]{2}\.[A-Z0-9]{2,8}\.md")
 
 
 def tidy(root):
@@ -86,21 +84,82 @@ def changes(before, now, limit=15):
     return out[:limit] + ([f"and {len(out) - limit} more"] if len(out) > limit else [])
 
 
-def file_archive(out, archive, t, facts, known):
-    """Appends outbox/archive/<type>.md to archive/<type>.md under the round and the facts code adds {type: text}.
-    Returns (types filed, problems)."""
-    filed, problems = [], []
-    for p in sorted(pathlib.Path(out).glob("*")):
-        cls = p.name[:-3]
-        if not p.is_file() or not TYPE_FILE.fullmatch(p.name) or cls not in known:
-            problems.append(f"archive/{p.name[:60]}: not <type code>.md of a known type")
+# ---------- the skeleton of a side's kb/ and the health report ----------
+SKELETON = ("README.md", "lib", "methods", "types", "scratch", "skills", "handover.md")
+LIMITS = {"README.md": 150, "methods": 150, "card.md": 40}     # lines
+VERSIONED = re.compile(r"(.+?)(?:[_-]?v\d+|[_-](?:old|new|copy|backup|final|\d))(\.\w+)?$", re.I)
+
+
+def used(paths, root, t, usage):
+    """Notes the round t in usage {path: round} for every file of kb/ in paths (absolute, or relative to kb/)."""
+    root = pathlib.Path(root).resolve()
+    for x in paths:
+        p = pathlib.Path(x)
+        try:
+            rel = (p if p.is_absolute() else root / p).resolve().relative_to(root)
+        except (ValueError, OSError):
             continue
-        text = p.read_text(encoding="utf-8", errors="replace").strip()[:ARCHIVE_CHARS]
-        if not text:
-            continue
-        target = pathlib.Path(archive) / p.name
-        old = target.read_text(encoding="utf-8") if target.is_file() else f"# {cls}\n"
-        write(target, f"{old}\n## Round {t}\n{facts.get(cls, 'None of your entries played this type in this round.')}\n\n"
-                      f"{EMAIL.sub('[address removed]', text)}\n")
-        filed.append(cls)
-    return filed, problems
+        if rel.parts:
+            usage[rel.as_posix()] = t
+    return usage
+
+
+def clean_scratch(root, usage, t, rounds, attic):
+    """Files in scratch/ that nobody used or changed for `rounds` rounds go to attic/. Returns their paths."""
+    root, moved = pathlib.Path(root), []
+    for p in sorted((root / "scratch").rglob("*")) if (root / "scratch").is_dir() else []:
+        rel = p.relative_to(root).as_posix()
+        if p.is_file() and t - usage.setdefault(rel, t) >= rounds:
+            _keep(pathlib.Path(attic), rel, p.read_bytes())
+            p.unlink()
+            usage.pop(rel)
+            moved.append(rel)
+    return moved
+
+
+def health(root, usage, t, cfg, moved=(), skill_problems=()):
+    """What code sees in a side's kb/, as facts in markdown: the side decides what to do about them. usage {path: round
+    last used} gains the files it has not seen yet, as used now."""
+    root, k = pathlib.Path(root), cfg["kb"]
+    files = {p.relative_to(root).as_posix(): p for p in sorted(root.rglob("*")) if p.is_file()} if root.is_dir() else {}
+    size = sum(p.stat().st_size for p in files.values())
+    readme = files.get("README.md")
+    index = readme.read_text(encoding="utf-8", errors="replace") if readme else ""
+    lib = [f for f in files if f.startswith("lib/") and f.endswith(".py") and not f.split("/")[-1].startswith("test")]
+    skills = sorted({f.split("/")[1] for f in files if f.startswith("skills/") and f.count("/") >= 2})
+    out = [f"# Health of kb/ after round {t}", "",
+           f"- {len(files)} files, {size / 1e6:.2f} MB of {k['max_bytes'] / 1e6:.0f} MB",
+           f"- lib/: {len(lib)} modules of about {k['lib_modules']}",
+           f"- skills: {len(skills)}; at most {k['skills_soft']} is the aim, {k['skills_hard']} the limit"]
+
+    def section(title, lines):
+        if lines:
+            out.extend(["", f"## {title}", *[f"- {x}" for x in lines[:40]], *([f"- and {len(lines) - 40} more"] if len(lines) > 40 else [])])
+
+    section("Outside the skeleton (README.md, lib/, methods/, types/<type>/, scratch/, skills/, handover.md)",
+            [f for f in files if f.split("/")[0] not in SKELETON])
+    section("Missing from README.md", [] if not readme else
+            [f for f in files if f != "README.md" and not f.startswith(("scratch/", "skills/")) and f not in index and f.split("/")[-1] not in index])
+    if not readme:
+        section("Missing", ["README.md, the index of kb/"])
+    long = []
+    for f, p in files.items():
+        limit = LIMITS["README.md"] if f == "README.md" else LIMITS["methods"] if f.startswith("methods/") and f.endswith(".md") \
+            else LIMITS["card.md"] if f.startswith("types/") and f.endswith("/card.md") else None
+        n = p.read_bytes().count(b"\n") + 1
+        if limit and n > limit:
+            long.append(f"{f}: {n} lines, at most {limit}")
+    section("Too long", long)
+    groups, same = {}, {}
+    for f, p in files.items():
+        m = VERSIONED.match(f)
+        groups.setdefault(m.group(1) + (m.group(2) or "") if m else f, []).append(f)
+        same.setdefault(p.read_bytes(), []).append(f)
+    section("Possibly the same thing twice", [", ".join(g) for g in groups.values() if len(g) > 1] +
+            [f"same content: {', '.join(g)}" for g in same.values() if len(g) > 1])
+    section(f"Not read, imported, called up or changed for {k['unused_rounds']} rounds or more",
+            [f"{f} (last in round {usage[f]})" for f in files                     # a file first seen now counts from now
+             if not f.startswith("scratch/") and f not in ("README.md", "handover.md") and t - usage.setdefault(f, t) >= k["unused_rounds"]])
+    section("Skills not loaded", list(skill_problems))
+    section("Moved to attic/ by code this round", list(moved))
+    return "\n".join(out) + "\n"

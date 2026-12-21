@@ -98,21 +98,15 @@ def good_line(text, limit=60):
 TYPE_KEYS = {"title", "structure", "objective", "seconds"}
 
 
-def check_type(code, about, files, types, allowed, shelf=None):
-    """A new problem type: its code, its description in the card and its files. shelf: (the problems on it as
-    '<shelf>/<folder>', those the side opened this round or None while it is still writing); None if there is no shelf."""
+def check_type(code, about, files, types, allowed):
+    """A new problem type: its code, its description in the card and its files."""
     if not allowed:
         return ["new problem types are switched off in this run"]
     if not CODE.fullmatch(code) or code in types:
         return [f"class {code[:20]}: a new type needs a new code of the form XX.YYYY (A-Z, then A-Z and 0-9, 2 to 8 long)"]
-    if not isinstance(about, dict) or not TYPE_KEYS <= set(about) <= TYPE_KEYS | {"sources"}:
-        return ["type in card.yaml needs title, structure, objective and seconds, and may have sources"]
+    if not isinstance(about, dict) or set(about) != TYPE_KEYS:
+        return ["type in card.yaml needs title, structure, objective and seconds, and nothing else"]
     errors = []
-    sources = about.get("sources", [])
-    if not isinstance(sources, list) or len(sources) > 8 or not all(good_line(x, 120) for x in sources):
-        errors.append("type.sources must be a list of at most 8 lines of 1-120 characters without '|'")
-    elif shelf:
-        errors += shelf_sources(sources, *shelf)
     if not good_line(about["title"]):
         errors.append("type.title must be one line of 1-60 characters without '|'")
     if not good_line(about["structure"], 160):
@@ -130,29 +124,43 @@ def check_type(code, about, files, types, allowed, shelf=None):
         [f"simple.py: {e}" for e in scan_code("solve", files["simple.py"])]
 
 
-def shelf_sources(sources, names, read):
-    """A new type names the problems on the shelf it draws on, and only ones its side opened in this round. It may name none:
-    a rule that it must name one only made the side cite whatever it had opened (test10h, 12-18)."""
-    errors = []
-    for x in sources:
-        if x not in names:
-            errors.append(f"type.sources: '{x[:60]}' is not a problem on the shelf: write <shelf>/<folder> exactly as the folder is named")
-        elif read is not None and x not in read:
-            errors.append(f"type.sources: '{x[:60]}' was not opened in this round: read its statement before you name it")
-    return errors
+SHORT_TIME_SHARE = 0.3     # of a type's problems at most this share may run with less time than the type's own
 
 
-def check_draft(side, draft, library, types, new_types=True, shelf=None):
+def type_tier(library, cls):
+    """A type's own time limit: that of its seed problem, or the standard one in a type the problem side defined."""
+    return next((c["tier"] for c in library.cards.values() if c["mode"] == "seed" and c["class"] == cls), "standard")
+
+
+def short_time(library, cls, tier):
+    """A shorter time is one way to raise the difficulty, never the only one: at most SHORT_TIME_SHARE of a type's problems
+    may use it, so that the structure carries the rest."""
+    seeded = any(c["mode"] == "seed" and c["class"] == cls for c in library.cards.values())
+    if cls in REGISTRY and not seeded:                    # the seed itself: it sets the type's own time
+        return []
+    own = TIERS[type_tier(library, cls)]
+    if TIERS[tier] >= own:
+        return []
+    mine = [c for c in library.cards.values() if c["class"] == cls and library.playable(c["id"])]
+    short = sum(TIERS[c["tier"]] < own for c in mine) + 1
+    if short <= SHORT_TIME_SHARE * (len(mine) + 1):
+        return []
+    return [f"tier {tier}: {short - 1} of the {len(mine)} problems of {cls} already run with less time than the type's own "
+            f"({type_tier(library, cls)}), and at most {SHORT_TIME_SHARE:.0%} may: a shorter time is one way to raise the difficulty, "
+            "never the only one. Make this problem hard by its structure at the type's own time"]
+
+
+def check_draft(side, draft, library, types, new_types=True):
     """The errors of a draft {card, files, readme}; empty means it may go to the checks on the cluster. readme=None: not
     written yet.
     Drafts are untrusted: one that breaks a check is refused, it must not stop the run."""
     try:
-        return _check_draft(side, draft, library, types, new_types, shelf)
+        return _check_draft(side, draft, library, types, new_types)
     except Exception as e:
         return [f"could not be checked: {type(e).__name__}: {str(e)[:200]}"]
 
 
-def _check_draft(side, draft, library, types, new_types, shelf=None):
+def _check_draft(side, draft, library, types, new_types):
     meta, files, readme = draft["card"], draft["files"], draft["readme"]
     code, solver, mods = files[CODE_FILE[side]], files.get(SOLVER), draft.get("modules") or {}
     if not isinstance(meta, dict):
@@ -160,7 +168,7 @@ def _check_draft(side, draft, library, types, new_types, shelf=None):
     cls = str(meta.get("class"))
     errors = [f"{name} contains an e-mail address" for name, text in files.items() if EMAIL.search(text)]
     if "type" in meta and side == "problem":
-        errors += check_type(cls, meta["type"], files, types, new_types, shelf)
+        errors += check_type(cls, meta["type"], files, types, new_types)
     elif cls not in types.open():
         return [f"there is no problem type {cls[:20]}" + (f", it was closed: {types.own[cls]['closed']}" if cls in types.own else
                 "; to define one, describe it under `type` in card.yaml" if side == "problem" else "")]
@@ -172,6 +180,8 @@ def _check_draft(side, draft, library, types, new_types, shelf=None):
     tiers = [t for t in TIERS if not (own and t == "extended")]
     if side == "problem" and str(meta.get("tier")) not in tiers:
         errors.append(f"tier must be one of {tiers} in {'a type of your own' if own else 'this class'}")
+    elif side == "problem" and hasattr(library, "cards"):  # a league's library; the evaluation checks without one
+        errors += short_time(library, cls, meta["tier"])
     if side == "problem" and own:
         errors += [f"solver.py: {e}" for e in scan_code("solve", solver, module_names(mods.get("solver") or {}))] if solver else \
             ([] if "type" in meta else ["solver.py is missing"])           # check_type has said so for a new type
