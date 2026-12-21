@@ -4,7 +4,8 @@
   python evaluate.py ask FOLDER TASK.md WORK [--inbox DIR] [--model X]         one call of an exported agent; its answer is in WORK/outbox/
   python evaluate.py RUN e1 [--versions V ...] [--memory M ...] [--models X ...] [--name e1]   the problem agents pose the same problems
   python evaluate.py RUN e2 [--versions V ...] [--memory M ...] [--models X ...] [--name e2]   the algorithm agents solve the same problems
-  python evaluate.py RUN pose --versions V --name T          the problem agent of V poses a test set, frozen in evaluations/T/
+  python evaluate.py RUN pose --versions V --name T --config C   the problem agent of V poses a test set, frozen in
+                                                             evaluations/T/; C has a pose section (config/evaluation_demo.yaml)
   python evaluate.py RUN e2 --testset T ...                  E2 on that test set instead of problems of the run
   python evaluate.py RUN lib --testset T --versions V ...    each version's library on the test set as it stands, no agent
 
@@ -75,6 +76,9 @@ def main():
     if a.what not in ("export", "e1", "e2", "pose", "lib"):
         sys.exit(f"unknown command {a.what}")
     settings = yaml.safe_load(pathlib.Path(a.config).read_text(encoding="utf-8"))
+    if a.what == "pose" and "pose" not in settings:
+        sys.exit(f"{a.config} has no pose section, which lists the types of the run to pose for: "
+                 "see config/evaluation_demo.yaml, and give --config")
     unknown = set(a.memory) - set(settings["memory"])
     if unknown:
         sys.exit(f"unknown memory variants {' '.join(sorted(unknown))}; config/evaluation.yaml has {' '.join(settings['memory'])}")
@@ -95,7 +99,7 @@ def main():
     roles = {"pose" if a.what == "pose" else "e1": "problem_generator", "e2": "algorithm_generator"}
     agents = ClaudeAgents({role: cfg["agents"][role] | {"max_usd": settings[e]["max_usd"]} for e, role in roles.items()}
                           | {"prices": cfg["agents"].get("prices") or {}}, store.setup / "prompts")
-    transport = Slurm(f"{a.first}-eval", cfg["hpc"]) if cfg["backend"] == "slurm" else Local()
+    transport = Slurm(f"{a.first}-eval-{name}", cfg["hpc"]) if cfg["backend"] == "slurm" else Local()
     transport.prepare()
     transport.ready()
     versions = a.versions or default_versions(store.versions())

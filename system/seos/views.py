@@ -1,7 +1,6 @@
 """The tables agents and people read, computed from the result rows.
 
-Scores in the league are regrets against the best solution known for each instance (references.py, dashboard.py). The gap
-against a reference run remains only in the problem side's trials of drafts, which have no fixed instances yet.
+Scores in the league are regrets against the best solution known for each instance (references.py, dashboard.py).
 """
 import csv
 import io
@@ -10,8 +9,6 @@ import statistics
 from .library import IN_USE
 
 SCORED = ("ok", "failed")
-PAIR_FIELDS = ["round", "evaluation", "problem", "algorithm", "runs", "failed", "not_scored", "median_gap", "lowest_gap",
-               "highest_gap", "gap10", "gap50", "time_s", "legitimate", "note"]
 INSTANCE_FIELDS = ["round", "entry", "opponent", "instance", "status", "regret", "regret10", "regret50", "objective", "best",
                    "best_improved_since", "time_s", "note"]
 
@@ -23,28 +20,6 @@ def table(fields, rows):
     for r in rows:
         w.writerow({k: f"{v:.4g}" if isinstance(v, float) else v for k, v in r.items()})
     return buf.getvalue()
-
-
-def pairs(rows):
-    """One summary per pair of entries in one round."""
-    groups = {}
-    for r in rows:
-        groups.setdefault((r.get("round"), r["evaluation"], r["problem"], r["algorithm"]), []).append(r)
-    out = []
-    for (t, ev, p, a), g in groups.items():
-        scored = [r for r in g if r["status"] in SCORED]
-        median = lambda k, rs=scored: statistics.median([r[k] for r in rs if isinstance(r.get(k), (int, float))] or [float("nan")])
-        remark = next((str(r.get("error") or r.get("note")) for r in g if r.get("error") or r.get("note")), "")
-        out.append({"round": t, "evaluation": ev, "problem": p, "algorithm": a, "runs": len(scored),
-                    "failed": sum(r["status"] == "failed" for r in g), "not_scored": len(g) - len(scored), "note": " ".join(remark.split())[-200:]}
-                   | ({"median_gap": float(median("gap")), "lowest_gap": float(min(r["gap"] for r in scored)),
-                       "highest_gap": float(max(r["gap"] for r in scored)), "gap10": float(median("gap10")),
-                       "gap50": float(median("gap50")), "time_s": float(median("time_s"))} if scored else {}))
-    return out
-
-
-def scores(rows, legitimate):
-    return table(PAIR_FIELDS, [r | {"legitimate": legitimate(r)} for r in pairs(rows)])
 
 
 def note(r):

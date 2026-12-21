@@ -30,7 +30,8 @@ POOLS = ("score", "trial", "holdout")
 SEED_BELOW = 2**31
 
 
-FAILED_TRIES = 2          # a run that failed this often (per seed) is not asked for again
+FAILED_TRIES = 2          # a run the solver failed this often (per seed) is not asked for again
+LOST_TRIES = 3            # an instance whose runs were lost this often with their job (time out, node, memory) is given up
 
 
 def key(pool, index):
@@ -60,6 +61,7 @@ class Book:
     def __init__(self, root):
         self.root = pathlib.Path(root)
         self._cache = {}
+        self.lock = threading.RLock()                        # trials of the two sides note runs at the same time
 
     def _path(self, p):
         return self.root / f"{p}.json"
@@ -71,7 +73,8 @@ class Book:
         return self._cache[p]
 
     def save(self, p):
-        write(self._path(p), json.dumps(self._cache[p], indent=1, sort_keys=True))
+        with self.lock:
+            write(self._path(p), json.dumps(self._cache[p], indent=1, sort_keys=True))
 
     def problems(self):
         return sorted(f.stem for f in self.root.glob("*.json"))
@@ -95,25 +98,54 @@ class Book:
 
     # ---------- what is known ----------
     def _better(self, b, k, objective, source, t):
+        found = b.setdefault("found", {}).setdefault(k, {})        # the best of each source, so that one can be taken back
+        if source not in found or objective < found[source]["objective"]:
+            found[source] = {"objective": objective, "round": t}
         old = b["best"].get(k)
         if old is None or objective < old["objective"]:
             b["best"][k] = {"objective": objective, "source": source, "round": t}
             return True
         return False
 
+    def drop(self, sources):
+        """Takes back the solutions of entries judged illegitimate: the best known of each instance is what remains.
+        Returns the problems whose best known moved."""
+        moved = set()
+        for p in self.problems():
+            b = self.get(p)
+            for k, found in b.get("found", {}).items():
+                if any(x in found for x in sources):
+                    for x in sources:
+                        found.pop(x, None)
+                    rest = min(found.items(), key=lambda x: x[1]["objective"], default=None)
+                    b["best"].pop(k, None)
+                    if rest:
+                        b["best"][k] = {"objective": rest[1]["objective"], "source": rest[0], "round": rest[1]["round"]}
+                    moved.add(p)
+            if p in moved:
+                self.save(p)
+        return moved
+
     def note_reference(self, job, rows, t):
-        """The runs of a finished reference job, once."""
-        touched = set()
+        """The runs of a finished reference job, once. A run the solver failed counts towards FAILED_TRIES of its stage
+        (short, long, extend); runs lost with their job count once per instance towards LOST_TRIES."""
+        touched, lost = set(), set()
         for r in rows:
             b = self.get(r["problem"])
-            if b is None or job in b["jobs"]:
+            if b is None or job in b["jobs"] or r.get("pool_key") not in dict(self.instances(r["problem"])) \
+                    or r.get("seed", self.seed(r["problem"], r["pool_key"])) != self.seed(r["problem"], r["pool_key"]):   # a replay
                 continue
             touched.add(r["problem"])
-            if r.get("status") != "ok":                  # counted: after FAILED_TRIES the instance is not asked for again
-                f = b.setdefault("failed", {}).setdefault(r["pool_key"], {})
-                f[r["kind"]] = f.get(r["kind"], 0) + 1
-                continue
             k = r["pool_key"]
+            if r.get("status") != "ok":
+                f = b.setdefault("failed", {}).setdefault(k, {})
+                if r.get("status") == "failed":           # the solver's or the generator's fault
+                    stage = r.get("stage", r["kind"])
+                    f[stage] = f.get(stage, 0) + 1
+                elif (r["problem"], k) not in lost:
+                    lost.add((r["problem"], k))
+                    f["lost"] = f.get("lost", 0) + 1
+                continue
             b["hashes"][k] = r["instance_hash"]
             if r.get("bound"):                           # a lower bound: shown, never the best known
                 b.setdefault("bounds", {})[k] = r["objective"]
@@ -135,9 +167,16 @@ class Book:
     def note_runs(self, rows):
         """Runs of algorithms on pool instances (rows with problem, pool_key, status, objective, algorithm, round):
         better solutions raise the bar. Returns the problems whose best known moved."""
+        with self.lock:
+            return self._note_runs(rows)
+
+    def _note_runs(self, rows):
         moved = set()
         for r in rows:
             b = self.get(r["problem"]) if r.get("pool_key") else None
+            if b is not None and r.get("instance_hash") and b["hashes"].get(r["pool_key"], r["instance_hash"]) != r["instance_hash"]:
+                log.warning("%s %s: the instance differs from the reference's; not taken as best", r["problem"], r["pool_key"])
+                continue
             if b is not None and r["status"] == "ok" and self._better(b, r["pool_key"], r["objective"], r["algorithm"], r["round"]):
                 moved.add(r["problem"])
         for p in moved:
@@ -160,23 +199,28 @@ class Book:
         return out
 
     # ---------- what is still to run ----------
+    def given_up(self, p, k, cfg, stage):
+        """Whether the runs of a stage on an instance are no longer asked for."""
+        f, c = self.get(p).get("failed", {}).get(k, {}), cfg["references"]
+        most = {"short": FAILED_TRIES, "long": FAILED_TRIES * c["seeds"], "extend": FAILED_TRIES * c["extend_seeds"]}[stage]
+        return f.get("lost", 0) >= LOST_TRIES or f.get(stage, 0) >= most
+
     def pending(self, p, cfg, has_solver):
         """The runs a problem still needs: the short run (where it has a solver of its own), the first long runs, and
         longer ones for instances whose runs were still improving."""
         b, c, tasks = self.get(p), cfg["references"], []
         for k, seed in self.instances(p):
             base = {"key": f"{p}|{k}", "problem": p, "pool_key": k, "seed": seed}
-            failed = b.get("failed", {}).get(k, {})
-            if failed.get("long", 0) >= FAILED_TRIES * c["seeds"]:
-                continue
-            if has_solver and k not in b["short"] and failed.get("short", 0) < FAILED_TRIES:
-                tasks.append(base | {"kind": "short", "seconds": None, "solver_seed": 0})
+            if has_solver and k not in b["short"] and not self.given_up(p, k, cfg, "short"):
+                tasks.append(base | {"kind": "short", "stage": "short", "seconds": None, "solver_seed": 0})
             runs = b["long"].get(k, {}).get("runs", [])
             if not runs:
-                tasks += [base | {"kind": "long", "seconds": 60 * c["minutes"], "solver_seed": i} for i in range(c["seeds"])]
-            elif max(r["seconds"] for r in runs) < 60 * c["extend_minutes"] and any(r["objective"] is not None and improving(r, c["improving"])
-                                                                                     for r in runs):
-                tasks += [base | {"kind": "long", "seconds": 60 * c["extend_minutes"], "solver_seed": 100 + i} for i in range(c["extend_seeds"])]
+                if not self.given_up(p, k, cfg, "long"):
+                    tasks += [base | {"kind": "long", "stage": "long", "seconds": 60 * c["minutes"], "solver_seed": i} for i in range(c["seeds"])]
+            elif max(r["seconds"] for r in runs) < 60 * c["extend_minutes"] and not self.given_up(p, k, cfg, "extend") \
+                    and any(r["objective"] is not None and improving(r, c["improving"]) for r in runs):
+                tasks += [base | {"kind": "long", "stage": "extend", "seconds": 60 * c["extend_minutes"], "solver_seed": 100 + i}
+                          for i in range(c["extend_seeds"])]
         return tasks
 
     def complete(self, p):
@@ -185,13 +229,24 @@ class Book:
         return all(k in b["long"] for k, _ in self.instances(p))
 
     # ---------- checks ----------
-    def interval(self, p, cfg):
-        """The interval check, once the short run and a long run are in for every instance; None until then."""
+    def interval(self, p, cfg, has_solver=True):
+        """The interval check, once every instance has its short run and a long run or has been given up; None until then
+        and for a problem without a solver of its own. It needs both on at least half of the instances."""
         b, c = self.get(p), cfg["references"]
-        keys = [k for k, _ in self.instances(p)]
-        if not all(k in b["short"] and k in b["long"] for k in keys):
+        if not has_solver:
             return None
-        gain = sum((b["short"][k] - b["long"][k]["objective"]) / max(abs(b["long"][k]["objective"]), 1e-12) for k in keys) / len(keys)
+        keys = [k for k, _ in self.instances(p)]
+        done = [k for k in keys if k in b["short"] and isinstance(b["long"].get(k, {}).get("objective"), (int, float))
+                and math.isfinite(b["long"][k]["objective"])]
+        if any(k not in done and not (self.given_up(p, k, cfg, "short") if k not in b["short"] else self.given_up(p, k, cfg, "long"))
+               for k in keys):
+            return None
+        if len(done) < len(keys) / 2:
+            b["checks"]["interval"] = {"gain": None, "passed": False,
+                                       "reason": f"your solver gave no result on {len(keys) - len(done)} of the {len(keys)} instances"}
+            self.save(p)
+            return b["checks"]["interval"]
+        gain = sum((b["short"][k] - b["long"][k]["objective"]) / max(abs(b["long"][k]["objective"]), 1e-12) for k in done) / len(done)
         if gain < c["least_gain"]:
             verdict = f"the solver gains {gain:.2%} from {c['minutes']} minutes over the algorithms' time: it must gain at least {c['least_gain']:.1%}, or the reference is no more than a quick answer"
         elif gain > c["short_within"]:
@@ -204,13 +259,16 @@ class Book:
 
 
 class Background:
-    """Runs reference jobs while the rounds go on. A finished job's rows are written to <run>/references/<job>.json, a
-    record outside world/ like the archive, and taken into the book by collect() at the start of a stage. A job lost to a
-    restart is not waited for: pending() asks for its runs again."""
+    """Runs reference jobs while the rounds go on. A job is submitted, its handle written to <run>/references/<job>.handle.json,
+    and a thread waits for it; its rows go to <run>/references/<job>.json, a record outside world/ like the archive, and are
+    taken into the book by collect() at the start of a stage. A later process waits for the jobs a former one left
+    (resume()), so a job outlives the process that submitted it. A job lost as a whole gives rows of status "lost"."""
+    waiting = set()                                          # jobs some thread of this process waits for
 
-    def __init__(self, run_job, results, cfg):
-        """run_job(key, bundle, limit_s, cores) -> the worker's result, raising on failure."""
-        self.run_job, self.results, self.cfg = run_job, pathlib.Path(results), cfg
+    def __init__(self, jobs, results, cfg):
+        """jobs: submit(job, bundle, limit_s, cores) -> handle (JSON), wait(handle) -> the worker's result, raising on
+        failure; both keep the ledger."""
+        self.jobs, self.results, self.cfg = jobs, pathlib.Path(results), cfg
         self.running, self.lock, self.threads = set(), threading.Lock(), []
 
     def limit(self, tasks, cores):
@@ -229,23 +287,56 @@ class Background:
 
         def work():
             try:
-                res = self.run_job(job, bundle, limit, cores)
-                write(self.results / f"{job}.json", json.dumps(res["runs"]))
-            except Exception as e:                       # the next stage asks for the same runs again
-                log.warning("reference job %s: %s", job, e)
-            finally:
+                handle = self.jobs.submit(job, bundle, limit, cores)
+            except Exception as e:                       # not submitted: the next stage asks for the same runs again
+                log.warning("reference job %s not submitted: %s", job, e)
                 with self.lock:
                     self.running.discard(p)
-        th = threading.Thread(target=work, daemon=True, name=f"reference-{p}")
+                return
+            h = {"job": job, "problem": p, "tasks": tasks, "handle": handle}
+            write(self.results / f"{job}.handle.json", json.dumps(h))
+            self._wait(h)
+        self._start(job, work)
+        return True
+
+    def resume(self):
+        """Waits for the jobs a former process submitted and did not see end."""
+        for f in sorted(self.results.glob("*.handle.json")):
+            h = json.loads(f.read_text(encoding="utf-8"))
+            with self.lock:
+                if h["job"] in Background.waiting or (self.results / f"{h['job']}.json").exists():
+                    continue
+                self.running.add(h["problem"])
+            self._start(h["job"], lambda h=h: self._wait(h))
+
+    def _start(self, job, work):
+        def run():
+            try:
+                work()
+            finally:
+                Background.waiting.discard(job)
+        Background.waiting.add(job)
+        th = threading.Thread(target=run, daemon=True, name=f"reference-{job}")
         self.threads.append(th)
         th.start()
-        return True
+
+    def _wait(self, h):
+        try:
+            rows = self.jobs.wait(h["handle"])["runs"]
+        except Exception as e:                           # lost as a whole: counted, so that it is not asked for forever
+            log.warning("reference job %s: %s", h["job"], e)
+            rows = [t | {"status": "lost", "error": str(e)[-300:]} for t in h["tasks"]]
+        write(self.results / f"{h['job']}.json", json.dumps(rows))
+        (self.results / f"{h['job']}.handle.json").unlink(missing_ok=True)
+        with self.lock:
+            self.running.discard(h["problem"])
 
     def collect(self, book, t):
         """Takes every finished job into the book; returns the problems that got new runs."""
         touched = set()
         for f in sorted(self.results.glob("*.json")):
-            touched |= book.note_reference(f.stem, json.loads(f.read_text(encoding="utf-8")), t)
+            if not f.name.endswith(".handle.json"):
+                touched |= book.note_reference(f.stem, json.loads(f.read_text(encoding="utf-8")), t)
         return touched
 
     def wait(self, timeout=None):

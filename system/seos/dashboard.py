@@ -26,7 +26,7 @@ import statistics
 
 SCORED = ("ok", "failed")
 CAP = 1.0
-H = 0.05                # headroom a new problem must leave the strongest algorithms
+H = 0.05                # headroom a new problem must leave the strongest algorithms (the league passes references.headroom)
 M = 3                   # iterations without progress before a type looks settled
 RELATIVE = 0.10         # progress must also be at least this share of the frontier it starts from
 FLOOR = 0.001           # below this a change in regret is not progress, however quiet the measurements
@@ -48,10 +48,20 @@ def _csv(fields, rows):
 
 
 # ---------- entries ----------
-def entries_of(libraries):
-    """{id: card fields that matter here} from {"problem": Library, "algorithm": Library}."""
+def entries_of(libraries, book=None):
+    """{id: card fields that matter here} from {"problem": Library, "algorithm": Library}. book (references.Book): a problem
+    that failed one of its checks of admission is marked; it plays on but does not count (counts=False)."""
+    def counts(i):
+        checks = ((book.get(i) or {}).get("checks", {}) if book else {})
+        return all(c.get("passed") is not False for c in checks.values())
     return {i: {"side": side, "class": c["class"], "round": c.get("round", 0), "status": c["status"], "mode": c.get("mode", ""),
-                "tier": c.get("tier", "")} for side, lib in libraries.items() for i, c in lib.cards.items()}
+                "tier": c.get("tier", ""), "counts": side == "algorithm" or counts(i)}
+            for side, lib in libraries.items() for i, c in lib.cards.items()}
+
+
+def _problem_counts(e):
+    """A problem that counts for the frontier and the scores: not rejected and through its checks of admission."""
+    return e["status"] != "rejected" and e.get("counts", True)
 
 
 def _counts(e):
@@ -190,50 +200,52 @@ def headroom(rows, entries, p):
 
 
 def iterations(rows, entries, cls):
-    """One line per round in which the algorithm side added to the type: the frontier on the problems that were there
-    before, before and after the round, and how well the new algorithms did in their first match."""
+    """One line per round in which the algorithm side added to the type: the frontier, before and after the round, on the
+    problems that were there before and that the new algorithms met (a type with many problems does not dilute it), and
+    how well the new algorithms did in their first match."""
     rounds = sorted({e["round"] for e in entries.values() if e["class"] == cls and e["side"] == "algorithm" and _counts(e)})
     out = []
     for t in rounds:
-        before = {i for i, e in entries.items() if e["class"] == cls and e["side"] == "problem" and e["status"] != "rejected" and e["round"] < t}
+        before = {i for i, e in entries.items() if e["class"] == cls and e["side"] == "problem" and _problem_counts(e) and e["round"] < t}
         new = {i for i, e in entries.items() if e["class"] == cls and e["side"] == "algorithm" and _counts(e) and e["round"] == t}
-        l0 = frontier([r for r in rows if r["round"] < t], entries, before)
-        l1 = frontier([r for r in rows if r["round"] <= t], entries, before)
+        played = {r["problem"] for r in rows if r["algorithm"] in new and r["round"] == t} & before or before   # what they met
+        l0 = frontier([r for r in rows if r["round"] < t], entries, played)
+        l1 = frontier([r for r in rows if r["round"] <= t], entries, played)
         first = [r["regret"] for r in rows if r["algorithm"] in new and r["round"] == t]
         out.append({"type": cls, "round": t, "new_algorithms": len(new), "problems_before": len(before), "frontier_before": l0,
                     "frontier_after": l1, "progress": None if l0 is None or l1 is None else l0 - l1, "first_match_regret": _mean(first)})
     return out
 
 
-PROBLEM_FIELDS = ["type", "problem", "round", "tier", "headroom", "quality_room", "failed_share", "basis", "meets_h", "meets_h_by_quality",
+PROBLEM_FIELDS = ["type", "problem", "round", "tier", "counts", "headroom", "quality_room", "failed_share", "basis", "meets_h", "meets_h_by_quality",
                   "answer_round", "answer_regret"]
 
 
 def answer(rows, entries, p):
-    """How well the algorithm side's first answer to a problem did: in the first round in which algorithms as new as the
-    problem or newer played it, the lowest mean regret of one of them. A problem closed by its first answer asked for
-    no iteration. (None, None) where none has played it."""
+    """How well the algorithm side's first answer to a problem did: in the first round in which algorithms written after
+    the problem played it (those of its own round were written without seeing it), the lowest mean regret of one of them.
+    A problem closed by its first answer asked for no iteration. (None, None) where none has played it yet."""
     t = entries[p]["round"]
-    runs = [r for r in rows if r["problem"] == p and _counts(entries[r["algorithm"]]) and entries[r["algorithm"]]["round"] >= t]
+    runs = [r for r in rows if r["problem"] == p and _counts(entries[r["algorithm"]]) and entries[r["algorithm"]]["round"] > t]
     if not runs:
         return None, None
     first = min(r["round"] for r in runs)
     return first, min(statistics.mean(v) for v in _cells([r for r in runs if r["round"] == first]).values())
 
 
-def problems(rows, entries):
+def problems(rows, entries, least=H):
     out = []
     for p, e in sorted(entries.items(), key=lambda x: (x[1]["class"], x[1]["round"], x[0])):
         if e["side"] == "problem" and e["status"] != "rejected" and e["mode"] != "seed":
             h = headroom(rows, entries, p)
-            out.append({"type": e["class"], "problem": p, "round": e["round"], "tier": e.get("tier", "")} | h
-                       | {"meets_h": "" if h["headroom"] is None else h["headroom"] >= H,
-                          "meets_h_by_quality": "" if h["quality_room"] is None else h["quality_room"] >= H}
+            out.append({"type": e["class"], "problem": p, "round": e["round"], "tier": e.get("tier", ""), "counts": e.get("counts", True)} | h
+                       | {"meets_h": "" if h["headroom"] is None else h["headroom"] >= least,
+                          "meets_h_by_quality": "" if h["quality_room"] is None else h["quality_room"] >= least}
                        | dict(zip(("answer_round", "answer_regret"), answer(rows, entries, p))))
     return out
 
 
-TYPE_FIELDS = ["type", "born", "closed", "problems", "algorithms", "iterations", "problem_rounds", "frontier",
+TYPE_FIELDS = ["type", "born", "state", "problems", "algorithms", "iterations", "problem_rounds", "frontier",
                "strongest", "strongest_regret", "strongest_played", "progress_last", "progress_recent", "noise", "threshold",
                "first_answer_regret", "last_first_match_regret", "mean_headroom", "problems_meeting_h", "mean_quality_room",
                "problems_meeting_h_by_quality", "mean_answer_regret", "reference_beaten", "rounds_since_iteration",
@@ -251,18 +263,18 @@ def reference_beaten(rows):
     return _mean(best[h] < ref[h] - 1e-9 * max(1.0, abs(ref[h])) for h in best)
 
 
-def type_status(rows, entries, cls, t, born=0, closed=False, held=()):
+def type_status(rows, entries, cls, t, born=0, state="open", held=(), h=H):
     """One line per type at round t (rows of rounds after t are left out by the caller). The frontier, the iterations and
     the plateau signal are measured on the held-out instances where the type has runs on them (held), else on the rest."""
     mine = [r for r in rows if r["class"] == cls]
     basis = [r for r in held if r["class"] == cls] or mine
     ent = {i: e for i, e in entries.items() if e["class"] == cls and e["status"] != "rejected"}
-    probs = [i for i, e in ent.items() if e["side"] == "problem" and e["mode"] != "seed"]
+    probs = [i for i, e in ent.items() if e["side"] == "problem" and e["mode"] != "seed" and _problem_counts(e)]
     algs = [i for i, e in ent.items() if e["side"] == "algorithm" and _counts(e)]
     its = iterations(basis, entries, cls)
     a, a_regret, a_played = strongest(mine, entries, cls)
     sd = noise(basis)
-    l_now = frontier(basis, entries, set(probs) | {i for i, e in ent.items() if e["side"] == "problem"})
+    l_now = frontier(basis, entries, set(probs) | {i for i, e in ent.items() if e["side"] == "problem" and e["mode"] == "seed"})
     rooms = [(entries[p]["round"], headroom(mine, entries, p)) for p in probs]
     quality = [h["quality_room"] for _, h in rooms if h["quality_room"] is not None]
     rooms = [(r, h["headroom"]) for r, h in rooms if h["headroom"] is not None]
@@ -271,18 +283,20 @@ def type_status(rows, entries, cls, t, born=0, closed=False, held=()):
     if len(recent) == M:
         threshold = max(sd or 0.0, FLOOR, RELATIVE * (recent[0]["frontier_before"] or 0.0))
         stalled = all(x["progress"] < max(sd or 0.0, FLOOR, RELATIVE * x["frontier_before"]) for x in recent)
-        widened = any(h >= H for r, h in rooms if r >= recent[0]["round"])
+        # the problem side widens the gap with problems the algorithm side's first answer did not close
+        widened = any(x is not None and x >= h for p in probs if entries[p]["round"] >= recent[0]["round"]
+                      for x in [answer(mine, entries, p)[1]])
         signal = "plateau" if stalled and not widened else "moving" if not stalled else "algorithms stalled, problems widening"
     rounds_alg = [x["round"] for x in its]
     rounds_prob = sorted({entries[p]["round"] for p in probs})
-    return {"type": cls, "born": born, "closed": closed, "problems": len(probs), "algorithms": len(algs), "iterations": len(its),
+    return {"type": cls, "born": born, "state": state, "problems": len(probs), "algorithms": len(algs), "iterations": len(its),
             "problem_rounds": len(rounds_prob), "frontier": l_now, "strongest": a, "strongest_regret": a_regret,
             "strongest_played": a_played, "progress_last": recent[-1]["progress"] if recent else None,
             "progress_recent": " ".join(f"{x['progress']:+.4f}" for x in recent), "noise": sd, "threshold": threshold,
             "first_answer_regret": its[0]["first_match_regret"] if its else None,
             "last_first_match_regret": its[-1]["first_match_regret"] if its else None,
-            "mean_headroom": _mean(h for _, h in rooms), "problems_meeting_h": sum(h >= H for _, h in rooms),
-            "mean_quality_room": _mean(quality), "problems_meeting_h_by_quality": sum(q >= H for q in quality),
+            "mean_headroom": _mean(x for _, x in rooms), "problems_meeting_h": sum(x >= h for _, x in rooms),
+            "mean_quality_room": _mean(quality), "problems_meeting_h_by_quality": sum(q >= h for q in quality),
             "mean_answer_regret": _mean(x for x in (answer(mine, entries, p)[1] for p in probs) if x is not None),
             "reference_beaten": reference_beaten(mine),
             "rounds_since_iteration": t - rounds_alg[-1] if rounds_alg else None,
@@ -352,14 +366,14 @@ def indicators(devs, status, t):
         reminders.append(f"{out['new_types']} new types in {len(last)} rounds")
     if out["request_similarity"] is not None and out["request_similarity"] > 0.8:
         reminders.append(f"requests repeat those of the rounds before (similarity {out['request_similarity']:.2f})")
-    settled = [s["type"] for s in status if s["plateau_signal"] == "plateau" and not s["closed"]]
+    settled = [s["type"] for s in status if s["plateau_signal"] == "plateau" and s["state"] == "open"]
     if settled:
         reminders.append("plateau signal: " + " ".join(settled))
     return out, reminders
 
 
 # ---------- all of it ----------
-def build(rows, records, entries, born, closed=(), t=None, extra_best=None, holdout=()):
+def build(rows, records, entries, born, states=None, t=None, extra_best=None, holdout=(), h=H):
     """Every table at round t (the last round of the records where None): {name: CSV text} and the reminders.
     extra_best: best known values by instance hash beyond the rows, from the long references. holdout: the runs on held-out
     instances, for the frontier, the iterations and the plateau signal only."""
@@ -371,13 +385,13 @@ def build(rows, records, entries, born, closed=(), t=None, extra_best=None, hold
     rows, held = scored(rows, entries, best), scored(held, entries, best)
     types = sorted({e["class"] for e in entries.values()})
     basis = lambda c: [r for r in held if r["class"] == c] or [r for r in rows if r["class"] == c]
-    status = [type_status(rows, entries, c, t, born.get(c, 0), c in closed, held) for c in types]
+    status = [type_status(rows, entries, c, t, born.get(c, 0), (states or {}).get(c, "open"), held, h) for c in types]
     devs = deviations(rows, entries, [r for r in records if r["round"] <= t], born)
     summary, reminders = indicators(devs, status, t)
     tables = {"types": _csv(TYPE_FIELDS, status),
               "iterations": _csv(["type", "round", "new_algorithms", "problems_before", "frontier_before", "frontier_after",
                                   "progress", "first_match_regret"], [x for c in types for x in iterations(basis(c), entries, c)]),
-              "problems": _csv(PROBLEM_FIELDS, problems(rows, entries)),
+              "problems": _csv(PROBLEM_FIELDS, problems(rows, entries, h)),
               "matches": _csv(MATCH_FIELDS, matches(rows, entries)),
               "deviations": _csv(DEVIATION_FIELDS, devs),
               "indicators": _csv(list(summary), [summary])}
@@ -395,8 +409,11 @@ def load(run, t=None):
     libs = {side: Library(store.world / f"{side}_side" / "library", side) for side in ("problem", "algorithm")}
     cat = Catalogue(store.world / "problem_side" / "library")
     born = {c: 0 for c in REGISTRY} | {c: v["round"] for c, v in cat.own.items()}
-    closed = {c for c, v in cat.own.items() if v.get("closed")}
-    return build(store.read("results"), store.read("rounds"), entries_of(libs), born, closed, t, holdout=store.read("holdout"))
+    from .references import Book
+    book = Book(store.system / "references")
+    states = (store.load_state() or {}).get("type_states") or {c: "closed" for c, v in cat.own.items() if v.get("closed")}
+    return build(store.read("results"), store.read("rounds"), entries_of(libs, book), born, states, t,
+                 extra_best=book.best_by_hash(), holdout=store.read("holdout"), h=store.settings()["references"]["headroom"])
 
 
 def main():

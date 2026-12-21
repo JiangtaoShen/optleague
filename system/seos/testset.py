@@ -17,14 +17,14 @@ import shutil
 from . import export, ids, lint
 from .catalogue import Catalogue
 from .classes import REGISTRY
-from .evaluation import RUN_FIELDS, Evaluation, parse_agent, read_json, write_csv
+from .evaluation import RUN_FIELDS, Evaluation, answered, parse_agent, read_json, write_csv
 from .files import empty_dir, write
 from .library import CODE_FILE, SIDES, Library, code_hash
 from .loop import draft_bundle, entry_bundle
 
 log = logging.getLogger("seos")
 FROZEN = "frozen"
-SET_FIELDS = ["tier", "problem", "class", "round", "task", "type_born", "median_gap"]
+SET_FIELDS = ["tier", "problem", "class", "round", "task", "type_born", "mean_regret"]
 
 
 def old_task(task, cls, title, minutes):
@@ -89,7 +89,7 @@ class TestSet(Evaluation):
         _, types = self.at(version)
         tasks = self.tasks(types)
         existing = sorted(set(REGISTRY) | set(types.own))
-        todo = [t for t in tasks if not (self.task_dir(agent, t["id"]) / "answer.json").exists()]
+        todo = [t for t in tasks if not answered(self.task_dir(agent, t["id"]))]
         self.calls([lambda t=t: self._pose_one(folder, self.task_dir(agent, t["id"]), t, types, existing) for t in todo])
         self._check_posed(agent, folder, tasks)
         self._repair(agent, folder, tasks, types, existing)
@@ -197,7 +197,7 @@ class TestSet(Evaluation):
             pid = lib["problem"].add(card, files[CODE_FILE["problem"]], x["readme"], rnd, "create", None, x["checks"],
                                      files.get("solver.py"), x.get("modules"))
             rows.append({"tier": t["group"], "problem": pid, "class": cls, "round": rnd, "task": t["id"],
-                         "type_born": born.get(cls, 0 if cls not in types.own else rnd), "median_gap": ""})
+                         "type_born": born.get(cls, 0 if cls not in types.own else rnd), "mean_regret": ""})
         for s in SIDES:
             lib[s].rebuild_index()
         write_csv(self.posed / "test_set.csv", SET_FIELDS, rows)

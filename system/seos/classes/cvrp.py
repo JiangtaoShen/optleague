@@ -6,8 +6,8 @@ from .common import finite_array, is_int, require_fields, vrp_reference
 CODE, NAME, KIND = "RT.CVRP", "Capacitated VRP", "solve"
 STRUCTURE = "grouping under a capacity and a sequence within each group, cost of neighbouring pairs"
 REFERENCE_USES_ALL_TIME = True
-SCALE = ("0.05 = routes 5 % longer than the reference. Savings without local search reach about 0.05, a good solver stays below "
-         "0.01, so 0.03 is far from solved.")
+SCALE = ("a regret of 0.05 = routes 5 % longer than the best known. Savings without local search reach about 0.05, a good solver "
+         "stays below 0.01, so 0.03 is far from solved.")
 MAX_N = 1001
 
 INTERFACE = """\
@@ -18,7 +18,8 @@ Algorithm side algorithm.py : solve(instance: dict, budget_s: float, seed: int, 
                Return routes of customer indices without the depot; each customer exactly once; any number
                of routes. Call report(routes) whenever a better solution is found (only
                the best report before the time limit counts; report improvements only).
-Score: gap = (distance - reference) / reference, reference = PyVRP with reference_time times the algorithms' time.
+Score: regret = (distance - best known) / best known, the best of long PyVRP runs and of every algorithm's routes on
+that instance.
 Standard time limit: max(5, 0.04 n) s.
 """
 

@@ -1,8 +1,10 @@
 """Small file helpers shared by all modules."""
 import datetime as dt
 import json
+import os
 import pathlib
 import shutil
+import threading
 
 import yaml
 
@@ -14,7 +16,7 @@ def now():
 def write(path, text):
     path = pathlib.Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")     # two threads may write the same file
     tmp.write_text(text, encoding="utf-8", errors="replace")      # agents may send half a character
     tmp.replace(path)
 

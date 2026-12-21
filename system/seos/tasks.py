@@ -8,7 +8,8 @@ import re
 from . import skills
 from .catalogue import SECONDS
 from .library import CODE_FILE
-from .lint import ALLOWED_IMPORTS, README_HEADINGS
+from .lint import ALLOWED_IMPORTS, README_HEADINGS, SHORT_TIME_SHARE
+from .worker.main import LEAST_MARGIN
 
 
 def as_league(text):
@@ -89,12 +90,15 @@ PLAN_JSON = """{{
  "focus": [{{"type": "<type>", "reason": "citing the status table or the match tables"}}],
      the focus types of this round, {focus}, chosen among the open types. Each side writes one entry for each,
  "opponents": {{"<type>": {{"problem": [ids], "algorithm": [ids]}}}},
-     for each focus type: problem = the problems the algorithm side's new entry must face, algorithm = the algorithms the
-     problem side's new entry must face. Each side at least one entry besides its newest, at most {most} a side,
+     for each focus type and the revisit type: problem = the problems the algorithm side's new entry must face,
+     algorithm = the algorithms the problem side's new entry must face. Each side at least one entry besides its newest,
+     at most {most} a side,
  "revisit": {{"type": "<a type in plateau>", "reason": "..."}} or null,
-     played this round besides the focus types; the last revisit was {since} rounds ago, and after {every} you are reminded,
+     played this round besides the focus types; no type in plateau has been revisited for {since} rounds, and after {every}
+     you are reminded,
  "new_type": {{"open": true or false, "reason": "..."}},
-     {n_open} types are open now; the problem side may define a new one only while fewer than {limit} are,
+     {n_open} types are open now; the problem side may define a new one only while fewer than {limit} are, and a type in
+     plateau opens again only where there is room,
  "states": [{{"type": "<type>", "to": "open | plateau | closed", "evidence": "..."}}],
      the types whose state changes this round, each citing data,
  "requests": {{"problem": [...], "algorithm": [...]}},
@@ -110,6 +114,9 @@ def meta(t, cfg, libraries, to_judge, league, minutes, kb, resumed=False, handov
     g = cfg["governance"]
     plan = PLAN_JSON.format(focus=g["focus"], most=g["max_opponents"], since=league["since_revisit"], every=g["revisit_every"],
                             n_open=league["n_open"], limit=g["n_open"], requests=g["max_requests"])
+    if not cfg.get("new_types", True):                             # a league of fixed types: nothing to open
+        plan = re.sub(r' "new_type": .*?\n(?= "states")', ' "new_type": {"open": false, "reason": "this league has no new types"},\n',
+                      plan, flags=re.S)
     last = handing_over() if handover else ""
     if resumed:
         return f"""# Round {t}: plan
@@ -131,14 +138,18 @@ outbox/plan.json, outbox/to_problem_side.md and outbox/to_algorithm_side.md, as 
 You have {minutes:.0f} minutes.{HEIR if heir else ''}
 
 ## Read
-- inbox/dashboard/types.csv: the status table, one line per type; the main columns are below
+- inbox/dashboard/types.csv: the status table, one line per type with its state (open, plateau, closed); the main columns
+  are below. inbox/dashboard/states.csv lists the states alone
 - inbox/dashboard/matrices/<type>.csv: the match table, problems x algorithms, each cell the mean regret; empty where they
-  have not met
+  have not met. inbox/dashboard/matches.csv: the same pairs as a list, with their runs and failures
 - inbox/dashboard/problems.csv: the headroom of each problem, its time limit (tier: fast is a tenth of the type's standard
-  time), and the regret of the algorithm side's first answer to it
+  time), the regret of the algorithm side's first answer to it, and whether it counts (counts false: it failed a check of
+  admission; it plays on, but neither the frontier nor the problem side's score takes it in)
+- inbox/dashboard/checks.csv: the checks of admission of each problem (interval and headroom, with the reason where one
+  failed) and whether its long references are all in
 - inbox/dashboard/iterations.csv: per type, the frontier before and after each iteration
-- inbox/dashboard/indicators.csv and inbox/dashboard/reminders.md: how the league has been steered over the last rounds, and
-  the reminders code gives
+- inbox/dashboard/indicators.csv, inbox/dashboard/deviations.csv (the same per round) and inbox/dashboard/reminders.md: how
+  the league has been steered over the last rounds, and the reminders code gives
 - inbox/health/problem.md and inbox/health/algorithm.md: what code sees in each side's kb/, whose content is closed to you
 - inbox/replies.yaml: the sides' answers to your requests; inbox/from_problem_side.md, inbox/from_algorithm_side.md: what
   they want you to know
@@ -149,13 +160,16 @@ You have {minutes:.0f} minutes.{HEIR if heir else ''}
 
 ## Main columns of the status table
 - frontier (L_T): for each problem the lowest mean regret of any algorithm, averaged over the problems. The lower, the closer
-  the algorithm side is to the best known in this type
+  the algorithm side is to the best known in this type. measured_on: holdout where the type has runs on held-out
+  instances, which no side ever sees; the frontier, the iterations and the plateau signal are taken there
 - iterations: the rounds in which the algorithm side wrote a new algorithm for the type; progress_recent: how much each of
-  the last iterations lowered the frontier
+  the last iterations lowered the frontier on the problems it met
 - plateau_signal: plateau = the last iterations each gained no more than the threshold (the larger of the measurement noise
-  and 10 % of the frontier), and no new problem opened up more than 0.05 of headroom meanwhile; moving = still gaining;
-  "algorithms stalled, problems widening" = the algorithms stand still but the problem side keeps opening up room
-- mean_answer_regret: the mean regret of the algorithm side's first answer to a new problem. Low means the problems are too easy
+  and 10 % of the frontier), and no new problem meanwhile left at least {cfg['references']['headroom']} of regret after the
+  algorithm side's first answer; moving = still gaining; "algorithms stalled, problems widening" = the algorithms stand
+  still but the problem side keeps posing problems their first answer does not close
+- mean_answer_regret: the mean regret of the algorithm side's first answer to a new problem, the first algorithm written
+  after the problem (one written in the same round had not seen it). Low means the problems are too easy
 - rounds_since_iteration, rounds_since_new_problem: rounds since the last new algorithm or problem
 The signals are only signals. You may judge otherwise, with your evidence.
 
@@ -164,7 +178,9 @@ Read the code and README of these entries, which no one has judged yet: {', '.jo
 Give a verdict for each one you have read; the others come back later. With new evidence you may also change the verdict on
 an entry that has played. An entry whose README its side corrected comes back to you, also one you declared illegitimate:
 if the README was the only fault and is right now, it may play again.
-An entry that defines a type brings statement.md, rules.py and solver.py in the folder type/ beside it: judge them too. The
+An entry that defines a type brings its statement.md and rules.py in the folder type/ of its type in the problem library,
+its solver.py in its own folder, and the type's simple method, which is the type's first algorithm (simple-method) in the
+algorithm library: judge them too. The
 rules must say exactly what the statement says; it must be a real optimisation problem, close to a real application, whose
 difficulty comes from its structure, a short time limit at most besides it; and it must differ from the other types in what
 is decided or allowed, not only in its data or its name. If the rules themselves are
@@ -220,27 +236,31 @@ Any combinatorial optimisation problem that can be stated on paper, best one fro
 scheduling, logistics, energy, networks, allocation of resources. What has to hold: the whole instance is known at the start,
 the solution is a JSON value, every instance has a feasible solution, and somebody can do better than the obvious method,
 which you must show.
-A folder that defines a type holds, besides README.md and generator.py:
+A folder that defines a type holds, besides README.md and generator.py with generate(seed) -> instance (a JSON object, made
+in under 30 s, the same for the same seed and different for different seeds):
   card.yaml     as above, with a new class code XX.YYYY (two letters for the family, 2 to 8 letters or digits for the type,
                 starting with a letter; the code is also in the IDs), and
                 type: {{title: "...", structure: "...", objective: minimize or maximize, seconds: {SECONDS[0]} to {SECONDS[1]}}}
                 structure, in at most 160 characters: what is decided, what constrains it and what it costs.
                 seconds is the type's own time limit of a run, set for good; its problems may ask for less (tier
-                fast), at most 30% of them. A simple problem that is hard only because its time is short is not a new type
+                fast), at most {SHORT_TIME_SHARE:.0%} of them. A simple problem that is hard only because its time is short is not a new type
   statement.md  everything the algorithm side needs, at most 120 lines: instance format with all fields and limits, solution
                 format, constraints with the tolerance for real numbers, objective, a tiny example with its cost
   rules.py      check_instance(instance): raises ValueError if an instance breaks a limit of the statement;
-                evaluate(instance, solution) -> number from 0 up: raises ValueError, with the reason, if the solution breaks a
-                constraint. It must check everything, give the same value every time, take under 0.5 s, and not change the instance
+                evaluate(instance, solution) -> number: raises ValueError, with the reason, if the solution breaks a
+                constraint. It must check everything, give the same value every time, take under 0.5 s, and not change the instance.
+                Regret is relative to the best known, so good solutions must stay clearly away from 0: where the natural
+                objective can reach 0 (a count of violations, a lateness), add a fixed constant that the statement names
   simple.py     solve(instance, budget_s, seed, report): the obvious method, written honestly. It becomes the first
-                algorithm of the type and stays its yardstick
+                algorithm of the type (simple-method), and solver.py must beat it by at least {LEAST_MARGIN:.0%} on average
   solver.py     solve(instance, budget_s, seed, report): the best you can do, and the longer it runs the better: it keeps
                 calling report with better solutions. The league runs it long on every instance to get the reference. The
                 algorithm side never sees it. It may use scipy.optimize.milp
 solve() returns a solution and calls report(solution) for every better one it finds on the way: at the time limit the process is
 killed and the best reported one counts.
 Once a type is in, it does not change. More problems of it need only card.yaml (without type), README.md and generator.py; add a
-solver.py when you have a better one, otherwise the last one is used.
+solver.py when you have a better one, otherwise the last one is used. Your types are in library/<family>/<code>/type/, beside
+the problems of each.
 """
 SOLVE = """## What you write
 For every type except PK.OBPP: algorithm.py with solve(instance: dict, budget_s: float, seed: int, report). It returns a
@@ -264,6 +284,8 @@ def generator(side, t, plan, cfg, kb, minutes, round_types, resumed=False, heir=
 In each of them, your new entry must face the opponents in inbox/opponents/<type>/, with code. They include older entries:
 what only beats the other side's newest entry is no use."""
     requests = REPLY.format(asked) if asked else "Nothing in particular this round."
+    types_where = " the league started with; the types the problem side defined are in your library, library/<family>/<code>/type/" \
+        if problem else ""
     if resumed:
         return f"""# Round {t}: write your entries
 
@@ -286,20 +308,22 @@ league's long runs find solutions at least as good, so there the regrets and you
 Each new problem is a family: an instance generator, with a README on why the family is hard. When the league admits it, it
 makes all its instances at once from your generator, {c['pools']['score']} for the score, {c['pools']['trial']} for trials and {c['pools']['holdout']} held out, and they never change.
 A shorter time limit (tier fast) is one way to raise the difficulty, but never the only one: the structure of a problem
-matters as much. At most 30% of a type's problems may run with less time than the type's own; a simple problem given little
+matters as much. At most {SHORT_TIME_SHARE:.0%} of a type's problems may run with less time than the type's own; a simple problem given little
 time is not a good problem.
 What counts for your score:
 - legitimate and close to reality: the rules say what the statement says, and the difficulty comes from the structure
-- reachable in short time: with the algorithms' time your solver.py stays within {c['short_within']:.0%} of what it reaches in the league's long
-  runs, and the long runs are clearly better than that (a lower bound reached excepted). The gap is then about method, not
-  only about time
+- reachable in short time (types of your own only; the league's own types use their built-in references): with the
+  algorithms' time your solver.py stays within {c['short_within']:.0%} of what it reaches in the league's long runs, and the long runs are
+  better than that by at least {c['least_gain']:.1%}. The gap is then about method, not only about time
 - room left: the strongest algorithms of the type stay at least {c['headroom']} in regret from the best known on the new problem.
-  A problem without it is still admitted, but marked too easy and does not count
+A problem that fails a check is still admitted and plays on, but does not count: inbox/feedback/checks.csv gives the
+outcome of both checks for each of your problems, with the reason of a failure
 Your score is the regret that remains after the algorithm side's first answer to the problem; it is known one round later.
 """ + (f"\n{OWN_TYPES}" if cfg["new_types"] else "")
     else:
-        trial = f"""Trials use the {c['pools']['trial']} fixed trial instances of each problem and give the regret on each one. The score uses
-other instances you never see, so a change that only suits the trial instances is worthless."""
+        trial = f"""Trials use the fixed trial instances of each problem, as many of its {c['pools']['trial']} as fit in {cfg['trial']['max_runs']} runs over all the
+pairs you name (always from the first one), and give the regret on each against the best known, empty where none is
+known yet. The score uses other instances you never see, so a change that only suits the trial instances is worthless."""
         own = f"""## Your algorithms
 In each focus type, your entry usually improves on the type's strongest entry (refine); it may also be a new design. The type
 card in kb/ records what was tried and did not work: do not walk that way again.
@@ -329,11 +353,11 @@ what is saved counts, so save each entry and an updated outbox/roster.json as so
 ## Read
 - inbox/brief.md: a letter from the league
 - inbox/feedback/<type>.csv: the results of your entries in that type, one line per run on an instance: the instance's pool
-  and number, regret, your objective, the best known now, whether the best known improved since the run, regret10 and regret50
-  (at a tenth and at half the time), the reason of a failure, the time used. When the best known improves, your earlier
-  regrets grow: that is not a step back of yours
+  and number, the opponent, regret, the objective {"the algorithm" if problem else "your algorithm"} reached, the best known now, whether the
+  best known improved since the run, regret10 and regret50 (at a tenth and at half the time), the reason of a failure, the
+  time used. When the best known improves, earlier regrets grow: {"the room in your problems was larger than it looked" if problem else "that is not a step back of yours"}
 - inbox/matrices/<type>.csv: the match table of the type, problems x algorithms, each cell the mean regret
-- inbox/types.csv and inbox/types/: the statement and rules of every type
+- inbox/types.csv and inbox/types/: the statement and rules of every type{types_where}
 - inbox/feedback.yaml, if there is one: what could not be accepted from you last round, and the entries the league declared
   illegitimate, each with the reason
 - kb/README.md first, then follow the skills and kb/types/<type>/card.md to the files you need; there is no need to walk all
@@ -358,8 +382,8 @@ For refine and create, make a folder outbox/<name>/ with
 outbox/roster.json lists them:
   [{{"mode": "select", "id": "<full id>"}}, {{"mode": "refine", "parent": "<full id>", "dir": "<name>"}},
    {{"mode": "create", "dir": "<name>"}}]
-uses is checked against the modules you import, the files you read and the skills you call up. It decides which knowledge
-you revise from the scores in your reflection.
+uses is compared with the modules you import, the files you read and the skills you call up, and kept on record. It decides
+which knowledge you revise from the scores in your reflection, so declare what the entry really rests on.
 Code may import only {', '.join(sorted(ALLOWED_IMPORTS - {'__future__'}))}, and your own modules in kb/. Python 3.12, one core, 4 GB memory, no files,
 no network. Importing the file must take under 30 s and does not count as run time, so let numba compile there by calling
 the functions once on tiny input.
@@ -417,5 +441,6 @@ These entries failed the automatic checks:
 
 {json.dumps(failed, indent=1)}
 
-Fix the files under outbox/ in place. You have about {minutes:.0f} minutes. Do not change roster.json.
+Fix the files under outbox/ in place, and kb/ where an error lies in a module of it. You have about {minutes:.0f} minutes.
+Do not change roster.json, and keep each entry's class: a repair mends the entry, it does not make another one.
 """

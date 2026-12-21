@@ -118,24 +118,73 @@ def test_headroom_check(tmp_path):
     assert R.headroom(book, "Q", [], c) is None
 
 
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")   # the process "ends" in a thread
 def test_reference_jobs_run_in_the_background_and_are_collected(tmp_path):
+    """A job outlives the process that submitted it: a later one waits for it. A job lost as a whole is counted."""
     book = R.Book(tmp_path / "book")
     book.add("P", 0, {"score": 1, "trial": 0, "holdout": 0})
-    asked = []
+    asked, held = [], []
 
-    def run_job(key, bundle, limit, cores):
-        asked.append((key, cores, limit))
-        if key == "bad":
-            raise RuntimeError("cluster away")
-        return {"runs": [runs("P", t["pool_key"], t["kind"], 100.0, seconds=t["seconds"]) for t in bundle["tasks"]]}
-    bg = R.Background(run_job, tmp_path / "results", cfg(cores=64))
+    class Jobs:
+        def submit(self, job, bundle, limit, cores):
+            asked.append((job, cores, limit))
+            if job == "away":
+                raise RuntimeError("cluster away")
+            return {"job": job, "tasks": bundle["tasks"]}
+
+        def wait(self, h):
+            if h["job"] == "lost":
+                raise RuntimeError("node failed")
+            if h["job"] == "held":
+                held.append(h)
+                raise SystemExit                       # the process ends while it waits
+            return {"runs": [runs("P", t["pool_key"], t["kind"], 100.0, seconds=t["seconds"], seed=t["solver_seed"],
+                                  stage=t["stage"]) for t in h["tasks"]]}
+    bg = R.Background(Jobs(), tmp_path / "results", cfg(cores=64))
     tasks = book.pending("P", CFG, has_solver=False)
-    assert bg.submit("P", PROB, tasks, "r00001-P") and not bg.submit("P", PROB, [], "r00001-P")
+    assert bg.submit("P", PROB, tasks, "away")
     bg.wait()
-    assert bg.submit("P", PROB, tasks, "bad")                                             # a failure leaves nothing behind
+    assert not list((tmp_path / "results").glob("*")) and bg.collect(book, 1) == set()      # not submitted: nothing left
+    assert bg.submit("P", PROB, tasks, "lost")
     bg.wait()
-    assert asked[0][1] == len(tasks) and bg.collect(book, 2) == {"P"} and bg.collect(book, 2) == set()
-    assert book.complete("P") and not (tmp_path / "results" / "bad.json").exists()
+    assert bg.collect(book, 1) == {"P"} and book.get("P")["failed"]["score/0"] == {"lost": 1}
+    assert bg.submit("P", PROB, tasks, "held")
+    bg.wait()
+    assert (tmp_path / "results" / "held.handle.json").exists() and held
+    later = R.Background(Jobs(), tmp_path / "results", cfg(cores=64))                    # a new process
+    Jobs.wait = lambda self, h: {"runs": [runs("P", t["pool_key"], t["kind"], 100.0, seconds=t["seconds"]) for t in h["tasks"]]}
+    later.resume()
+    later.wait()
+    assert not (tmp_path / "results" / "held.handle.json").exists()
+    assert later.collect(book, 2) == {"P"} and book.complete("P") and asked[0][1] == len(tasks)
+
+
+def test_lost_jobs_and_failed_extensions_are_given_up_in_time(tmp_path):
+    book, c = R.Book(tmp_path), cfg(pools={"score": 1, "trial": 0, "holdout": 0}, seeds=2, extend_seeds=4)
+    book.add("P", 1, c["references"]["pools"])
+    book.note_reference("j0", [runs("P", "score/0", "long", 100.0, half=120.0)], 1)              # still improving: extend
+    for n in range(R.FAILED_TRIES):
+        rows = [t | {"status": "failed", "objective": None} for t in book.pending("P", c, has_solver=False)]
+        assert rows and all(t["stage"] == "extend" for t in rows)
+        book.note_reference(f"e{n}", rows, 1)
+    assert book.pending("P", c, has_solver=False) == [] and book.complete("P")                # the first long run stays
+    other = R.Book(tmp_path / "b")
+    other.add("P", 1, c["references"]["pools"])
+    for n in range(R.LOST_TRIES):
+        other.note_reference(f"l{n}", [t | {"status": "lost"} for t in other.pending("P", c, has_solver=True)], 1)
+    assert other.pending("P", c, has_solver=True) == []
+    assert other.interval("P", c)["passed"] is False                                         # given up on every instance
+
+
+def test_an_illegitimate_algorithm_no_longer_sets_the_bar(tmp_path):
+    book = R.Book(tmp_path)
+    book.add("P", 0, {"score": 1, "trial": 0, "holdout": 0})
+    book.note_reference("j", [runs("P", "score/0", "long", 100.0)], 1)
+    alg = {"problem": "P", "pool_key": "score/0", "status": "ok", "round": 2, "instance_hash": "P-score/0"}
+    book.note_runs([alg | {"algorithm": "A", "objective": 95.0}, alg | {"algorithm": "CHEAT", "objective": 1.0}])
+    assert book.best("P", "score/0") == 1.0
+    assert book.drop({"CHEAT"}) == {"P"} and book.best("P", "score/0") == 95.0
+    assert book.note_runs([alg | {"algorithm": "B", "objective": 90.0, "instance_hash": "other"}]) == set()   # another instance
 
 
 def plan_league():
@@ -211,3 +260,20 @@ def test_a_new_type_only_while_few_are_open():
     assert any("fewer than 4" in e for e in errors) and plan["new_type"] is False
     assert check(GOOD | {"new_type": {"open": True, "reason": "x"}})[1]["new_type"] is True
     assert json.dumps(GOOD)                                                                    # the plan is plain JSON
+
+
+def test_a_plateau_type_opens_again_only_where_there_is_room_and_types_must_be_names():
+    league = plan_league()
+    league["states"] |= {"FF.U": "open"}                                         # four open: the limit
+    errors, plan = check(GOOD | {"states": [{"type": "EE.V", "to": "open", "evidence": "a new idea"}]}, league)
+    assert any("EE.V cannot open again" in e for e in errors) and plan["states"] == []
+    errors, _ = check(GOOD | {"states": [{"type": ["AA.X"], "to": "plateau", "evidence": "flat"}]})
+    assert any("needs a known type" in e for e in errors)                        # a list is no type, and no crash
+    errors, _ = check(GOOD | {"revisit": {"type": ["EE.V"], "reason": "x"}})
+    assert errors
+
+
+def test_no_new_type_in_a_league_of_fixed_types():
+    errors, plan = governance.check_plan(GOOD | {"new_type": {"open": True, "reason": "x"}}, plan_league(),
+                                         CFG | {"new_types": False})
+    assert plan["new_type"] is False and any("no new types" in e for e in errors)

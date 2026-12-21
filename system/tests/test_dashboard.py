@@ -38,21 +38,26 @@ def test_a_type_whose_algorithms_stop_gaining_shows_a_plateau_and_one_that_gains
     assert d.type_status(rows, entries, "XX.T", 4)["plateau_signal"] == "moving"
 
 
-def test_no_plateau_while_the_problem_side_still_opens_up_room():
+def test_no_plateau_while_the_problem_side_still_poses_problems_the_first_answer_does_not_close():
     rows, entries = league([110.0, 109.9, 109.8, 109.7], {"P2": entry("problem", 3)},
-                           [row(3, "P2", "A1", "h2", 120.0), row(3, "P2", "A2", "h2", 125.0)])
+                           [row(3, "P2", "A1", "h2", 120.0), row(3, "P2", "A3", "h2", 125.0), row(4, "P2", "A4", "h2", 120.0)])
     assert d.type_status(rows, entries, "XX.T", 4)["plateau_signal"] == "algorithms stalled, problems widening"
+    rows, entries = league([110.0, 109.9, 109.8, 109.7], {"P2": entry("problem", 3)},     # room for the old ones only:
+                           [row(3, "P2", "A1", "h2", 120.0), row(3, "P2", "A3", "h2", 125.0), row(4, "P2", "A4", "h2", 101.0)])
+    assert d.type_status(rows, entries, "XX.T", 4)["plateau_signal"] == "moving"           # the first answer closed it
 
 
 def test_headroom_tells_broken_code_from_worse_solutions_and_the_answer_is_measured_apart():
-    entries = {"P": entry("problem", 2), "A": entry("algorithm", 1), "B": entry("algorithm", 1), "N": entry("algorithm", 2)}
-    rows = d.scored([row(2, "P", "A", "h", 0, status="failed"), row(2, "P", "B", "h", 108.0), row(2, "P", "N", "h", 100.5),
-                     row(2, "P", "N", "g", 101.0, reference=101.0)], entries)
+    entries = {"P": entry("problem", 2), "A": entry("algorithm", 1), "B": entry("algorithm", 1), "S": entry("algorithm", 2),
+               "N": entry("algorithm", 3)}
+    rows = d.scored([row(2, "P", "A", "h", 0, status="failed"), row(2, "P", "B", "h", 108.0), row(2, "P", "S", "h", 109.0),
+                     row(3, "P", "N", "h", 100.5), row(3, "P", "N", "g", 101.0, reference=101.0)], entries)
     h = d.headroom(rows, entries, "P")
     assert h["basis"] == "older algorithms" and h["failed_share"] == 0.5
     assert abs(h["headroom"] - 0.08) < 1e-9 and abs(h["quality_room"] - 0.08) < 1e-9
     t, regret = d.answer(rows, entries, "P")
-    assert t == 2 and abs(regret - 0.0025) < 1e-9                # the newer algorithm closed nearly all of it at once
+    assert t == 3 and abs(regret - 0.0025) < 1e-9     # written after the problem, it closed nearly all of it at once; S of the
+                                                      # problem's own round had not seen it and does not count as an answer
 
 
 def test_the_share_of_old_opponents_counts_who_the_new_entries_met():
@@ -72,3 +77,11 @@ def test_build_writes_every_table_and_a_matrix_per_type():
     assert status["plateau_signal"] == "plateau" and any("plateau signal: XX.T" in r for r in reminders)
     header = next(csv.reader(io.StringIO(tables["matrix_XX.T"])))
     assert header[1:] == ["A1", "A2", "A3", "A4"]
+
+
+def test_a_problem_that_failed_a_check_plays_on_but_does_not_count():
+    rows, entries = league([110.0, 109.9, 109.8, 109.7], {"P2": entry("problem", 3) | {"counts": False}},
+                           [row(3, "P2", "A1", "h2", 120.0), row(4, "P2", "A4", "h2", 120.0)])
+    s = d.type_status(rows, entries, "XX.T", 4)
+    assert s["problems"] == 1 and s["plateau_signal"] == "plateau"                  # P2 neither widens nor counts
+    assert next(p for p in d.problems(rows, entries) if p["problem"] == "P2")["counts"] is False

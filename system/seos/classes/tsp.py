@@ -10,8 +10,8 @@ from .common import distances, finite_array, is_int, require_fields
 CODE, NAME, KIND = "RT.TSP", "Euclidean TSP", "solve"
 STRUCTURE = "one cyclic sequence, cost of neighbouring pairs, no side constraint"
 REFERENCE_USES_ALL_TIME = False
-SCALE = ("0.05 = a tour 5 % longer than the reference. Simple local search reaches about 0.05, a good solver stays below 0.01, "
-         "so 0.03 is far from solved.")
+SCALE = ("a regret of 0.05 = a tour 5 % longer than the best known. Simple local search reaches about 0.05, a good solver stays "
+         "below 0.01, so 0.03 is far from solved.")
 MAX_N = 2000
 
 INTERFACE = """\
@@ -21,7 +21,8 @@ Algorithm side algorithm.py : solve(instance: dict, budget_s: float, seed: int, 
                Return a permutation of 0..n-1. Call report(tour) whenever a better tour is found:
                at the time limit the process is killed and the best reported tour counts. Report
                improvements only: of several reports in quick succession just the last one is looked at.
-Score: gap = (length - reference) / reference, reference = one run of LKH. Standard time limit: max(5, 0.02 n) s.
+Score: regret = (length - best known) / best known, the best of long LKH runs and of every algorithm's tour on that
+instance. Standard time limit: max(5, 0.02 n) s.
 """
 
 

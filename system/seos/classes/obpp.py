@@ -7,8 +7,8 @@ CODE, NAME, KIND = "PK.OBPP", "Online bin packing", "online"
 STRUCTURE = "grouping under one capacity, decided item by item without knowing the future"
 REFERENCE_USES_ALL_TIME = False
 REFERENCE_IS_BOUND = True        # a lower bound no packing may reach: information, never the best known
-SCALE = ("0.05 = 5 % more bins than a lower bound that knows all items in advance. An online algorithm cannot reach 0 on every "
-         "stream, so what counts is the difference between algorithms on the same streams.")
+SCALE = ("a regret of 0.05 = 5 % more bins than the best any algorithm used on the same stream. A lower bound that knows all "
+         "items in advance is shown beside it, but is never the best known: no online algorithm can reach it on every stream.")
 MAX_ITEMS = 10000
 
 INTERFACE = """\
@@ -20,7 +20,8 @@ Algorithm side algorithm.py : class Packer:
                    __init__(self, capacity: int, seed: int)
                    place(self, item: int, residuals: np.ndarray) -> int
                residuals[i] is the free space of open bin i. Return a bin index, or -1 for a new bin.
-Score: gap = (bins - L2 lower bound) / L2 lower bound.  Standard time limit: max(5, 0.005 n) s.
+Score: regret = (bins - best known) / best known, the fewest bins any algorithm used on that stream; the L2 lower bound
+is shown beside it. Standard time limit: max(5, 0.005 n) s.
 """
 
 

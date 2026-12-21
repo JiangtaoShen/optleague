@@ -64,6 +64,7 @@ references:
   extend_seeds: 4
   improving: 0.002             # relative gain in the second half of a run above which it counts as still improving
   cores: 64                    # of one reference job: about 16 core hours per problem take some 20 minutes
+  queue_hours: 12              # a reference job may wait this long in the queue; it outlives the process that submitted it
   least_gain: 0.002            # interval check: the long runs beat a run with the algorithms' time by at least this
   short_within: 0.10           # ... and by at most this
   headroom: 0.05               # the strongest older algorithms must stay at least this far from the best known
@@ -74,7 +75,6 @@ kb:                            # each side's kb/ (kb.py): stated in the task and
   max_bytes: 2000000
   lib_modules: 40
   skills_soft: 20
-  skills_hard: 30
   unused_rounds: 15            # a file not read, imported, called up or changed for this long is listed
   scratch_rounds: 5            # a file in scratch/ untouched for this long goes to attic/
 

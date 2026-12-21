@@ -30,7 +30,7 @@ def _states(answer, league, errors):
         errors.append('"states" must be a list of {"type", "to", "evidence"}, empty if nothing changes')
         return states, changes
     for x in given:
-        if not (isinstance(x, dict) and x.get("type") in states and x.get("to") in STATES):
+        if not (isinstance(x, dict) and isinstance(x.get("type"), str) and x["type"] in states and x.get("to") in STATES):
             errors.append(f'"states": {short(x)} needs a known type and "to" among {", ".join(STATES)}')
         elif not text(x.get("evidence"), 800):
             errors.append(f'"states": the change of {x["type"]} to {x["to"]} needs evidence from the dashboard')
@@ -46,7 +46,7 @@ def _opponents(answer, league, types, g, errors):
     """{type: {side: [ids]}} for these types, keeping only what may play."""
     given = answer.get("opponents")
     if not isinstance(given, dict):
-        errors.append('"opponents" must be an object with an entry for each focus type')
+        errors.append('"opponents" must be an object with an entry for each focus type and the revisit type')
         given = {}
     out = {}
     for c in types:
@@ -83,7 +83,7 @@ def check_plan(answer, league, cfg, last=None):
     last: the plan of the last round, for whatever this one leaves unusable.
     The plan.json:
       focus      [{"type", "reason"}]: `focus` different types, open once the state changes below are made
-      opponents  {type: {"problem": [ids], "algorithm": [ids]}} for each focus type: entries of that type and side that may
+      opponents  {type: {"problem": [ids], "algorithm": [ids]}} for each focus type and the revisit type: entries of that type and side that may
                  play, at most max_opponents a side, at least one a side besides that side's newest of the type
       revisit    {"type", "reason"} for a type in plateau, played this round besides the focus types; or null
       new_type   {"open": true or false, "reason"}: whether the problem side defines a new type; only while fewer than
@@ -97,6 +97,12 @@ def check_plan(answer, league, cfg, last=None):
     if not isinstance(answer, dict):
         answer, errors = {}, ["outbox/plan.json is missing or is not a JSON object"]
     states, changes = _states(answer, league, errors)
+    reopened = [x for x in changes if x["to"] == "open"]
+    while reopened and sum(v == "open" for v in states.values()) > g["n_open"]:      # a plateau type opens only where there is room
+        x = reopened.pop()
+        states[x["type"]] = x["from"]
+        changes.remove(x)
+        errors.append(f'"states": {x["type"]} cannot open again: at most {g["n_open"]} types may be open')
     open_types = [c for c, s in states.items() if s == "open"]
 
     focus, reasons = answer.get("focus"), {}
@@ -121,10 +127,11 @@ def check_plan(answer, league, cfg, last=None):
         errors.append('"revisit" is missing: {"type", "reason"}, or null')
         revisit = None
     elif revisit is not None:
-        if isinstance(revisit, dict) and league["states"].get(revisit.get("type")) == "plateau" and text(revisit.get("reason"), 600):
+        if isinstance(revisit, dict) and isinstance(revisit.get("type"), str) and states.get(revisit["type"]) == "plateau" \
+                and text(revisit.get("reason"), 600):
             revisit = revisit["type"] if revisit["type"] not in chosen else None
         else:
-            errors.append('"revisit" must be null or {"type", "reason"} naming a type in plateau')
+            errors.append('"revisit" must be null or {"type", "reason"} naming a type in plateau (after the state changes of this plan)')
             revisit = None
     played = chosen + ([revisit] if revisit else [])
     opponents = _opponents(answer, league, played, g, errors)
@@ -132,6 +139,9 @@ def check_plan(answer, league, cfg, last=None):
     new_type = answer.get("new_type")
     if not (isinstance(new_type, dict) and isinstance(new_type.get("open"), bool)):
         errors.append('"new_type" must be {"open": true or false, "reason": "..."}')
+        new_type = False
+    elif new_type["open"] and not cfg.get("new_types", True):
+        errors.append('"new_type": this league has no new types; set it to false')
         new_type = False
     elif new_type["open"] and len(open_types) >= g["n_open"]:
         errors.append(f'"new_type": {len(open_types)} types are open; a new one may come only while fewer than {g["n_open"]} are')

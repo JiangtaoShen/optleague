@@ -37,11 +37,19 @@ from .catalogue import Catalogue
 from .classes import REGISTRY
 from .files import empty_dir, now, write
 from .library import SIDES, Library, code_hash
-from .loop import draft_bundle, entry_bundle
+from .loop import CLUSTER_FAULT, draft_bundle, entry_bundle
 from .store import Store
-from .transport import JobFailed
+from .transport import ClusterUnavailable, JobFailed
 from .trial import SEED_BELOW
 from .views import SCORED
+
+def answered(d):
+    """Whether the answer in d is final: an agent that was out of reach is asked again in a later command."""
+    p = d / "answer.json"
+    return p.exists() and json.loads(p.read_text(encoding="utf-8")).get("status") != "unavailable"
+
+
+RETRY_S = (60, 300, 900)          # waits before an agent call or a cluster job is tried again
 
 NGAP_CAP = 2.0
 
@@ -98,7 +106,7 @@ def spread(cards, n, key):
 
 def choose_problems(lib, types, tiers, seed):
     """The fixed problem set of E2: start = the seeds; easy, medium, hard = problems the run entered in the first, middle
-    and last third of its rounds, hard ones those with the highest median gap in the run."""
+    and last third of its rounds, hard ones those with the highest mean regret in the run."""
     rng = random.Random(seed)
     cards = [c for c in lib.cards.values() if lib.playable(c["id"]) and c["class"] in types.open()]
     luck = {c["id"]: rng.random() for c in cards}
@@ -109,8 +117,8 @@ def choose_problems(lib, types, tiers, seed):
               "easy": spread([c for c in own if third(c) == 0], tiers.get("easy", 0), lambda c: luck[c["id"]]),
               "medium": spread([c for c in own if third(c) == 1], tiers.get("medium", 0), lambda c: luck[c["id"]]),
               "hard": spread([c for c in own if third(c) == 2], tiers.get("hard", 0),
-                             lambda c: (-c["evidence"].get("median_gap", -9), c["id"]))}
-    return [{"tier": tier, "problem": c["id"], "class": c["class"], "round": c["round"], "median_gap": c["evidence"].get("median_gap", "")}
+                             lambda c: (-c["evidence"].get("mean_regret", -9), c["id"]))}
+    return [{"tier": tier, "problem": c["id"], "class": c["class"], "round": c["round"], "mean_regret": c["evidence"].get("mean_regret", "")}
             for tier, cs in chosen.items() for c in cs]
 
 
@@ -242,8 +250,13 @@ class Evaluation:
         """Call n of a task in d = work/<agent>/<task>/, by the agent of folder. first: whether the call begins with the
         context, by default only call 1."""
         log_dir, had = d / "calls" / f"{n:02d}", sorted(skills.read(d / "space/kb/skills")[0])
-        res = export.ask(self.agents, folder, d / "space", task, log_dir, seconds, readable, session, first=n == 1 if first is None else first,
-                         model=parse_agent(d.parent.name)[2])
+        for wait_s in (*RETRY_S, None):                  # the service is out of reach for a while: the same call again
+            res = export.ask(self.agents, folder, d / "space", task, log_dir, seconds, readable, session,
+                             first=n == 1 if first is None else first, model=parse_agent(d.parent.name)[2])
+            if res.status != "unavailable" or wait_s is None:
+                break
+            log.warning("%s call %d: unavailable (%s); again in %d s", d.relative_to(self.dir / "work"), n, res.error, wait_s)
+            time.sleep(wait_s)
         info = {"status": res.status, "seconds": res.seconds, "usd": res.usd, "estimated": res.estimated, "tokens": res.tokens,
                 "models": res.models, "cost_complete": res.cost_complete, "error": res.error,
                 "skills": had, "skills_called": export.skills_called(log_dir / "transcript.jsonl")}
@@ -252,13 +265,19 @@ class Evaluation:
         return info | {"read": res.read}
 
     def job(self, key, bundle):
-        limit, start = self.cfg["job_minutes"] * 60, time.time()
-        try:
-            res = self.transport.run(f"{self.name}-{key}", bundle | {"deadline_s": limit}, limit)
-        except JobFailed as e:
-            log.warning("%s: %s", key, str(e)[-500:])
-            self.charge(kind="job", key=key, status="failed", seconds=round(time.time() - start, 1), error=str(e)[-500:])
-            return None
+        """A cluster job; one that the cluster lost (not its entries) is tried again, after a while if it was out of reach."""
+        limit = self.cfg["job_minutes"] * 60
+        for wait_s in (*RETRY_S, None):
+            start = time.time()
+            try:
+                res = self.transport.run(f"{self.name}-{key}", bundle | {"deadline_s": limit}, limit)
+                break
+            except (ClusterUnavailable, JobFailed) as e:
+                log.warning("%s: %s", key, str(e)[-500:])
+                self.charge(kind="job", key=key, status="failed", seconds=round(time.time() - start, 1), error=str(e)[-500:])
+                if wait_s is None or isinstance(e, JobFailed) and e.state not in CLUSTER_FAULT:
+                    return None
+                time.sleep(wait_s if isinstance(e, ClusterUnavailable) else 0)
         self.charge(kind="job", key=key, status="ok", seconds=round(time.time() - start, 1), node=res["node"],
                     core_hours=res["cores"] * res["job_s"] / 3600, busy_core_hours=res["busy_core_s"] / 3600)
         return res
@@ -302,7 +321,7 @@ class Evaluation:
         final, types = self.at(self.final)
         targets = {t["id"]: self.target(t["target"], panel["algorithm"]) for t in c["tasks"] if t["kind"] == "targeted"}
         folders = {v: self.export(v, "problem") for v in versions}
-        todo = [(v, t) for v in versions for t in c["tasks"] if not (self.task_dir(v, t["id"]) / "answer.json").exists()]
+        todo = [(v, t) for v in versions for t in c["tasks"] if not answered(self.task_dir(v, t["id"]))]
         self.calls([lambda v=v, t=t: self._pose(folders[v], self.task_dir(v, t["id"]), t, targets.get(t["id"]), final["algorithm"])
                     for v, t in todo])
         self._score_e1(versions, folders, targets, panel["algorithm"], final["algorithm"], types)
@@ -439,7 +458,7 @@ class Evaluation:
         """Fixed once chosen: the file can be edited by hand before the first designs."""
         p = self.dir / "problem_set.csv"
         if not p.exists():
-            write_csv(p, ["tier", "problem", "class", "round", "median_gap"], choose_problems(lib, types, self.cfg["e2"]["tiers"], self.cfg["seed"]))
+            write_csv(p, ["tier", "problem", "class", "round", "mean_regret"], choose_problems(lib, types, self.cfg["e2"]["tiers"], self.cfg["seed"]))
         with open(p, encoding="utf-8") as fh:
             return list(csv.DictReader(fh))
 

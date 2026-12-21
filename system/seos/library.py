@@ -120,7 +120,7 @@ class Library:
                 shown, rest = live + other, ""
                 if len(shown) > INDEX_ROWS:
                     played = [c for c in live if c["evidence"]]
-                    strongest = sorted(played, key=lambda c: c["evidence"]["median_gap"], reverse=self.side == "problem")[:INDEX_ROWS // 2]
+                    strongest = sorted(played, key=lambda c: c["evidence"]["mean_regret"], reverse=self.side == "problem")[:INDEX_ROWS // 2]
                     newest = [c for c in live if c not in strongest][-(INDEX_ROWS - len(strongest)):]
                     shown = [c for c in cards if c in strongest or c in newest]
                     rest = (f"The {len(strongest)} strongest and the {len(newest)} newest active entries. "
@@ -134,8 +134,8 @@ class Library:
 
     @staticmethod
     def _table(cards):
-        rows = ["| id | status | median gap | runs | summary |", "|---|---|---|---|---|"]
-        rows += [f"| [{c['id']}]({c['id']}/README.md) | {c['status']} | {c['evidence'].get('median_gap', '-')} "
+        rows = ["| id | status | mean regret | runs | summary |", "|---|---|---|---|---|"]
+        rows += [f"| [{c['id']}]({c['id']}/README.md) | {c['status']} | {c['evidence'].get('mean_regret', '-')} "
                  f"| {c['evidence'].get('runs', 0)} | {c['summary']} |" for c in cards]
         return "\n".join(rows) + "\n"
 

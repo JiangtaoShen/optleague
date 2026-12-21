@@ -203,7 +203,7 @@ def test_trials_accounts_archive(setup):
 
     ledger = read_jsonl(s.store.ledger)
     jobs = [r for r in ledger if r["kind"] != "agent"]
-    assert {r["kind"] for r in jobs} == {"check", "trial", "match"}
+    assert {r["kind"] for r in jobs} == {"check", "trial", "match", "reference"}       # reference jobs too have their core hours
     assert all(0 < r["busy_core_hours"] <= r["core_hours"] * 1.5 for r in jobs)
     files = archived(s, 1)
     calls = {k.split("/")[0] for k in files if "/" in k}
@@ -622,7 +622,7 @@ def test_large_classes_stay_readable(setup):
     lib = make().lib["algorithm"]
     made = [lib.add({"name": f"n{i}", "class": "RT.TSP", "summary": f"entry {i}"}, f"# {i}", "", 1, "create", None, {})
             for i in range(80)]
-    lib.set_evidence({i: {"runs": 1, "median_gap": 1 - k / 100} for k, i in enumerate(reversed(made))})
+    lib.set_evidence({i: {"runs": 1, "mean_regret": 1 - k / 100} for k, i in enumerate(reversed(made))})
     lib.rebuild_index()
     short, full = ((lib.root / "RT/TSP" / n).read_text() for n in ("index.md", "all.md"))
     assert short.count("| [ALG") == 60 and made[0] in short and made[-1] in short and made[40] not in short

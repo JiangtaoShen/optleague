@@ -25,9 +25,8 @@ from .views import note as views_note
 log = logging.getLogger("seos")
 TURNAROUND_S = 100                  # queueing, unpacking and download of one trial
 BENCH_START_S = 40                  # of a bench job, for the sandbox and the import of the script
-BROKE_OFF = {"OUT_OF_MEMORY": "the job as a whole ran out of memory",            # what the code in it may have caused
-             "TIMEOUT": "the job as a whole ran past its time limit",
-             "FAILED": "the worker that runs the entries stopped with an error"}
+BROKE_OFF = {"OUT_OF_MEMORY": "the job as a whole ran out of memory",            # what the code in it may have caused; the
+             "TIMEOUT": "the job as a whole ran past its time limit"}             # worker catches every error of an entry
 MAX_REQUESTS = 30                   # including those refused before anything ran
 PLURAL = {"trial": "trials", "bench": "benches"}
 SEED_BELOW = 2**31                  # for generate(seed) everywhere; numpy's older generators refuse larger seeds
@@ -135,8 +134,12 @@ class TrialDesk(Desk):
         missing = [p for p in problems if book.get(p) is None]
         if missing:
             raise Refused(f"{', '.join(missing)} have no trial instances")
-        per = max(1, self.cfg["max_runs"] // len(pairs))
+        if len(pairs) > self.cfg["max_runs"]:
+            raise Refused(f"{len(pairs)} pairs are more than {self.cfg['max_runs']} runs; name fewer entries or opponents")
+        per = self.cfg["max_runs"] // len(pairs)
         instances = {p: [list(x) for x in book.instances(p, ("trial",))[:per]] for p in problems}
+        theirs = {k: v | {"tier": "standard"} if v.get("tier") == "extended" else v
+                  for k, v in theirs.items()}                                    # ten times longer does not fit in a trial
         seconds = self._seconds()
         bundle = {"mode": "league", "pairs": [["trial", o, n] for n, o in pairs], "instances": instances,
                   "problems": theirs, "algorithms": mine}
@@ -144,16 +147,21 @@ class TrialDesk(Desk):
         runs = [r | {"round": self.t} for r in runs]
         book.note_runs([r for r in runs if r["algorithm"] in self.sys.lib["algorithm"].cards])   # drafts do not raise the bar
         lines = ["entry,problem,instance,status,regret,regret10,regret50,objective,best,time_s,note"]
+        known = lambda r: r["status"] == "failed" or book.best(r["problem"], r["pool_key"]) is not None
         for r in sorted(runs, key=lambda r: (r["algorithm"], r["problem"], r["instance"])):
             best = book.best(r["problem"], r["pool_key"])
-            num = [references.regret(r.get(f"objective{k}"), best, r["status"]) if r["status"] in ("ok", "failed") else None
+            num = [references.regret(r.get(f"objective{k}"), best, r["status"]) if r["status"] in ("ok", "failed") and known(r) else None
                    for k in ("", "10", "50")] + [r.get("objective"), best, r.get("time_s")]
             lines.append(",".join([r["algorithm"], r["problem"], r["pool_key"], r["status"],
                                    *(f"{x:.4g}" if isinstance(x, (int, float)) else "" for x in num), views_note(r)]))
         for n in dict.fromkeys(n for n, _ in pairs):
             g = [references.regret(r.get("objective"), book.best(r["problem"], r["pool_key"]), r["status"])
-                 for r in runs if r["algorithm"] == n and r["status"] in ("ok", "failed")]
+                 for r in runs if r["algorithm"] == n and r["status"] in ("ok", "failed") and known(r)]
             lines.append(f"# {n}: mean regret {statistics.mean(g):.4g} over {len(g)} runs" if g else f"# {n}: no scored run")
+        unknown = sorted({r["problem"] for r in runs if r["status"] == "ok" and not known(r)})
+        if unknown:
+            lines.append(f"# no best known yet on some instances of {', '.join(unknown)} (its long references are still running): "
+                         "regret left empty there; compare the objectives")
         lines.append("# regret against the best solution known for each instance; best: that solution's objective, as minimised "
                      "inside the league (the negative of the value in a type that is maximised)")
         return "\n".join(lines)

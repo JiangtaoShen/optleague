@@ -217,7 +217,7 @@ class Types:
 
 def test_the_problem_set_spreads_over_types_and_rounds():
     cards = [{"id": ids.make_id("PRB", cls, n), "class": cls, "round": rnd, "mode": "seed" if rnd == 0 else "create",
-              "status": "rejected" if n == 10 else "active", "evidence": {"median_gap": gap} if gap is not None else {}}
+              "status": "rejected" if n == 10 else "active", "evidence": {"mean_regret": gap} if gap is not None else {}}
              for n, (cls, rnd, gap) in enumerate([("RT.TSP", 0, None), ("SC.A", 1, 0.1), ("SC.A", 2, 0.2), ("SC.B", 2, 0.3), ("SC.A", 4, 0.1),
                                                   ("SC.A", 6, 0.5), ("SC.B", 6, 0.2), ("SC.B", 6, None), ("SC.C", 6, 0.9), ("SC.B", 6, 0.9)], 1)]
     chosen = choose_problems(Lib(cards), Types(), {"start": 2, "easy": 2, "medium": 1, "hard": 2}, seed=1)
@@ -226,5 +226,5 @@ def test_the_problem_set_spreads_over_types_and_rounds():
         by.setdefault(p["tier"], []).append(p)
     assert [p["class"] for p in by["start"]] == ["RT.TSP"]
     assert sorted(p["class"] for p in by["easy"]) == ["SC.A", "SC.B"] and [p["round"] for p in by["medium"]] == [4]
-    assert [(p["class"], p["median_gap"]) for p in by["hard"]] == [("SC.A", 0.5), ("SC.B", 0.2)]   # not rejected, not a closed type
+    assert [(p["class"], p["mean_regret"]) for p in by["hard"]] == [("SC.A", 0.5), ("SC.B", 0.2)]   # not rejected, not a closed type
     assert chosen == choose_problems(Lib(cards), Types(), {"start": 2, "easy": 2, "medium": 1, "hard": 2}, seed=1)

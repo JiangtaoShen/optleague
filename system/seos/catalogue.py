@@ -74,7 +74,7 @@ class Catalogue:
         """{file name: text} of what an agent reads of a type: its statement, and the rules of one the problem side defined."""
         if code in REGISTRY:
             m = REGISTRY[code]
-            return {f"{code}.md": f"# {code} {m.NAME}\n\n{m.STRUCTURE}\n\n{m.INTERFACE}\nWhat the gaps mean: {m.SCALE}\n"}
+            return {f"{code}.md": f"# {code} {m.NAME}\n\n{m.STRUCTURE}\n\n{m.INTERFACE}\nWhat the regrets mean: {m.SCALE}\n"}
         t, d = self.own[code], self.dir(code)
         return {f"{code}.md": f"# {code} {t['title']}\n\n{t['structure']}\nObjective: {t['objective']}. "
                 f"Standard time limit: {t['seconds']} s.\n\n{(d / 'statement.md').read_text(encoding='utf-8')}",

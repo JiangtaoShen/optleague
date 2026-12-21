@@ -17,6 +17,7 @@ run returns to the last commit and repeats that stage only.
 """
 import concurrent.futures as cf
 import dataclasses
+import hashlib
 import itertools
 import json
 import logging
@@ -44,6 +45,8 @@ SESSIONS = "sessions"           # in the run's folder: the conversations as of t
 REFERENCE_RESULTS = "references"  # in the run's folder: the rows of finished reference jobs, taken into world/ by collect
 RETRY_AGENT_S = 30
 LEAST_JOB_S = 100
+CLUSTER_FAULT = {"NODE_FAIL", "PREEMPTED", "BOOT_FAIL"}   # a job ending so is the node's fault, never its entries': the stage
+                                                         # waits and runs again. Any other end counts towards NoScores
 FEEDBACK_ROUNDS = 3             # a side's feedback in a type shows the runs of its entries in the last rounds it played there
 
 
@@ -95,12 +98,41 @@ def uses_of(card):
     return [" ".join(u.split())[:120] for u in x if isinstance(u, str) and u.strip()][:30] if isinstance(x, list) else []
 
 
+class ReferenceJobs:
+    """Reference jobs on the cluster, with their core hours in the ledger. They are not hurried: one may wait in the queue
+    for references.queue_hours."""
+
+    def __init__(self, system):
+        self.sys = system
+
+    def submit(self, job, bundle, limit, cores):
+        s = self.sys
+        handle = s.transport.submit(job, bundle, limit, cores)
+        return {"name": job, "transport": handle, "round": s.state["round"] if s.state else 0, "start": time.time(),
+                "stop": time.time() + limit + 3600 * s.cfg["references"]["queue_hours"]}
+
+    def wait(self, h):
+        info = {"status": "crashed", "cost_complete": False}
+        try:
+            res = self.sys.transport.wait(h["transport"], h["stop"])
+            info = {"status": "ok", "job": res.get("job"), "node": res["node"], "cores": res["cores"],
+                    "core_hours": res["cores"] * res["job_s"] / 3600, "busy_core_hours": res["busy_core_s"] / 3600}
+            return res
+        except (ClusterUnavailable, JobFailed) as e:
+            info = {"status": type(e).__name__, "job": e.job, "error": str(e)[-500:], "cost_complete": e.job is None}
+            raise
+        finally:
+            self.sys.store.charge(round=h["round"], kind="reference", name=h["name"],
+                                  seconds=round(time.time() - h["start"], 1), **info)
+
+
 class System:
     def __init__(self, store, agents, transport):
         self.store, self.agents, self.transport = store, agents, transport
         self.cfg = store.settings()
-        self.background = references.Background(self._reference_job, store.path / REFERENCE_RESULTS, self.cfg)
+        self.background = references.Background(ReferenceJobs(self), store.path / REFERENCE_RESULTS, self.cfg)
         self.load()
+        self.background.resume()
 
     def load(self):
         """Everything in memory comes from world/, so this also follows a restore."""
@@ -136,9 +168,9 @@ class System:
             "messages": {s: "" for s in SIDES},                  # from each side to the Meta-Agent
             "replies": {s: [] for s in SIDES},
             "feedback": {s: {"not_accepted": []} for s in SIDES}, "rounds_without_scores": 0,
-            "kb_seen": {},                                       # per agent, its kb/ {path: bytes} when its last round began
+            "kb_seen": {},                                       # per agent, its kb/ {path: [bytes, digest]} when its last round began
             "kb_used": {s: {} for s in SIDES},                   # per side, {path in kb/: last round it was read, imported, called up or changed}
-            "last_revisit": 0, "elapsed_s": 0.0, "snapshots_until_s": 0.0,
+            "last_revisit": 0, "elapsed_s": 0.0,
             "conversations": {who: self._conversation() for who in AGENTS},
             "judged": [i for s in SIDES for i in self.lib[s].cards]}             # seeds are ours
         self.store.save_state(self.state)
@@ -191,13 +223,10 @@ class System:
         for side in SIDES:
             self.lib[side].set_evidence(views.evidence(rows, side, OTHER[side]))
             self.lib[side].rebuild_index()
-        s |= self._new_round(t + 1) | {"snapshots_until_s": s["elapsed_s"]}
+        s |= self._new_round(t + 1)
         return [f"round-{t:05d}"]
 
     # ---------- references ----------
-    def _reference_job(self, key, bundle, limit, cores):
-        return self.transport.run(key, bundle, limit, cores=cores)
-
     def _references(self):
         """Takes in the reference jobs that have finished, runs the checks they complete, and starts the jobs still missing."""
         t = self.state["round"]
@@ -213,10 +242,11 @@ class System:
     def _checks(self, p):
         """The interval check once a problem's references are in, and the headroom check against the algorithms that were
         there before it, on what is known now."""
-        self.book.interval(p, self.cfg)
+        self.book.interval(p, self.cfg, has_solver=bool(self.lib["problem"].solver(p)))
         born = self.lib["problem"].cards[p]["round"]
         alg = self.lib["algorithm"].cards
         older = [r for r in self.rows if r["problem"] == p and r.get("pool_key") and r["algorithm"] in alg
+                 and alg[r["algorithm"]]["status"] != "rejected"
                  and (alg[r["algorithm"]]["round"] < born or alg[r["algorithm"]]["mode"] == "seed")]
         if older:
             references.headroom(self.book, p, older, self.cfg)
@@ -233,8 +263,8 @@ class System:
         if "type" in card and side == "problem":
             cls = card["class"]
             self.types.add(cls, card["type"], files["statement.md"], files["rules.py"], rnd)
-            readme = (f"# The first algorithm for {cls}\n\n## Idea\nThe simple method that came with the problem type. It serves as a "
-                      "yardstick.\n\n## Works well on\nNothing in particular.\n\n## Weaknesses\nWhatever the type is about.\n\n## Usage\nAs it is.\n")
+            readme = (f"# The first algorithm for {cls}\n\n## Idea\nThe simple method that came with the problem type: where the "
+                      "type starts from.\n\n## Works well on\nNothing in particular.\n\n## Weaknesses\nWhatever the type is about.\n\n## Usage\nAs it is.\n")
             first = self.lib["algorithm"].add({"name": "simple-method", "class": cls, "summary": "Simple method that came with the type"},
                                               files["simple.py"], readme, rnd, "seed", None, {})
             if self.state:
@@ -286,7 +316,7 @@ class System:
         return -1 if cls in self.types.own and self.types.own[cls]["objective"] == "maximize" else 1
 
     def entries(self):
-        return dashboard.entries_of(self.lib)
+        return dashboard.entries_of(self.lib, self.book)
 
     def scored(self):
         """All rows that count, each with its regret, as the dashboard sees them."""
@@ -346,8 +376,8 @@ class System:
             res = self.agents.call(role, cwd, task, d, max(30, until - time.time()), session=session,
                                    context=c["context"] if self.agents.has_session(session) else 0,
                                    skills=pathlib.Path(cwd) / "kb" / "skills", **options)
-            if res.context:
-                c["context"], c["window"] = res.context, res.window
+            if res.context:                                  # a call cut short knows no window: the last one stays
+                c["context"], c["window"] = res.context, res.window or c["window"]
             info = {"status": res.status, "seconds": res.seconds, "usd": res.usd, "estimated": res.estimated, "tokens": res.tokens,
                     "models": res.models, "cost_complete": res.cost_complete, "context": res.context, "error": res.error}
             self.store.close_call(t, d, info)
@@ -392,7 +422,11 @@ class System:
                 info = {"status": type(e).__name__, "job": e.job, "error": str(e)[-500:], "cost_complete": e.job is None}
                 log.warning("%s: %s", key, info["error"])
                 limit = min(limit, self.deadline - time.time() - 60)             # what is left for the second attempt
-                if isinstance(e, ClusterUnavailable) or kind in ("trial", "experiment", "bench") or attempt == 2 or limit < LEAST_JOB_S:
+                if isinstance(e, ClusterUnavailable) or kind in ("trial", "bench"):
+                    raise
+                if attempt == 2 or limit < LEAST_JOB_S:
+                    if e.state in CLUSTER_FAULT:     # the node's fault, not the entries': the stage is done again later
+                        raise ClusterUnavailable(f"{key}: {e}") from e
                     raise
             finally:
                 self.store.close_job(t, record, res, seconds=round(time.time() - start, 1), **info)
@@ -402,7 +436,7 @@ class System:
         """Before an agent's round: (its kb/ as it is, (files, bytes), what changed in it since its last round, why
         skills of it are not loaded)."""
         notes, files = kb.tidy(root / "kb"), kb.snapshot(root / "kb")
-        now, seen = {k: len(v) for k, v in files.items()}, self.state["kb_seen"].get(who)
+        now, seen = {k: [len(v), hashlib.sha1(v).hexdigest()[:12]] for k, v in files.items()}, self.state["kb_seen"].get(who)
         self.state["kb_seen"][who] = now
         return files, notes, kb.changes(seen, now) if seen is not None else [], skills.read(root / "kb" / "skills")[1]
 
@@ -450,13 +484,12 @@ class System:
         records = self.store.read("rounds")
         cat, states = self.types, self.state["type_states"]
         born = {c: 0 for c in REGISTRY} | {c: v["round"] for c, v in cat.own.items()}
-        closed = {c for c, x in states.items() if x == "closed"}
-        tables, reminders = dashboard.build(self.rows, records, self.entries(), born, closed, extra_best=self.book.best_by_hash(),
-                                            holdout=self.holdout) \
+        tables, reminders = dashboard.build(self.rows, records, self.entries(), born, states, extra_best=self.book.best_by_hash(),
+                                            holdout=self.holdout, h=self.cfg["references"]["headroom"]) \
             if records else ({}, [])
         since = self.state["round"] - self.state["last_revisit"]
-        if since > self.cfg["governance"]["revisit_every"] and "plateau" in states.values():
-            reminders.append(f"the last revisit of a type in plateau was {since} rounds ago")
+        if since >= self.cfg["governance"]["revisit_every"] and "plateau" in states.values():
+            reminders.append(f"no type in plateau has been revisited for {since} rounds")
         for name, text in tables.items():
             write(inbox / "dashboard" / ("matrices" if name.startswith("matrix_") else "") / f"{name.removeprefix('matrix_')}.csv", text)
         status = [{"type": c, "state": x} for c, x in sorted(states.items())]
@@ -464,7 +497,8 @@ class System:
         checks = [{"problem": p, **{f"{k}_{x}": v for k, c in (self.book.get(p) or {}).get("checks", {}).items() for x, v in c.items()
                                      if x != "strongest"}, "references_complete": self.book.complete(p)} for p in self.book.problems()]
         write(inbox / "dashboard" / "checks.csv", views.table(
-            ["problem", "references_complete", "interval_gain", "interval_passed", "headroom_headroom", "headroom_passed"], checks))
+            ["problem", "references_complete", "interval_gain", "interval_passed", "interval_reason", "headroom_headroom",
+             "headroom_passed", "headroom_reason"], checks))
         write(inbox / "dashboard" / "reminders.md", "".join(f"- {r}\n" for r in reminders) or "No reminders.\n")
         return reminders
 
@@ -510,7 +544,7 @@ class System:
         self._space_after(self.meta, before)
 
         answer = answer if isinstance(answer, dict) else {}
-        verdicts, open_to_verdict = [], {*to_judge, *s["rosters"]["problem"], *s["rosters"]["algorithm"]}
+        verdicts, open_to_verdict = [], {*to_judge, *self.lib["problem"].cards, *self.lib["algorithm"].cards}   # any entry, judged again
         for v in items(answer, "verdicts"):
             v = v if isinstance(v, dict) else {}
             entry_id, fair, reason = str(v.get("id")), v.get("legitimate"), str(v.get("reason") or "")[:600]
@@ -523,6 +557,9 @@ class System:
                 verdicts.append({"id": entry_id, "legitimate": fair, "reason": reason})
                 if fair != self._lib_of(entry_id).playable(entry_id) and ids.class_of(entry_id) in self.types.open():
                     self._lib_of(entry_id).update(entry_id, f"league: {tasks.as_league(reason)}", status="active" if fair else "rejected")
+                    if not fair and entry_id in self.lib["algorithm"].cards:      # its solutions no longer set the bar
+                        for p in self.book.drop({entry_id}):
+                            self._checks(p)
         s["judged"] = sorted({*s["judged"], *(v["id"] for v in verdicts if v["id"] not in self.types.own)})
         for change in plan["states"]:
             if s["type_states"].get(change["type"]) != "closed":     # a verdict may have closed it meanwhile
@@ -660,6 +697,11 @@ class System:
             problems.append("no new type, which the league asked for")
         return keep_sel, keep, problems
 
+    @staticmethod
+    def _kind_of(x):
+        card = x["card"] if isinstance(x["card"], dict) else {}
+        return str(card.get("class")), "type" in card
+
     def _admit(self):
         s, record = self.state, self.state["record"]
         out = {side: (self.side[side] / "outbox").resolve() for side in SIDES}
@@ -675,10 +717,14 @@ class System:
             with cf.ThreadPoolExecutor(2) as ex:
                 for job in [ex.submit(self.call, f"{side}_generator", self.side[side],
                                       tasks.repair(failed[side], (until - time.time()) / 60), until,
-                                      name=f"{side}_generator_repair", writable=("outbox",)) for side in SIDES if failed[side]]:
+                                      name=f"{side}_generator_repair") for side in SIDES if failed[side]]:
                     job.result()
             again = {side: [x for x in outbox.read_roster(side, out[side], self.lib[side], len(self.round_types()) + 3)[1]
                             if x["name"] in failed[side]] for side in SIDES}
+            for side in SIDES:                                   # a repair mends the entry; it does not make another one
+                was = {x["name"]: self._kind_of(x) for x in drafts[side]}
+                problems[side] += [f"{x['name']}: the repair changed its type, which it may not" for x in again[side] if self._kind_of(x) != was.get(x["name"])]
+                again[side] = [x for x in again[side] if self._kind_of(x) == was.get(x["name"])]
             record["second_check_failures"] = self._check(2, again, passed)
         second = record.get("second_check_failures", {side: {} for side in SIDES})
 
@@ -837,9 +883,11 @@ class System:
             return []
         c = self.cfg["match"]
         n, nh = c["instances"], c["holdout"]
-        roster = set(self.state["rosters"]["algorithm"])
-        held = [k for k, ev in pairs.items() if k[1] in roster or ev in ("seed", "first", "strongest")]
-        while len(pairs) * n + len(held) * nh > c["max_runs"]:  # the sample goes first, then instances, down to 3 and 1
+        scored = self.scored()
+        keep = set(self.state["rosters"]["algorithm"]) | {self.strongest(x, scored) for x in {ids.class_of(p) for p, _ in pairs}}
+        # on held-out instances: the round's new algorithms and each type's strongest, whatever the pair is labelled
+        held = lambda: [k for k, ev in pairs.items() if k[1] in keep or ev in ("seed", "first")]
+        while len(pairs) * n + len(held()) * nh > c["max_runs"]:  # the sample goes first, then instances, down to 3 and 1
             sample = [k for k, ev in pairs.items() if ev == "sample"]
             if sample:
                 del pairs[sample[-1]]
@@ -849,10 +897,11 @@ class System:
                 nh -= 1
             else:
                 break
+        held = held()
         problems = sorted({p for p, _ in pairs})
         instances = {p: [list(x) for x in random.sample(self.book.instances(p, ("score",)), min(n, len(self.book.get(p)["pools"]["score"])))]
                      for p in problems}
-        for p in problems:                                       # always the same ones, so that rounds can be compared
+        for p in sorted({p for p, _ in held}):                  # always the same ones, so that rounds can be compared
             instances[p] += [list(x) for x in self.book.instances(p, ("holdout",))[:nh]]
         limit = max(120, min(self.cfg["minutes"]["match_longest"] * 60, self.deadline - time.time() - 90))    # 90 s: queue, download
         bundle = {"mode": "league", "pairs": [[ev, p, a, ["score"]] for (p, a), ev in pairs.items()] + [["holdout", p, a, ["holdout"]] for p, a in held],

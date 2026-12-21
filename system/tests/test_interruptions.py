@@ -51,7 +51,7 @@ class Flaky(Local):
         self.faults, self.count = faults, {}
 
     def run(self, key, bundle, *a, **k):
-        kind = {"c": "check", "m": "match", "t": "trial", "x": "experiment"}[key[6]]
+        kind = {"c": "check", "m": "match", "t": "trial", "-": "reference"}[key[6]]
         self.count[kind] = self.count.get(kind, 0) + 1
         fault = self.faults.get((kind, self.count[kind]))
         if fault:
@@ -309,7 +309,7 @@ def test_killed_process(seeded, tmp_path, role):  # noqa: F811
     check_complete(s, 2)
     assert any('"interrupted"' in v for v in archived(s, 1).values())
     assert sum(r.get("status") == "interrupted" for r in read_jsonl(s.store.ledger)) >= 1     # the cut line costs no other
-    assert sum(r["kind"] != "agent" and r["round"] == 1 for r in read_jsonl(s.store.ledger)) == \
+    assert sum(r["kind"] not in ("agent", "reference") and r["round"] == 1 for r in read_jsonl(s.store.ledger)) == \
         sum(k.startswith("r0") for k in archived(s, 1)) > jobs
     lock.close()
 

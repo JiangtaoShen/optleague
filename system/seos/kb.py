@@ -9,6 +9,7 @@ import re
 
 from .files import write
 from .lint import EMAIL
+from .skills import MOST
 
 
 
@@ -77,9 +78,11 @@ def kilo(n):
 
 
 def changes(before, now, limit=15):
-    """What changed in kb/ between two {path: bytes}, one phrase each."""
-    out = [f"new {p} ({kilo(n)})" for p, n in now.items() if p not in before] + \
-          [f"{p} {kilo(before[p])} -> {kilo(n)}" for p, n in now.items() if p in before and n != before[p]] + \
+    """What changed in kb/ between two {path: [bytes, digest]} (or {path: bytes}), one phrase each."""
+    size = lambda v: v[0] if isinstance(v, list) else v
+    out = [f"new {p} ({kilo(size(n))})" for p, n in now.items() if p not in before] + \
+          [f"{p} {kilo(size(before[p]))} -> {kilo(size(n))}" for p, n in now.items()
+           if p in before and (n != before[p] if isinstance(before[p], list) else size(n) != before[p])] + \
           [f"emptied {p} (kept in attic/)" for p in before if p not in now]
     return out[:limit] + ([f"and {len(out) - limit} more"] if len(out) > limit else [])
 
@@ -130,7 +133,7 @@ def health(root, usage, t, cfg, moved=(), skill_problems=()):
     out = [f"# Health of kb/ after round {t}", "",
            f"- {len(files)} files, {size / 1e6:.2f} MB of {k['max_bytes'] / 1e6:.0f} MB",
            f"- lib/: {len(lib)} modules of about {k['lib_modules']}",
-           f"- skills: {len(skills)}; at most {k['skills_soft']} is the aim, {k['skills_hard']} the limit"]
+           f"- skills: {len(skills)}; at most {k['skills_soft']} is the aim, {MOST} the limit"]
 
     def section(title, lines):
         if lines:

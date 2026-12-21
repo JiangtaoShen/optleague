@@ -19,7 +19,7 @@ memory:                        # what of its memory an agent keeps (--memory; E7
 e1:                            # the problem agents pose
   minutes: 15                  # per task
   max_usd: 4                   # per task
-  panel: hour-000              # the algorithm library at this version gives each type's fixed algorithm (its newest one)
+  panel: round-00000          # the algorithm library at this version gives each type's fixed algorithm (its newest one)
   tasks:                       # open: "pose a hard problem", optionally of a given structure; targeted: break this algorithm.
                                # target: "first <type>", "panel <type>" or the ID of an algorithm at the panel version
     - {id: open-01, kind: open, structure: "a sequence of jobs with release times and deadlines"}
