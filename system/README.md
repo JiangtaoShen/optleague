@@ -238,6 +238,6 @@ unpacks it to node-local disk. Compute nodes reach PyPI but not GitHub, so the P
 this Mac's) is fetched here and copied up as `~/seos/python.tar.xz` (`cat >`), with `hpc/requirements.txt` as
 `~/seos/requirements.txt`. For `hpc/test_sandbox.sh`, the code, the seeds and the tests go up as `~/seos/tests.tar`:
 
-    COPYFILE_DISABLE=1 tar cf - --exclude __pycache__ seos seeds tests | ssh nbi "cat > seos/tests.tar"
+    COPYFILE_DISABLE=1 tar --no-xattrs -cf - --exclude __pycache__ seos seeds tests | ssh nbi "cat > seos/tests.tar"
 
 Job folders three days old are removed by later jobs of the same run; everything worth keeping is in the local run folder.

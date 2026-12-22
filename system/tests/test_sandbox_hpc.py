@@ -92,10 +92,9 @@ def test_outside_solvers_are_there_for_a_solver_only():
 
 def test_the_first_types_solve_inside():
     import pathlib
-    import yaml
     for d in (pathlib.Path(__file__).parents[1] / "seeds/types").iterdir():
         f = {p.name: p.read_text() for p in d.iterdir()}
-        typ = host.Type({"rules": f["rules.py"], "seconds": 5, "objective": yaml.safe_load(f["card.yaml"])["type"]["objective"]})
+        typ = host.Type({"rules": f["rules.py"], "seconds": 5, "objective": "minimize"})
         inst = host.generate(f["generator.py"], 1, typ)
         assert host.play(f["solver.py"], typ, inst, 5, 1, solver=True)["objective"] < host.play(f["simple.py"], typ, inst, 5, 1)["objective"]
 

@@ -5,7 +5,6 @@ import threading
 import time
 
 import pytest
-import yaml
 
 from own_type import OWN
 from seos import ids
@@ -19,8 +18,8 @@ OWN_TYPE = {"rules": OWN["rules.py"], "seconds": 5, "objective": "minimize"}
 def seed(name, seconds=1):
     """(type, {file: text}) of one of the league's first types, with a short time limit."""
     files = {p.name: p.read_text() for p in (SEEDS / name).iterdir()}
-    card = yaml.safe_load(files["card.yaml"])
-    return host.Type({"rules": files["rules.py"], "seconds": seconds, "objective": card["type"]["objective"]}), files
+    assert "objective: minimize" in files["card.yaml"]                   # read as text: the environment of the cluster has no yaml
+    return host.Type({"rules": files["rules.py"], "seconds": seconds, "objective": "minimize"}), files
 
 
 def own(**about):
