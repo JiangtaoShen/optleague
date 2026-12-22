@@ -106,7 +106,7 @@ Regret itself is always kept, and long-term progress in the paper is measured by
 - **A type has one format**: `statement.md`, `rules.py`, `solver.py`, `simple.py`.
   - TSP and CVRP are converted to it and start the league; their `solver.py` comes with the framework, may call LKH and PyVRP, and supports different random seeds.
   - OBPP is removed: online decisions have no strong reference available and would need a separate treatment.
-- **An entry is a whole folder**, including the modules it imports. The Meta must read the whole folder when judging, and the task text lists every file in it.
+- **An entry is a whole folder**, including the modules it imports. The Meta must read the whole folder when judging, and the task text lists every file in it. Where it has already judged the parent of an entry, one diff with every change of the code and its modules against the parent stands for the code.
 - **Instances are generated once at admission and then fixed**: 10 for scoring, 5 for trials.
   - Neither side sees the seeds or the scoring instances; feedback gives only instance numbers.
   - Held-out instances do not enter the league; they are generated separately for the final evaluation.
@@ -114,6 +114,8 @@ Regret itself is always kept, and long-term progress in the paper is measured by
 - **Best known solution**: the best among the long reference and the solutions of all valid algorithms. Until the reference is finished, the best solution so far is used and marked "provisional" in the table.
 - **Regret** = gap to the best known solution, clipped to [0, 1].
 - **Time limit**: one per type (20 seconds for TSP and CVRP). Demands on speed are expressed by `time` in the metric.
+- **Trials of a problem show the true gap**: besides the strongest algorithms, the problem's own solver runs 4 minutes with 3 seeds on 4 fresh instances. On the 20 problems of `real10v6` with a finished reference, the regret such a trial shows for the strongest algorithm is off by 0.003 on average, and it tells "below 0.01" from "above" on 19 of 20; with one solver run of 24 seconds it was off by 0.011 and right on 13 of 20.
+- **Compile time is visible**: `compile_s` in trials and results is the time numba compiled inside a run; it must be 0, so that a faster version is not mistaken for a better method.
 - **Can it be done in a short time**: the table has a column `solver_short`, the regret of the problem side's own solver at the time limit of the algorithms, read directly from the course of the long reference, without a separate run. If it is large, the difference comes from time and not from the method.
 
 ## 7. Knowledge base: keep the state, not a log (unchanged)
@@ -126,30 +128,29 @@ Regret itself is always kept, and long-term progress in the paper is measured by
 |---|---|
 | `README.md` | main index (≤ 150 lines) |
 | `lib/` | reusable components, one canonical implementation each, with a description of the interface and a small test |
-| `methods/` | notes by method (≤ 150 lines each). The core for the problem side is a catalogue of weaknesses: which kind of method fails on which structure |
 | `types/<type>/card.md` | card of a type (≤ 40 lines): structure, components that work, strongest entry, known weaknesses, **what was tried and did not work**. Replaces the archive |
-| `scratch/` | temporary scripts; code moves those untouched for long to the attic |
-| `skills/` | when to use which method and why, pointing to `methods/` and `lib/`. Soft budget 20, hard limit 30 |
+| `scratch/` | temporary scripts; code deletes those untouched for long |
+| `skills/` | what is known of methods and ways of working: when to use which and why, with the evidence, pointing to `lib/`. The core for the problem side is a catalogue of weaknesses: which kind of method fails on which structure. Soft budget 20, hard limit 30 |
 
 **Rules**:
 1. **Path of promotion**: `scratch/` → `types/` → when a second type uses it, distilled into `lib/` and the original copy deleted.
 2. **Only one canonical version**: replace in the original file, no v2 or v3; use parameters for variants. Git keeps old versions; admitted entries carry a copy of the modules of their time and are not affected.
 3. **Budgets create pressure to reorganize**: about 2 MB for the kb and about 40 modules in `lib/`; beyond that, merge before adding.
-4. **Use decides what stays**: the rounds in which each file was read, imported or called are recorded; files unused for about 15 rounds are listed in the report, and the agent decides whether to merge them or move them to the attic. Method notes and skills state their evidence.
+4. **Use decides what stays**: the rounds in which each file was read, imported or called are recorded; files unused for about 15 rounds are listed in the report, and the agent decides whether to merge or delete them. Skills state their evidence.
 5. **Component tests**: when reorganizing, the tests of `lib/` are run with bench and failures are listed in the report.
 6. **Retrieval**: read the README first, then follow skills and type cards to specific files, without going through everything.
-7. **Declare what was used**: the `card.yaml` of each entry names the `lib/` components, method notes and skills it used, and code checks this against import records and `loaded.json`. In the reflection the notes are revised by the results of the round, with evidence for what worked and what did not. This closes the loop "knowledge → use → result → rewritten knowledge".
+7. **Results rewrite knowledge**: in the reflection each side holds the results of the round against the knowledge its entries rest on, and revises its skills and type cards with evidence for what worked and what did not. This closes the loop "knowledge → use → result → rewritten knowledge".
 8. **Record what was tried and did not work**: in the type card, so that the next iteration does not repeat it.
 
 **Reflection and reorganization** (after the match of every round, in one call, about 10 minutes):
 - reflect first, then reorganize the kb and skills by the rules above;
-- code provides a health report: lines added and removed, stray files, suspected duplicates, long unused files, gaps in the index, failed tests, what moved to the attic this round. It states only facts;
+- code provides a health report: lines added and removed, stray files, suspected duplicates, long unused files, gaps in the index, failed tests, what code deleted from `scratch/` this round. It states only facts;
 - the Meta reads a summary and reminds a side that only adds and never reorganizes;
 - at a handover only `handover.md` is written (what is in progress and what comes next).
 
 ## 8. Snapshots and comparison of stages (unchanged)
 
-- **Snapshots are complete**: every round commits the whole `world/` to `history.git`, including kb, skills, attic, library and the framework code of the time, and the tag `round-NNNNN` is set after the reflection. Exports take the files exactly as tagged, so the agent of round t gets the knowledge of round t.
+- **Snapshots are complete**: every round commits the whole `world/` to `history.git`, including kb, skills, library and the framework code of the time, and the tag `round-NNNNN` is set after the reflection. Exports take the files exactly as tagged, so the agent of round t gets the knowledge of round t.
 - **Evaluations are isolated**: each evaluation task uses its own copy of the snapshot; tasks do not affect each other or the snapshot.
 - **Fair comparison**:
   - all snapshots use the same frozen test set and the same frozen best known solutions (computed at evaluation from the long reference and the solutions of all snapshots and baselines);
@@ -184,10 +185,20 @@ All runs record tokens, cost and wall-clock time, and are compared at equal budg
 | the 27-column status table, deviation measures and reminders of the dashboard | the seven numbers of the overview; deviation measures are computed offline for the paper |
 | extension stage and staged counts of the long reference | one run |
 | special treatment of built-in types, OBPP, lower bounds | one format for all types |
+| `uses` in `card.yaml` and its check | what code records anyway: imported modules, files read, skills called |
+| retirement, corrections of old summaries and READMEs (`library.json`) | nothing: every entry fills the table, which shows the strongest |
+| `attic/` | `history.git` |
+| `inbox/feedback/`, the runs of the last rounds shown again before writing | the results each side gets in its reflection |
+| trials given back when refused or lost | one cap on requests |
+| `kb/methods/` | skills |
+| `roster.json` with its three modes, `replies.json`, `to_league.md` | one `report.json`; the parent stands in `card.yaml` |
+| two ways to send a plan back | one, with everything that is wrong or missing |
 
-Kept: trials and bench, judgement of validity, retirement, attic, `history.git`, resumable background jobs. Retirement only means that its side no longer uses the entry; it still takes part in filling the table.
+Kept: trials and bench, judgement of validity, `history.git`, resumable background jobs.
 
-The settings that act as rules drop from 22 to about 10, and the code in `seos/` from 6703 lines to about 5570.
+The last eight lines were removed after the 10 rounds of `real10v6`: nothing in them had an effect on the contest, or the same information reached the agents twice. The folders of drafts an agent only wants to try stay out of the contest because `report.json` names the entries that count.
+
+The settings that act as rules drop from 22 to about 10, and the code in `seos/` from 6703 lines to about 5470.
 
 ## 11. Implementation
 
@@ -209,7 +220,7 @@ The old runs (`runs/main`, `runs/real10v5`) keep their data but cannot be contin
 - every problem of a chosen type has a metric, and problems whose strongest algorithm scores close to 0 were tightened;
 - for most problems the long reference finishes before the match of the first answer;
 - the Meta read all code of an entry for each of its verdicts;
-- the kb follows the skeleton, and skills were revised, merged or retired;
+- the kb follows the skeleton, and skills were revised, merged or deleted;
 - no round takes more than 60 minutes.
 
 **Risks**:

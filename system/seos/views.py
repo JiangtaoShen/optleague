@@ -9,7 +9,7 @@ from .references import regret
 from .table import TIMES, UNSET, metric_of, score
 
 INSTANCE_FIELDS = ["round", "problem", "algorithm", "instance", "status", "score", "regret", "regret10", "regret50", "objective", "best",
-                   "best_improved_since", "time_s", "note"]
+                   "best_improved_since", "time_s", "compile_s", "note"]
 
 
 def table(fields, rows):
@@ -39,7 +39,7 @@ def per_instance(rows, book, sign=1):
                     "objective": sign * r["objective"] if isinstance(r.get("objective"), (int, float)) else None,
                     "best": sign * best["objective"] if best else None,
                     "best_improved_since": best["round"] if best and best["round"] > r["round"] else "",
-                    "time_s": r.get("time_s"), "note": note(r)})
+                    "time_s": r.get("time_s"), "compile_s": r.get("compile_s"), "note": note(r)})
     return table(INSTANCE_FIELDS, out)
 
 

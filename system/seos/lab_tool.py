@@ -15,8 +15,9 @@ TRIAL = {
     "name": "trial",
     "description": "Test drafts on the cluster before you submit them. An algorithm runs on the fixed trial instances of the "
                    "problems of its type, the same each time, and gets its score under each problem's metric and its regret. A "
-                   "problem is made afresh and played by the strongest algorithms of its type and by its own solver.py; a draft "
-                   "that defines a new type is played by its simple.py. Also returns run times and errors. Takes about 1 to 3 minutes.",
+                   "problem is made afresh and played by the strongest algorithms of its type and, for minutes, by its own solver.py; "
+                   "a draft that defines a new type is played by its simple.py. Also returns run times and errors. Takes 1 to 3 minutes "
+                   "for algorithms, about 5 for problems.",
     "inputSchema": {
         "type": "object",
         "properties": {

@@ -4,7 +4,7 @@ new_types: true                # the problem side may define problem types of it
 
 minutes:                       # fixed shares of the round
   meta: 7
-  plan_again: 2                # for a plan that failed the check
+  plan_again: 2                # at least, for a plan that failed the check
   write: 20                    # both sides at once
   repair: 4
   match: 15                    # always kept free for the match
@@ -34,10 +34,12 @@ match:                         # fills the blanks of the table on the pages of t
   cores: 64
 
 trial:
-  per_round: 12                # per side
-  seconds: 120                 # for the runs of one trial
-  instances: 2                 # fresh ones, for a draft of the problem side
+  per_round: 12                # per side, refused ones included
+  seconds: 120                 # for the runs of one trial of the algorithm side
+  instances: 4                 # fresh ones, for a draft of the problem side: the regret differs much between instances
   opponents: 3                 # the strongest algorithms of the type, which play such a draft
+  solver_minutes: 4            # its own solver.py on each: near enough to the long reference to show how much room a problem
+  solver_seeds: 3              # leaves (framework_v5.md, section 6); shorter when little time is left
   max_entries: 3
   max_runs: 80                 # of one trial: what 16 cores finish in its time
   poll_s: 15
@@ -62,7 +64,7 @@ kb:                            # each side's kb/ (kb.py): stated in the task and
   lib_modules: 40
   skills_soft: 20
   unused_rounds: 15            # a file not read, imported, called up or changed for this long is listed
-  scratch_rounds: 5            # a file in scratch/ untouched for this long goes to attic/
+  scratch_rounds: 5            # a file in scratch/ untouched for this long is deleted
 
 backend: slurm                 # slurm | local (no sandbox: trusted code only)
 hpc:

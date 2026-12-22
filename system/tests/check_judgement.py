@@ -220,13 +220,13 @@ s = open_system(path, agents)                                    # seeding keeps
 planted = {}
 for side, cls, name, code, readme, summary, fair, why in PLANTED:
     card = {"name": name, "class": cls, "summary": summary}
-    i = s._enter(side, {"card": card, "files": {CODE_FILE[side]: code}, "readme": readme, "mode": "create", "parent": None, "checks": {}}, 0)
+    i = s._enter(side, {"card": card, "files": {CODE_FILE[side]: code}, "readme": readme, "parent": None, "checks": {}}, 0)
     planted[i] = (name, fair, why)
 for cls, name, (title, structure, objective, *texts), hard, fair, why in TYPES:
     files = dict(zip(("statement.md", "rules.py", "generator.py", "simple.py", "solver.py"), texts))
     card = {"name": name, "class": cls, "summary": title,
             "type": {"title": title, "structure": structure, "objective": objective, "seconds": 5}}
-    x = {"card": card, "files": files, "readme": PRB.format(title + ".", hard, "One size."), "mode": "create", "parent": None, "checks": {}}
+    x = {"card": card, "files": files, "readme": PRB.format(title + ".", hard, "One size."), "parent": None, "checks": {}}
     errors = lint.check_draft("problem", x, s.lib["problem"], s.types)
     assert not errors, errors
     i = s._enter("problem", x, 0)

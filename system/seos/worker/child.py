@@ -36,6 +36,17 @@ def main():
             raise SystemExit
         return json.loads(inp.read(struct.unpack(">I", head)[0]))
 
+    def tell_compiling():
+        """Tells the host, whenever numba has compiled something from now on, how long it has compiled so far."""
+        from numba.core import event
+
+        class Clock(event.TimingListener):
+            def on_end(self, e):
+                super().on_end(e)
+                if self._depth == 0:
+                    send({"type": "compiled", "value": self.duration})
+        event.register("numba:compile", Clock())
+
     try:
         own = os.path.join(os.path.dirname(sys.argv[1]), "modules")
         if os.path.isdir(own):                         # the entry's own modules, copied from its side's kb/
@@ -50,6 +61,8 @@ def main():
         if kind == "generate":
             send({"type": "instance", "value": mod.generate(job["seed"])})
         elif kind == "solve":
+            if "numba" in sys.modules:
+                tell_compiling()
             res = mod.solve(job["instance"], job["budget_s"], job["seed"],
                             lambda s: send({"type": "report", "value": s}))
             send({"type": "result", "value": res})

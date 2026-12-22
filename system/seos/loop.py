@@ -3,9 +3,9 @@
 The league is a table (table.py): one page per problem type, problems x algorithms. A round adds entries and fills blanks.
 
 plan     The Meta-Agent reads the table and plans: the types of the round, a metric for each problem that needs one or
-         another one, requests to the sides, verdicts. Code checks the plan and sends it back once with what is wrong.
+         another one, requests to the sides, verdicts. Code checks the plan and sends it back once with what is wrong or missing.
 write    Both sides write, at once, one entry for each type of the round; if one of them is to be new, the problem side
-         defines it. Each side sees the pages of these types, all entries of the other side there, and its results.
+         defines it. Each side sees the pages of these types, all entries of the other side there.
 admit    Checks and one repair; the entries are entered, and each new problem gets its fixed instances. The long references
          of its instances are computed on the cluster in the background, while the rounds go on.
 play     On the pages of the round's types, every blank is filled: each algorithm runs once on every score instance of each
@@ -17,7 +17,6 @@ the model service is away, the run returns to the last commit and repeats that s
 """
 import concurrent.futures as cf
 import dataclasses
-import hashlib
 import itertools
 import json
 import logging
@@ -35,7 +34,7 @@ from .transport import ClusterUnavailable, JobFailed
 from .trial import BenchDesk, TrialDesk
 
 log = logging.getLogger("seos")
-FORMAT = 8                      # of the state; a run of another format cannot be continued
+FORMAT = 9                      # of the state; a run of another format cannot be continued
 STAGES = ("plan", "write", "admit", "play", "reflect")
 AGENTS = ("meta", *SIDES)       # each in its own folder, with its own conversation
 SESSIONS = "sessions"           # in the run's folder: the conversations as of the last commit
@@ -45,7 +44,6 @@ RETRY_AGENT_S = 30
 LEAST_JOB_S = 100
 CLUSTER_FAULT = {"NODE_FAIL", "PREEMPTED", "BOOT_FAIL"}   # a job ending so is the node's fault, never its entries': the stage
                                                          # waits and runs again. Any other end counts towards NoScores
-FEEDBACK_ROUNDS = 3             # a side's feedback in a type shows the runs of the last rounds in which the type was played
 
 
 def entry_bundle(lib, types, entry_id):
@@ -75,12 +73,6 @@ def newest(cards_by_side, limit):
     sides = [sorted(cards, key=lambda c: c["id"].split("-")[3], reverse=True) for cards in cards_by_side]
     mixed = [c["id"] for pair in itertools.zip_longest(*sides) for c in pair if c]
     return mixed[:limit]
-
-
-def uses_of(card):
-    """The knowledge a card.yaml declares under uses: up to 30 short strings."""
-    x = card.get("uses") if isinstance(card, dict) else None
-    return [" ".join(u.split())[:120] for u in x if isinstance(u, str) and u.strip()][:30] if isinstance(x, list) else []
 
 
 class ReferenceJobs:
@@ -140,15 +132,14 @@ class System:
             errors = lint.check_draft("problem", draft, self.lib["problem"], self.types)
             if errors:
                 raise ValueError(f"seed {d.name}: {errors}")
-            self._enter("problem", draft | {"mode": "seed", "parent": None, "checks": {}}, 0)
+            self._enter("problem", draft | {"checks": {}}, 0, "seed")
         for side in SIDES:
             self.lib[side].rebuild_index()
         plan = {"types": self.types.open(), "new_type": False, "reasons": {}, "metrics": [], "requests": {s: [] for s in SIDES}}
         self.state = self._new_round(0) | {
             "format": FORMAT, "stage": "play", "plan": plan,
             "chosen": {c: 0 for c in self.types.open()},         # {type: the last round it was one of the round's types}
-            "messages": {s: "" for s in SIDES},                  # from each side to the Meta-Agent
-            "replies": {s: [] for s in SIDES},
+            "reports": {s: {"requests": [], "message": ""} for s in SIDES},   # from each side to the Meta-Agent
             "feedback": {s: {"not_accepted": []} for s in SIDES}, "rounds_without_scores": 0,
             "kb_seen": {},                                       # per agent, its kb/ {path: [bytes, digest]} when its last round began
             "kb_used": {s: {} for s in SIDES},                   # per side, {path in kb/: last round it was read, imported, called up or changed}
@@ -201,7 +192,7 @@ class System:
     def _close_round(self):
         """Evidence, indexes, the table and the record of a finished round; returns the tag for its commit."""
         s, t, page = self.state, self.state["round"], self.table()
-        self.store.record("rounds", t, [s["record"] | {k: s[k] for k in ("plan", "replies")} | {"overview": page.overview()}])
+        self.store.record("rounds", t, [s["record"] | {k: s[k] for k in ("plan", "reports")} | {"overview": page.overview()}])
         for side in SIDES:
             self.lib[side].set_evidence(page.evidence(side))
             self.lib[side].rebuild_index()
@@ -225,7 +216,7 @@ class System:
                                        f"r{t:05d}-{p}-{len(self.book.get(p)['jobs'])}")
 
     # ---------- shared ----------
-    def _enter(self, side, x, rnd):
+    def _enter(self, side, x, rnd, mode=None):
         """A checked draft becomes an entry. If it defines a type, the simple method that comes with it is the type's first
         algorithm: what the type starts from. A problem gets its fixed instances."""
         card, files = x["card"], x["files"]
@@ -239,11 +230,8 @@ class System:
             if self.state:
                 self.state["judged"].append(first)               # judged together with the type
                 self.state["chosen"][cls] = rnd
-        entry_id = self.lib[side].add(card, files[CODE_FILE[side]], x["readme"], rnd, x["mode"], x["parent"], x["checks"],
-                                      files.get(SOLVER), x.get("modules"))
-        declared = uses_of(card)
-        if declared:
-            self.lib[side]._save(self.lib[side].cards[entry_id] | {"uses": declared})
+        entry_id = self.lib[side].add(card, files[CODE_FILE[side]], x["readme"], rnd, mode or ("refine" if x["parent"] else "create"),
+                                      x["parent"], x["checks"], files.get(SOLVER), x.get("modules"))
         if side == "problem":
             self.book.add(entry_id, rnd, self.cfg["references"], x.get("seeds"))
         return entry_id
@@ -260,10 +248,6 @@ class System:
     def round_types(self):
         """The types both sides write for in this round, without the one the problem side is to define."""
         return [c for c in self.state["plan"]["types"] if c in self.types.open()]
-
-    def played(self, classes, rounds=None):
-        """The runs of these types, those of the given rounds only if named."""
-        return [r for r in self.rows if ids.class_of(r["problem"]) in classes and (rounds is None or r["round"] in rounds)]
 
     # ---------- the agents' conversations ----------
     @staticmethod
@@ -378,13 +362,12 @@ class System:
         """Before an agent's round: (its kb/ as it is, (files, bytes), what changed in it since its last round, why
         skills of it are not loaded)."""
         notes, files = kb.tidy(root / "kb"), kb.snapshot(root / "kb")
-        now, seen = {k: [len(v), hashlib.sha1(v).hexdigest()[:12]] for k, v in files.items()}, self.state["kb_seen"].get(who)
+        now, seen = kb.digests(files), self.state["kb_seen"].get(who)
         self.state["kb_seen"][who] = now
         return files, notes, kb.changes(seen, now) if seen is not None else [], skills.read(root / "kb" / "skills")[1]
 
     def _space_after(self, root, before):
         kb.tidy(root / "kb")
-        kb.keep_lost(root / "kb", before, root / "attic")
         who = self._who(root)
         if who in SIDES:                                     # what it changed, it used
             after = kb.snapshot(root / "kb")
@@ -405,9 +388,9 @@ class System:
         self.state["record"].setdefault("kb_read", {}).setdefault(who, []).extend(
             sorted({p for p in read if str(p).startswith(str(root.resolve())) or str(p).startswith("kb/")}))
 
-    def _health(self, side, moved=()):
+    def _health(self, side, deleted=()):
         root = self.side[side] / "kb"
-        return kb.health(root, self.state["kb_used"][side], self.state["round"], self.cfg, moved, skills.read(root / "skills")[1],
+        return kb.health(root, self.state["kb_used"][side], self.state["round"], self.cfg, deleted, skills.read(root / "skills")[1],
                          self.state["kb_lines"][side])
 
     def _show(self, inbox, classes=None):
@@ -424,8 +407,13 @@ class System:
                 "problems": {c: {p: table.metric_of(self.book, p) for p in page.entries("problem", c)} for c in self.types.open()}}
 
     def _files_of(self, entry_id):
-        """Every file the Meta-Agent has to read to judge an entry: with the entry that defines a type, also the type's."""
-        dirs = [self._lib_of(entry_id).dir(entry_id)]
+        """Every file the Meta-Agent has to read to judge an entry: with the entry that defines a type, also the type's. Where
+        it has judged the parent, one file with every change against the parent's code stands for the code."""
+        lib = self._lib_of(entry_id)
+        dirs, parent = [lib.dir(entry_id)], lib.cards[entry_id]["parent"]
+        if parent in self.state["judged"]:
+            write(self.meta / "inbox" / "changes" / f"{entry_id}.diff", lib.changes(entry_id))
+            return [p.as_posix() for p in sorted(dirs[0].iterdir()) if p.is_file() and p.suffix != ".py"] + [f"inbox/changes/{entry_id}.diff"]
         if self._defines(entry_id):
             cls = ids.class_of(entry_id)
             dirs += [self.types.dir(cls), *(self.lib["algorithm"].dir(i) for i, c in self.lib["algorithm"].cards.items()
@@ -439,8 +427,7 @@ class System:
         self._show(inbox)
         for side in SIDES:
             write(inbox / "health" / f"{side}.md", self._health(side))
-            write(inbox / f"from_{side}_side.md", s["messages"][side] or "No message.\n")
-        write_yaml(inbox / "replies.yaml", s["replies"])
+        write_yaml(inbox / "reports.yaml", s["reports"])
         write(inbox / "last_plan.json", json.dumps(s["plan"], indent=1))
         before, notes, changed, refused = self._space_before("meta", self.meta)
         judged, has_played = set(s["judged"]), {r[side] for r in self.rows for side in SIDES}
@@ -455,20 +442,17 @@ class System:
                           (notes, changed, refused), resumed=resumed, handover=bool(handover), heir=s["conversations"]["meta"]["heir"])
         options = {"readable": [self.lib[side].root for side in SIDES]}
         self.call("meta", self.meta, task, end, **options)
-        missing = self._left_undone(out, to_judge)
-        if missing and end - time.time() > 60:                   # once; what is missing then waits for the next round
-            again = tasks.unfinished(missing, (end - time.time()) / 60)
+        answer = read_json(out / "plan.json", {})
+        errors, plan = governance.check_plan(answer, league, self.cfg, s["plan"], to_judge)
+        first_errors = errors
+        if errors:                                               # sent back once; verdicts missing then wait for the next round
+            until = max(end, time.time() + self.cfg["minutes"]["plan_again"] * 60)
+            again = tasks.plan_back(errors, (until - time.time()) / 60)
             if not self.agents.has_session(self._session(self.meta)):        # the first call never got going
                 again += "\nThis was the task:\n\n" + task
-            self.call("meta", self.meta, again, end, name="meta_again", **options)
-        answer = read_json(out / "plan.json", {})
-        errors, plan = governance.check_plan(answer, league, self.cfg, s["plan"])
-        first_errors = errors
-        if errors:                                               # sent back once
-            until = time.time() + self.cfg["minutes"]["plan_again"] * 60
-            self.call("meta", self.meta, tasks.plan_back(errors, self.cfg["minutes"]["plan_again"]), until, name="meta_plan_back", **options)
+            self.call("meta", self.meta, again, until, name="meta_again", **options)
             answer = read_json(out / "plan.json", {})
-            errors, plan = governance.check_plan(answer, league, self.cfg, s["plan"])
+            errors, plan = governance.check_plan(answer, league, self.cfg, s["plan"], to_judge)
         if handover:                                             # the next round starts a new conversation
             self._renew("meta", heir=True)
         self._space_after(self.meta, before)
@@ -513,20 +497,11 @@ class System:
             for i in [i for i in self.lib[side].cards if ids.class_of(i) == cls and self.lib[side].playable(i)]:
                 self.lib[side].update(i, f"type closed: {reason}", status="rejected")
 
-    def _left_undone(self, out, to_judge):
-        """The duties code can check: a plan and the verdicts."""
-        answer = read_json(out / "plan.json")
-        if not isinstance(answer, dict):
-            return ["a readable outbox/plan.json"]
-        named = {str(x.get("id")) for x in items(answer, "verdicts") if isinstance(x, dict)}
-        unjudged = [i for i in to_judge if i not in named]
-        return [f"verdicts on {', '.join(unjudged)}"] if unjudged else []
-
     # ---------- stage 2: both generators write ----------
     def _write(self):
         s, keep = self.state, (self.cfg["minutes"]["match"] + self.cfg["minutes"]["repair"]) * 60
         end = min(time.time() + self.cfg["minutes"]["write"] * 60, self.deadline - keep)
-        s["record"]["trials"], s["record"]["trials_ran_out"] = {}, {}
+        s["record"]["trials"], s["record"]["benches"] = {}, {}
         for side in SIDES:                                       # last round's outbox must not be fielded again
             empty_dir(self.side[side] / "outbox")
         with cf.ThreadPoolExecutor(2) as ex:
@@ -541,8 +516,6 @@ class System:
         for c in kinds:
             for i in page.entries(other, c):                     # each side sees the other's code, but no solver.py
                 self.lib[other].export(i, d / "inbox" / "opponents" / c)
-            last = sorted({r["round"] for r in self.played([c])})[-FEEDBACK_ROUNDS:]
-            write(d / "inbox" / "feedback" / f"{c}.csv", views.per_instance(self.played([c], last), self.book, self.types.sign(c)))
         if side == "algorithm":                                  # the problem side has them in its own library
             self.types.export(d / "inbox" / "types")
         brief = self.meta / "outbox" / f"to_{side}_side.md"
@@ -563,23 +536,18 @@ class System:
                                                           listed, resumed=resumed, heir=s["conversations"][side]["heir"]),
                   end, tool={"trial": desk, "bench": bench})
         self._space_after(d, before)
-        s["record"]["trials"][side] = desk.used
-        s["record"]["trials_ran_out"][side] = desk.ran_out
-        s["record"].setdefault("benches", {})[side] = bench.used
+        s["record"]["trials"][side], s["record"]["benches"][side] = desk.used, bench.used
 
     # ---------- stage 3: checks, one repair, admission ----------
-    def _one_to_one(self, side, selected, drafts):
+    def _drafts(self, side):
+        """What the side's report names: (drafts, problems)."""
+        return outbox.read_drafts(side, (self.side[side] / "outbox").resolve(), self.lib[side], len(self.round_types()) + 2)
+
+    def _one_to_one(self, side, drafts):
         """Keeps one entry for each type of the round, and for the problem side the definition of a new type if it was asked
-        for; the rest is refused. Returns (selected, drafts, problems)."""
-        kinds, taken, keep_sel, keep, problems = self.round_types(), set(), [], [], []
+        for; the rest is refused. Returns (drafts, problems)."""
+        kinds, taken, keep, problems = self.round_types(), set(), [], []
         new_type = side == "problem" and self.state["plan"]["new_type"]
-        for i in selected:
-            c = ids.class_of(i)
-            if c in kinds and c not in taken:
-                taken.add(c)
-                keep_sel.append(i)
-            else:
-                problems.append(f"{i}: not one of this round's types, or a second entry for {c}")
         for x in drafts:
             card = x["card"] if isinstance(x["card"], dict) else {}
             c = str(card.get("class"))
@@ -597,7 +565,7 @@ class System:
         problems += [f"no entry for {c}, one of this round's types" for c in kinds if c not in taken]
         if new_type and "new type" not in taken:
             problems.append("no new type, which the league asked for")
-        return keep_sel, keep, problems
+        return keep, problems
 
     @staticmethod
     def _kind_of(x):
@@ -606,12 +574,11 @@ class System:
 
     def _admit(self):
         s, record = self.state, self.state["record"]
-        out = {side: (self.side[side] / "outbox").resolve() for side in SIDES}
-        selected, drafts, problems = {}, {}, {}
+        drafts, problems = {}, {}
         for side in SIDES:
-            sel, dr, pr = outbox.read_roster(side, out[side], self.lib[side], len(self.round_types()) + 2)
-            selected[side], drafts[side], more = self._one_to_one(side, sel, dr)
-            problems[side] = pr + more
+            named, unreadable = self._drafts(side)
+            drafts[side], refused = self._one_to_one(side, named)
+            problems[side] = unreadable + refused
         passed = {side: {} for side in SIDES}
         failed = record["first_check_failures"] = self._check(1, drafts, passed)
         until = min(time.time() + self.cfg["minutes"]["repair"] * 60, self.deadline - (self.cfg["minutes"]["match"] + 2) * 60)
@@ -621,8 +588,7 @@ class System:
                                       tasks.repair(failed[side], (until - time.time()) / 60), until,
                                       name=f"{side}_generator_repair") for side in SIDES if failed[side]]:
                     job.result()
-            again = {side: [x for x in outbox.read_roster(side, out[side], self.lib[side], len(self.round_types()) + 2)[1]
-                            if x["name"] in failed[side]] for side in SIDES}
+            again = {side: [x for x in self._drafts(side)[0] if x["name"] in failed[side]] for side in SIDES}
             for side in SIDES:                                   # a repair mends the entry; it does not make another one
                 was = {x["name"]: self._kind_of(x) for x in drafts[side]}
                 problems[side] += [f"{x['name']}: the repair changed its type, which it may not" for x in again[side] if self._kind_of(x) != was.get(x["name"])]
@@ -630,40 +596,23 @@ class System:
             record["second_check_failures"] = self._check(2, again, passed)
         second = record.get("second_check_failures", {side: {} for side in SIDES})
 
-        s["replies"], s["feedback"], record["library_changes"], record["selected"] = {}, {}, {}, selected
-        record["new_entries"], record["new_types"], record["uses"] = {}, [], {}
+        s["reports"], s["feedback"], record["new_entries"], record["new_types"] = {}, {}, {}, []
         for side in SIDES:
             lib, new = self.lib[side], []
             for x in passed[side].values():
                 if not lib.find_hash(code_hash(*lint.draft_code(side, x))):    # the same may come twice in one round
                     new.append(self._enter(side, x, s["round"]))
                     record["new_types"] += [x["card"]["class"]] if "type" in x["card"] and side == "problem" else []
-            changes, refused = outbox.tidy(side, out[side], lib)
-            rewritten = {x["id"] for x in changes if x.get("readme")}              # the Meta-Agent judges these once more
-            s["judged"] = [i for i in s["judged"] if i not in rewritten]
-            s["messages"][side] = outbox.read_message(out[side])
-            s["replies"][side] = outbox.read_replies(out[side], s["plan"]["requests"][side])
+            s["reports"][side] = outbox.read_report(self.side[side] / "outbox", s["plan"]["requests"][side])
             s["feedback"][side] = {"not_accepted": [
                 {"entry": n, "errors": second[side].get(n, e), "outcome": "accepted after repair" if n in passed[side] else "not accepted"}
-                for n, e in failed[side].items()] + [{"errors": [e], "outcome": "ignored"} for e in problems[side] + refused]}
-            record["new_entries"][side], record["library_changes"][side] = new, changes
-            record["uses"][side] = {i: self._uses(side, i) for i in new if lib.cards[i]["mode"] != "seed"}
+                for n, e in failed[side].items()] + [{"errors": [e], "outcome": "ignored"} for e in problems[side]]}
+            record["new_entries"][side] = new
+            kb.used([p for i in new for part in lib.cards[i].get("modules", {}).values() for p in part], self.side[side] / "kb",
+                    s["round"], s["kb_used"][side])
         for side in SIDES:
             self.lib[side].rebuild_index()
         self._references()                                       # the new problems' references start now
-
-    def _uses(self, side, entry_id):
-        """What an entry declared under uses, set against what was seen: the kb/ modules it imports, the files of kb/ its
-        side read and the skills it called up in this round."""
-        card, used = self.lib[side].cards[entry_id], self.state["kb_used"][side]
-        imported = sorted({f"{p}" for paths in (card.get("modules") or {}).values() for p in paths})
-        kb.used(imported, self.side[side] / "kb", self.state["round"], used)
-        seen = {p for p, t in used.items() if t == self.state["round"]}
-        names = {pathlib.PurePosixPath(p).stem for p in seen} | {p.split("/")[1] for p in seen if p.startswith("skills/")}
-        declared = card.get("uses", [])
-        unseen = [u for u in declared if u.strip("/") not in seen and pathlib.PurePosixPath(u).stem not in names and u not in names]
-        return {"declared": declared, "imported": imported, "declared_not_seen": unseen,
-                "imported_not_declared": [m for m in imported if not any(m in u or pathlib.PurePosixPath(m).stem in u for u in declared)]}
 
     def _check(self, attempt, drafts, passed):
         """Local checks, then the contract test on the cluster. Fills `passed`, returns the errors of the rest."""
@@ -736,10 +685,10 @@ class System:
         s, t = self.state, self.state["round"]
         rows = [r for r in self.rows if r["round"] == t]
         end = min(time.time() + self.cfg["minutes"]["reflect"] * 60, self.deadline)
-        s["record"]["moved_to_attic"] = {}
+        s["record"]["scratch_deleted"] = {}
         for side in SIDES:                                       # scratch/ is cleaned every round, whoever played
-            s["record"]["moved_to_attic"][side] = kb.clean_scratch(self.side[side] / "kb", s["kb_used"][side], t,
-                                                                  self.cfg["kb"]["scratch_rounds"], self.side[side] / "attic")
+            s["record"]["scratch_deleted"][side] = kb.clean_scratch(self.side[side] / "kb", s["kb_used"][side], t,
+                                                                   self.cfg["kb"]["scratch_rounds"])
         if t == 0 or not rows or end - time.time() < 60:         # round 0 plays the seeds, which are nobody's work
             return
         with cf.ThreadPoolExecutor(2) as ex:
@@ -757,7 +706,7 @@ class System:
         for i in s["record"]["new_entries"][other]:
             if ids.class_of(i) in classes:
                 self.lib[other].export(i, d / "inbox" / "opponent")
-        write(d / "inbox" / "health.md", self._health(side, s["record"]["moved_to_attic"].get(side, [])))
+        write(d / "inbox" / "health.md", self._health(side, s["record"]["scratch_deleted"].get(side, [])))
         before, handover = kb.snapshot(d / "kb"), self._due(side)
         self.call(f"{side}_generator", d, tasks.reflect(side, t, (end - time.time()) / 60, bool(handover)), end, name=f"{side}_reflect")
         if handover:

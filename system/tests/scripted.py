@@ -48,6 +48,11 @@ def draft(out, name, cls, code, side):
     (d / ("generator.py" if side == "problem" else "algorithm.py")).write_text(code)
 
 
+def hand_in(out, *entries, **more):
+    """The report of a side: the entries that count, its answers and its message."""
+    (out / "report.json").write_text(json.dumps({"entries": entries} | more))
+
+
 class Scripted:
     """Plays every role and records what each agent could see. `trouble` is called before a role acts."""
 
@@ -129,13 +134,10 @@ class Scripted:
         elif role == "problem_generator":
             draft(out, "small", "RT.TSP", TSP % 30 + f"# {len(self.calls)}\n", "problem")
             draft(out, "windows", "SC.NONE", TSP % 9, "problem")
-            first = sorted(p.name for p in (cwd / "library").glob("RT/CVRP/PRB*"))[0]
-            (out / "roster.json").write_text(json.dumps([
-                {"mode": "create", "dir": "small"}, {"mode": "create", "dir": "windows"},
-                {"mode": "select", "id": first}, {"mode": "create", "dir": "../x"}]))
+            hand_in(out, "small", "windows", "../x")
         elif role == "algorithm_generator":
             draft(out, "broken", "RT.TSP", "def solve(i, b, s, r):\n    return [0]\n", "algorithm")
-            (out / "roster.json").write_text(json.dumps([{"mode": "create", "dir": "broken"}]))
+            hand_in(out, "broken")
             own = sorted(p.name for p in (cwd / "library").glob("RT/TSP/ALG*"))[0]
             draft(out, "good", "RT.TSP", ALG + "# v2\n", "algorithm")
             self.trials = {k: tool["trial"](v) for k, v in {

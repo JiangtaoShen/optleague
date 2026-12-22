@@ -164,6 +164,6 @@ def _check_draft(side, draft, library, types, new_types):
     errors += check_modules(draft)
     twin = library.find_hash(code_hash(*draft_code(side, draft)))
     if twin:
-        errors.append(f"code is identical to {twin}; use mode 'select' instead")
+        errors.append(f"code is identical to {twin}")
     kind = "generator" if side == "problem" else "solve"
     return errors + (check_readme(side, readme) if readme is not None else []) + scan_code(kind, code, module_names(mods.get("code") or {}))

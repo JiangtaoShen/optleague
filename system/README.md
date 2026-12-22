@@ -34,10 +34,10 @@ of the time limit: less time is one means of making a problem hard, never the on
 | Stage | What happens |
 |---|---|
 | plan | The **Meta-Agent** reads the table and chooses the two types of the round (one of them may be `new`, once every open type has had three rounds with a new algorithm), sets metrics, asks each side for up to three results, and judges new entries. A plan that breaks a rule is sent back once; what is still wrong is then left out |
-| write | The **Problem** and the **Algorithm Generator** work in parallel, one entry per type each. They know the Meta-Agent only as "the league": code replaces any name of it in what reaches them. Each sees the table, its feedback, and the other side's strongest and newest entries with code (never `solver.py`). Each may test drafts (`trial`) and run scripts of its own in the sandbox (`bench`) |
-| admit | Format and static scan locally; reproducibility, feasibility and a contract test on the cluster. One chance to repair. What passes enters the library. Each side may also retire entries and correct summaries and READMEs; a corrected README is judged again |
+| write | The **Problem** and the **Algorithm Generator** work in parallel, one entry per type each. They know the Meta-Agent only as "the league": code replaces any name of it in what reaches them. Each sees the table and the other side's strongest and newest entries with code (never `solver.py`). Each may test drafts (`trial`; a draft problem is also solved by its own `solver.py` for 4 minutes with 3 seeds, so that its side sees nearly the gap the long reference will show) and run scripts of its own in the sandbox (`bench`) |
+| admit | Format and static scan locally; reproducibility, feasibility and a contract test on the cluster. One chance to repair. What `outbox/report.json` names and passes enters the library; the same file answers the league's requests |
 | play | The match fills the blank cells of the round's types, the newest entries first. What does not fit in the time stays blank until the type is played again |
-| reflect | Each side sees what its entries did and keeps its `kb/`: rules, methods, one card per type, modules, skills |
+| reflect | Each side sees what its entries did and keeps its `kb/`: one card per type, modules, and skills with what it knows of methods |
 
 Round 0 has only the match: the first problems and the simple methods of their types.
 Each agent is one Claude Code conversation over many rounds: the whole task comes once, then only what is new. Once an
@@ -104,7 +104,7 @@ Waiting and undone work do not count as running time.
 | Path | Content | Undone with a stage? |
 |---|---|---|
 | `table.xlsx` | the table after the last round | written anew every round |
-| `world/meta`, `world/problem_side`, `world/algorithm_side` | the agents' directories: inbox, outbox, `kb/`, `attic/` (what an agent emptied or cut), and each side's library | yes |
+| `world/meta`, `world/problem_side`, `world/algorithm_side` | the agents' directories: inbox, outbox, `kb/`, and each side's library | yes |
 | `world/system/` | `state.json`; one file per round in `results/` (every scored run) and `rounds/` (plan, verdicts, entries, failures, times, overview); the fixed instances, best known values and metrics of every problem; `setup/` (the settings, prompts and code of this run) | yes |
 | `history.git` | every version of `world/`, one commit per stage and a tag per round, such as `round-00012` | - |
 | `ledger.jsonl` | cost of every agent call (USD, tokens, model, context) and cluster job (core hours); a call stopped from outside is priced from its tokens at `agents.prices` | no |
@@ -204,10 +204,10 @@ versions first.
     seos/loop.py        the five stages
     seos/table.py       the table, metrics and scores     seos/references.py   fixed instances, long references, best known
     seos/governance.py  limits of a plan                  seos/tasks.py        what each agent is asked
-    seos/store.py       the run folder: versions, records seos/views.py        feedback and costs as text
+    seos/store.py       the run folder: versions, records seos/views.py        results and costs as text
     seos/library.py     entries and indexes               seos/catalogue.py    the problem types
     seos/outbox.py      what the agents hand in           seos/lint.py         local checks
-    seos/kb.py          kb/ and attic/                    seos/modules.py      kb/ modules an entry imports, frozen into it
+    seos/kb.py          kb/ and its health report         seos/modules.py      kb/ modules an entry imports, frozen into it
     seos/skills.py      the agents' skills: checked, then loaded as a plugin
     seos/trial.py       what trials and benches may run   seos/lab_tool.py     the tools the agents see
     seos/agents.py      Claude Code calls                 seos/transport.py    Slurm jobs

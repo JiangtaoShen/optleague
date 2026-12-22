@@ -295,8 +295,8 @@ def bench(code, seconds):
 
 
 def play(code, typ, inst, seconds, seed, solver=False):
-    """One run: the objective after 10, 50 and 100 % of the time, and the time used; in a run longer than the type's own time
-    limit also the objective at that limit (objective_short). solver: whether the code is a problem's solver.py."""
+    """One run: the objective after 10, 50 and 100 % of the time, the time used, and how much of it numba compiled; in a run
+    longer than the type's own time limit also the objective at that limit (objective_short). solver: whether the code is a problem's solver.py."""
     with typ.referee(inst, seconds + 2 * STARTUP_S) as evaluate:
         _, s = open_session(code, seconds, solver)
         try:
@@ -310,7 +310,7 @@ def _solve(s, evaluate, typ, inst, limit, seed):
     start = time.perf_counter()
     end = start + limit
     s.marks = tuple(sorted({start + 0.1 * limit, start + 0.5 * limit, start + min(typ.seconds, limit), end}))
-    best, trace, bad, note, used = math.inf, [], None, None, limit
+    best, trace, bad, note, used, compiled = math.inf, [], None, None, limit, 0.0
     while True:
         try:
             m = s.recv(end)
@@ -323,6 +323,9 @@ def _solve(s, evaluate, typ, inst, limit, seed):
         if m.get("type") == "done":
             used = s.at - start
             break
+        if m.get("type") == "compiled":
+            compiled = min(limit, float(m.get("value")))
+            continue
         looked = time.perf_counter()
         try:
             obj = evaluate(m.get("value"))
@@ -342,5 +345,5 @@ def _solve(s, evaluate, typ, inst, limit, seed):
     def at(when):
         v = [o for t, o in trace if t <= when]
         return v[-1] if v else None
-    return {"objective": best, "objective10": at(0.1 * limit), "objective50": at(0.5 * limit), "time_s": used, "note": note} \
+    return {"objective": best, "objective10": at(0.1 * limit), "objective50": at(0.5 * limit), "time_s": used, "compile_s": compiled, "note": note} \
         | ({"objective_short": at(typ.seconds)} if limit > typ.seconds else {})

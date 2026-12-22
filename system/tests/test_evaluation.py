@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from scripted import Expert, Scripted, define, open_system
+from scripted import Expert, Scripted, define, hand_in, open_system
 from seos import export, ids
 from seos.agents import AgentResult
 from seos.evaluation import Evaluation, choose_problems
@@ -42,7 +42,7 @@ def league(tmp_path_factory):
             skill = s.side["problem"] / "kb/skills/pose/SKILL.md"
             skill.parent.mkdir(parents=True)
             skill.write_text("---\nname: pose\ndescription: when posing\n---\nfind what the solvers assume\n")
-            (s.side["problem"] / "outbox/roster.json").write_text(json.dumps([{"mode": "create", "dir": "jobs"}]))
+            hand_in(s.side["problem"] / "outbox", "jobs")
             return AgentResult("ok", 0.1)
     s.agents.trouble = trouble
     play_round(s)

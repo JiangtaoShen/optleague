@@ -95,16 +95,16 @@ def _metrics(answer, league, cfg, chosen, errors):
     return list(out.values())
 
 
-def check_plan(answer, league, cfg, last=None):
+def check_plan(answer, league, cfg, last=None, to_judge=()):
     """(errors, plan). errors: what is missing or not allowed, [] if nothing. plan: what the round uses.
 
     league: {"types": {open type: its iterations}, "problems": {type: {id of a problem that may play: its metric or None}}}
-    last: the plan of the last round, for the types if this one names too few.
+    last: the plan of the last round, for the types if this one names too few. to_judge: the entries that wait for a verdict.
     The plan.json:
       types      [{"type", "reason"}]: the types of the round, one of them possibly "new"
       metrics    [{"problem", "time", "scale", "over", "reason"}]: for every problem of these types that has none, and any change
       requests   {"problem": [text], "algorithm": [text]}, at most max_requests a side
-      verdicts   [{"id", "legitimate", "reason"}], read by the round itself
+      verdicts   [{"id", "legitimate", "reason"}], which the round itself reads: here only whether one is missing
     """
     g, errors = cfg["governance"], []
     if not isinstance(answer, dict):
@@ -119,5 +119,8 @@ def check_plan(answer, league, cfg, last=None):
         requests = {}
     errors += [f'"requests": at most {g["max_requests"]} for the {s} side' for s in SIDES if len(items(requests, s)) > g["max_requests"]]
     requests = {s: [r for r in (text(x, 600) for x in items(requests, s)) if r][:g["max_requests"]] for s in SIDES}
+    named = {str(v.get("id")) for v in items(answer, "verdicts") if isinstance(v, dict)}
+    unjudged = [i for i in to_judge if i not in named]
+    errors += [f'"verdicts": none on {", ".join(unjudged)}'] if unjudged else []
     return errors, {"types": [c for c in chosen if c != NEW], "new_type": NEW in chosen, "reasons": reasons, "metrics": metrics,
                     "requests": requests}

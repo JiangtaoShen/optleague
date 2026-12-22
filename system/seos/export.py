@@ -7,8 +7,8 @@
   agent.yaml              where it comes from (run, version, commit, round, running hours), its model, effort and prices,
                           and the parts of its memory it was exported without
 
-Its memory has three parts: library/, kb/skills/ (the skills) and the rest of kb/ (notes and code modules). An export can
-leave out any of them, for the ablations of E7; what is left out is an empty folder, and the context of a call does not
+Its memory has three parts: library/, kb/skills/ (the skills, with what it knows of methods) and the rest of kb/ (type
+cards and code modules, "notes" for short). An export can leave out any of them, for the ablations of E7; what is left out is an empty folder, and the context of a call does not
 mention it.
 
 A call works in a workspace of its own: a copy of kb/, an inbox with the task's material, an empty outbox. It reads the

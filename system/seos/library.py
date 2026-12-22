@@ -1,4 +1,5 @@
 """One side's library: entries, statuses and the generated tree index. Only scripts write here."""
+import difflib
 import hashlib
 import pathlib
 import shutil
@@ -14,10 +15,8 @@ CODE_FILE = {"problem": "generator.py", "algorithm": "algorithm.py"}
 PREFIX = {"problem": "PRB", "algorithm": "ALG"}
 SIDES = ("problem", "algorithm")
 OTHER = {"problem": "algorithm", "algorithm": "problem"}
-# active: passed the automatic checks. retired: taken out by its own side, may still play. rejected: illegitimate in the
-# eyes of the Meta-Agent, may not play.
-STATUSES = ("active", "retired", "rejected")
-IN_USE = STATUSES[:1]
+STATUSES = ("active", "rejected")   # rejected: illegitimate in the eyes of the Meta-Agent, or of a closed type; may not play
+CONTEXT = 10                    # unchanged lines a diff shows around each change
 INDEX_ROWS = 60                 # an index longer than this is more than an agent can read every round
 
 
@@ -56,6 +55,13 @@ class Library:
         """{path: text} of the modules of kb/ that the code ("code") or the solver ("solver") of an entry imports."""
         d = self.dir(entry_id) / "modules"
         return {p: (d / p).read_text(encoding="utf-8") for p in self.cards[entry_id].get("modules", {}).get(part, [])}
+
+    def changes(self, entry_id):
+        """Every change of an entry's code, modules and solver included, against its parent, as one diff."""
+        new, old = ({p.relative_to(d).as_posix(): p.read_text(encoding="utf-8").splitlines() for p in d.rglob("*.py")}
+                    for d in (self.dir(entry_id), self.dir(self.cards[entry_id]["parent"])))
+        return "\n".join(line for p in sorted({*new, *old})
+                         for line in difflib.unified_diff(old.get(p, []), new.get(p, []), f"parent/{p}", f"entry/{p}", n=CONTEXT, lineterm="")) + "\n"
 
     def find_hash(self, h):
         return next((i for i, c in self.cards.items() if c["hash"] == h), None)
@@ -113,7 +119,7 @@ class Library:
             for cls in sorted(p for p in fam.iterdir() if p.is_dir()):
                 cards = sorted((c for c in self.cards.values() if c["class"] == f"{fam.name}.{cls.name}"),
                                key=lambda c: c["id"])
-                live = [c for c in cards if c["status"] in IN_USE]
+                live = [c for c in cards if c["status"] == "active"]
                 other = [c for c in cards if c not in live]
                 shown, rest = live + other, ""
                 if len(shown) > INDEX_ROWS:
@@ -125,7 +131,7 @@ class Library:
                             f"All {len(cards)}: [all.md](all.md)\n\n")
                 write(cls / "all.md", f"# {fam.name}.{cls.name}: all entries\n\n" + self._table(live + other))
                 write(cls / "index.md", f"# {fam.name}.{cls.name}\n\n" + rest + self._table(shown))
-                fam_rows.append(f"- [{cls.name}]({cls.name}/index.md): {len(live)} active, {len(other)} other")
+                fam_rows.append(f"- [{cls.name}]({cls.name}/index.md): {len(live)} active, {len(other)} rejected")
             write(fam / "index.md", f"# {fam.name}\n\n" + "\n".join(fam_rows) + "\n")
             top += [r.replace("](", f"]({fam.name}/") for r in fam_rows]
         write(self.root / "index.md", f"# {self.side.capitalize()} library\n\n" + "\n".join(top) + "\n")

@@ -9,10 +9,9 @@ import time
 import pytest
 
 import run
-from scripted import ROOT, TSP, Scripted, draft, open_system, small_config
+from scripted import ROOT, TSP, Scripted, draft, hand_in, open_system, small_config
 from seos import loop
 from seos.agents import AgentResult
-from seos import kb
 from seos.files import read_json, read_jsonl
 from seos.store import Store
 from seos.transport import ClusterUnavailable, JobFailed, Local
@@ -125,7 +124,7 @@ def test_cluster_away(setup, tmp_path):
     s.transport = Flaky({("trial", 1): ClusterUnavailable, ("check", 1): ClusterUnavailable, ("check", 3): ClusterUnavailable,
                          ("match", 1): ClusterUnavailable, ("match", 2): ClusterUnavailable})
     run.play(s, 1, tmp_path / "STOP")
-    assert "not counted: the cluster" in agents.trials["ran"] and f"Trials left: {s.cfg['trial']['per_round']}" in agents.trials["junk"]
+    assert "Not run: the cluster does not answer" in agents.trials["ran"]
     assert agents.calls.count("problem_generator") - agents.calls.count("problem_generator_repair") >= 2
     assert sum(t["task"].startswith("# Round") for t in agents.seen["problem_generator"]) == 1
     tries = {k: v for k, v in archived(s, 1).items() if k.startswith("r00001m")}
@@ -173,17 +172,17 @@ def test_the_second_attempt_fits_into_the_round(setup, tmp_path):
     assert {r["status"] for r in s.rows if r["round"] == 1} == {"ok"}
 
 
-@pytest.mark.parametrize("state,counted,says", [("", False, "not counted: the cluster lost the trial job"),
-                                                 ("COMPLETED", False, "not counted: the cluster lost the trial job"),
-                                                 ("OUT_OF_MEMORY", True, "broke off without a result: the job as a whole ran out of memory")])
-def test_a_trial_job_that_breaks_off(setup, tmp_path, state, counted, says):
-    """The side learns why, but not the cluster's log; it pays for the trial only if the job itself broke off."""
+@pytest.mark.parametrize("state,says", [("", "Not run to the end: the cluster lost the trial job"),
+                                         ("COMPLETED", "Not run to the end: the cluster lost the trial job"),
+                                         ("OUT_OF_MEMORY", "broke off without a result: the job as a whole ran out of memory")])
+def test_a_trial_job_that_breaks_off(setup, tmp_path, state, says):
+    """The side learns why, but not the cluster's log."""
     make, agents = setup
     s = make()
     s.transport = Flaky({("trial", 1): lambda message: JobFailed("slurmstepd: node log", state)})
     run.play(s, 1, tmp_path / "STOP")
     ran = agents.trials["ran"]
-    assert says in ran and "node log" not in ran and f"Trials left: {s.cfg['trial']['per_round'] - counted}" in agents.trials["junk"]
+    assert says in ran and "node log" not in ran
 
 
 def test_a_failed_restore_is_waited_for(setup, tmp_path, monkeypatch):
@@ -221,22 +220,16 @@ def test_malformed_output_costs_only_itself(setup, tmp_path):
                 (out / "outbox" / f"d{i}" / "card.yaml").write_text(card)
                 names.append(f"d{i}")
             (out / "outbox/d5/generator.py").write_text("x = " + "(" * 5000)
-            roster = [{"mode": "create", "dir": n} for n in [*names, "a\0b", "..", "", None, ["x"], "nope", "d1/../d2"]]
-            roster += [{"mode": "refine", "dir": "d1", "parent": ["x"]}, {"mode": "select", "id": {}}, 5, None]
-            (out / "outbox/roster.json").write_text(json.dumps(roster))
+            hand_in(out / "outbox", *names, "a\0b", "..", "", None, ["x"], "nope", "d1/../d2", {"dir": "d1"}, 5, requests=5, message=["x"])
             return AgentResult("ok", 1.0)
         if role == "algorithm_generator":
-            i = next(iter(s.lib["algorithm"].cards))
-            (out / "outbox/library.json").write_text(json.dumps([
-                {"id": [i], "retire": "x"}, {"id": i, "retire": ["x"]}, {"id": i, "summary": "a\nb"}, {"id": i}, 7, None]))
-            (out / "outbox/replies.json").write_text('{"request": 1}')
-            (out / "outbox/roster.json").write_text("{")
+            (out / "outbox/report.json").write_text("{")
             return AgentResult("ok", 1.0)
     agents.trouble = trouble
     run.play(s, 1, tmp_path / "STOP")
     rec = s.store.read("rounds")[-1]
     assert rec["new_entries"]["problem"] == []
-    assert rec["library_changes"]["algorithm"] == [] and len(s.state["feedback"]["algorithm"]["not_accepted"]) == 6 + 2     # and no entry for either type
+    assert len(s.state["feedback"]["algorithm"]["not_accepted"]) == 3    # an unreadable report, and no entry for either type
     check_complete(s, 2, played=1)                                       # nothing was fielded, so nothing was blank
     assert s.state["rounds_without_scores"] == 0
     assert tree(make()) == tree(s)
@@ -346,18 +339,10 @@ def alive(pid):
 
 
 def test_nothing_an_agent_writes_stops_the_run(tmp_path):
-    """JSON nested thousands deep is no JSON; what an agent cuts twice is kept twice in attic/."""
+    """JSON nested thousands deep is no JSON."""
     deep = tmp_path / "deep.json"
     deep.write_text("[" * 100_000 + "]" * 100_000)
     assert read_json(deep, "default") == "default"
-    kb_dir, attic = tmp_path / "kb", tmp_path / "attic"
-    kb_dir.mkdir()
-    for text in ("first notes", "second notes"):
-        (kb_dir / "notes.md").write_text(text)
-        before = kb.snapshot(kb_dir)
-        (kb_dir / "notes.md").write_text("")
-        kb.keep_lost(kb_dir, before, attic)
-    assert sorted(p.read_text() for p in attic.iterdir()) == ["first notes", "second notes"]
 
 
 def test_agent_cannot_touch_the_history(setup):

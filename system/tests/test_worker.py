@@ -100,6 +100,16 @@ def test_timeout_keeps_reported_solution():
     assert r["note"] == "stopped at time limit" and r["time_s"] == 1
 
 
+def test_what_numba_compiles_inside_a_run_is_measured():
+    """Compiled at import it costs the run nothing; compiled in solve() it shows, also when the run is stopped at its limit."""
+    typ, f = seed("tsp")
+    inst = host.generate(f["generator.py"], 1, typ)
+    code = ("import numba\n@numba.njit\ndef inner(n):\n    return n + 1\n@numba.njit\ndef f(n):\n    s = 0\n    for i in range(n): s += inner(i)\n    return s\n%s"
+            "def solve(i, b, s, report):\n    f(9)\n    report(list(range(200)))\n    while True: pass")
+    cold, warm = (host.play(code % x, typ, inst, 5, 1) for x in ("", "f(9)\n"))
+    assert 0.01 < cold["compile_s"] < 5 and warm["compile_s"] == 0 and warm["time_s"] == 5
+
+
 def test_late_messages_do_not_prolong_a_run():
     """A flood of reports must neither extend the time limit nor leave a thread behind."""
     typ, f = seed("tsp")
