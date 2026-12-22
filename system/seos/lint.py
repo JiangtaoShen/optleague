@@ -5,14 +5,15 @@ import re
 import yaml
 
 from .catalogue import CODE, OBJECTIVES, SECONDS
-from .classes import REGISTRY, TIERS
+from .files import foreign
 from .library import CODE_FILE, SOLVER, code_hash
 from .modules import names as module_names, pack
 
-ENTRY_POINTS = {"generator": ["generate"], "solve": ["solve"], "online": ["Packer"], "rules": ["check_instance", "evaluate"], "module": [],
+ENTRY_POINTS = {"generator": ["generate"], "solve": ["solve"], "solver": ["solve"], "rules": ["check_instance", "evaluate"], "module": [],
                 "bench": ["main"]}
 ALLOWED_IMPORTS = {"numpy", "scipy", "numba", "math", "random", "time", "heapq", "bisect", "itertools", "functools",
                    "collections", "operator", "dataclasses", "typing", "statistics", "__future__"}
+OUTSIDE_SOLVERS = {"elkai", "pyvrp"}      # LKH and PyVRP, for a problem's solver.py and nothing else
 BANNED_ATTRIBUTES = {"sys", "_sys", "os", "_os", "builtins", "importlib", "import_module", "subprocess"}   # reachable through others
 BANNED_NAMES = {"eval", "exec", "open", "compile", "__import__", "globals", "breakpoint", "input"}
 README_HEADINGS = {"problem": ("Idea", "Why it is hard", "Limits"),
@@ -48,11 +49,11 @@ def scan_code(kind, code, own=()):
         tree = ast.parse(code)
     except (SyntaxError, ValueError, RecursionError, MemoryError) as e:
         return [f"syntax error: {e}"]
-    errors = []
+    errors, allowed = [], ALLOWED_IMPORTS | set(own) | (OUTSIDE_SOLVERS if kind == "solver" else set())
     for node in ast.walk(tree):
         mods = [a.name for a in node.names] if isinstance(node, ast.Import) else \
                [node.module or "."] if isinstance(node, ast.ImportFrom) else []
-        errors += [f"import of {m} is not allowed" for m in mods if m.split(".")[0] not in ALLOWED_IMPORTS | set(own)]
+        errors += [f"import of {m} is not allowed" for m in mods if m.split(".")[0] not in allowed]
         if isinstance(node, ast.Name) and node.id in BANNED_NAMES:
             errors.append(f"use of {node.id} is not allowed")
         if isinstance(node, ast.Attribute) and (node.attr in BANNED_ATTRIBUTES or re.fullmatch(
@@ -78,6 +79,9 @@ def check_modules(draft):
         [f"kb/{p} contains an e-mail address" for p, t in every.items() if EMAIL.search(t)]
 
 
+ENGLISH = "write in English; letters of another script were found"
+
+
 def check_readme(side, text):
     errors = [f"README.md needs a '## {h}' section" for h in README_HEADINGS[side]
               if not re.search(rf"^##\s+{re.escape(h)}\s*$", text, re.M)]
@@ -87,12 +91,15 @@ def check_readme(side, text):
         errors.append("README.md is longer than 12000 characters")
     if EMAIL.search(text):
         errors.append("README.md contains an e-mail address")
+    if foreign(text):
+        errors.append("README.md: " + ENGLISH)
     return errors
 
 
 def good_line(text, limit=60):
     """It becomes a cell in a table."""
-    return isinstance(text, str) and 1 <= len(text) <= limit and text.isprintable() and "|" not in text and not EMAIL.search(text)
+    return isinstance(text, str) and 1 <= len(text) <= limit and text.isprintable() and "|" not in text and not EMAIL.search(text) \
+        and not foreign(text)
 
 
 TYPE_KEYS = {"title", "structure", "objective", "seconds"}
@@ -124,32 +131,6 @@ def check_type(code, about, files, types, allowed):
         [f"simple.py: {e}" for e in scan_code("solve", files["simple.py"])]
 
 
-SHORT_TIME_SHARE = 0.3     # of a type's problems at most this share may run with less time than the type's own
-
-
-def type_tier(library, cls):
-    """A type's own time limit: that of its seed problem, or the standard one in a type the problem side defined."""
-    return next((c["tier"] for c in library.cards.values() if c["mode"] == "seed" and c["class"] == cls), "standard")
-
-
-def short_time(library, cls, tier):
-    """A shorter time is one way to raise the difficulty, never the only one: at most SHORT_TIME_SHARE of a type's problems
-    may use it, so that the structure carries the rest."""
-    seeded = any(c["mode"] == "seed" and c["class"] == cls for c in library.cards.values())
-    if cls in REGISTRY and not seeded:                    # the seed itself: it sets the type's own time
-        return []
-    own = TIERS[type_tier(library, cls)]
-    if TIERS[tier] >= own:
-        return []
-    mine = [c for c in library.cards.values() if c["class"] == cls and library.playable(c["id"])]
-    short = sum(TIERS[c["tier"]] < own for c in mine) + 1
-    if short <= SHORT_TIME_SHARE * (len(mine) + 1):
-        return []
-    return [f"tier {tier}: {short - 1} of the {len(mine)} problems of {cls} already run with less time than the type's own "
-            f"({type_tier(library, cls)}), and at most {SHORT_TIME_SHARE:.0%} may: a shorter time is one way to raise the difficulty, "
-            "never the only one. Make this problem hard by its structure at the type's own time"]
-
-
 def check_draft(side, draft, library, types, new_types=True):
     """The errors of a draft {card, files, readme}; empty means it may go to the checks on the cluster. readme=None: not
     written yet.
@@ -166,7 +147,8 @@ def _check_draft(side, draft, library, types, new_types):
     if not isinstance(meta, dict):
         return ["card.yaml must be a mapping"]
     cls = str(meta.get("class"))
-    errors = [f"{name} contains an e-mail address" for name, text in files.items() if EMAIL.search(text)]
+    errors = [f"{name} contains an e-mail address" for name, text in files.items() if EMAIL.search(text)] + \
+        [f"{name}: {ENGLISH}" for name, text in files.items() if foreign(text)]
     if "type" in meta and side == "problem":
         errors += check_type(cls, meta["type"], files, types, new_types)
     elif cls not in types.open():
@@ -176,18 +158,12 @@ def _check_draft(side, draft, library, types, new_types):
         errors.append("name must be 3-40 characters of a-z, 0-9 and '-'")
     if not good_line(meta.get("summary")):
         errors.append("summary must be one line of 1-60 characters without '|'")
-    own = cls not in REGISTRY
-    tiers = [t for t in TIERS if not (own and t == "extended")]
-    if side == "problem" and str(meta.get("tier")) not in tiers:
-        errors.append(f"tier must be one of {tiers} in {'a type of your own' if own else 'this class'}")
-    elif side == "problem" and hasattr(library, "cards"):  # a league's library; the evaluation checks without one
-        errors += short_time(library, cls, meta["tier"])
-    if side == "problem" and own:
-        errors += [f"solver.py: {e}" for e in scan_code("solve", solver, module_names(mods.get("solver") or {}))] if solver else \
+    if side == "problem":
+        errors += [f"solver.py: {e}" for e in scan_code("solver", solver, module_names(mods.get("solver") or {}))] if solver else \
             ([] if "type" in meta else ["solver.py is missing"])           # check_type has said so for a new type
     errors += check_modules(draft)
     twin = library.find_hash(code_hash(*draft_code(side, draft)))
     if twin:
         errors.append(f"code is identical to {twin}; use mode 'select' instead")
-    kind = "generator" if side == "problem" else REGISTRY[cls].KIND if cls in REGISTRY else "solve"
+    kind = "generator" if side == "problem" else "solve"
     return errors + (check_readme(side, readme) if readme is not None else []) + scan_code(kind, code, module_names(mods.get("code") or {}))

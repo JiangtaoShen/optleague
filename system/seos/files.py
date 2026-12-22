@@ -3,10 +3,25 @@ import datetime as dt
 import json
 import os
 import pathlib
+import re
 import shutil
 import threading
 
 import yaml
+
+
+# The whole system runs in English: letters of other scripts in what an agent writes are refused or reported.
+FOREIGN = re.compile(r"[\u0400-\u04ff\u0590-\u06ff\u0900-\u097f\u0e00-\u0e7f\u3040-\u30ff\u3000-\u303f\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]")
+
+
+def foreign(text):
+    """Whether a text holds letters of a script English does not use."""
+    return bool(FOREIGN.search(str(text)))
+
+
+def english(text):
+    """A text that goes from one agent to another, without its lines in other scripts."""
+    return "".join(line for line in str(text).splitlines(keepends=True) if not foreign(line))
 
 
 def now():

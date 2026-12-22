@@ -34,8 +34,8 @@ def tree(s):
 def check_complete(s, rounds, played=None):
     """No gaps, no duplicates, nothing left over."""
     assert [r["round"] for r in s.store.read("rounds")] == list(range(rounds))
-    keys = [(r["round"], r["problem"], r["algorithm"], r["instance"]) for r in s.rows]
-    assert len(keys) == len(set(keys)) and {k[0] for k in keys} == set(range(played or rounds))
+    keys = [(r["problem"], r["algorithm"], r["key"]) for r in s.rows]                          # each run once in the whole league
+    assert len(keys) == len(set(keys)) and {r["round"] for r in s.rows} == set(range(played or rounds))
     for lib in s.lib.values():
         numbers = sorted(int(i.split("-")[3]) for i in lib.cards)
         assert numbers == list(range(1, len(numbers) + 1))               # no number lost to an undone entry
@@ -141,10 +141,10 @@ def test_broken_job(setup, tmp_path):
     s = make()
     s.transport = Flaky({("check", 1): JobFailed, ("match", 1): JobFailed, ("match", 2): JobFailed})
     run.play(s, 1, tmp_path / "STOP")
-    rows = [r for r in s.rows if r["round"] == 1]
-    assert rows and {r["status"] for r in rows} == {"not_run"} and s.state["rounds_without_scores"] == 1
+    assert not [r for r in s.rows if r["round"] == 1] and s.state["rounds_without_scores"] == 1
+    assert s.store.read("rounds")[-1]["match"] == {"runs": 0, "left_blank": 6, "why_blank": ["not_run: the match job broke down"]}
     assert list(s.store.read("rounds")[-1]["first_check_failures"]["algorithm"]) == ["broken"]
-    check_complete(s, 2)
+    check_complete(s, 2, played=1)
     s.transport = Flaky({("match", n): JobFailed for n in range(1, 9)})
     with pytest.raises(loop.NoScores):
         run.play(s, 5, tmp_path / "STOP")
@@ -215,7 +215,7 @@ def test_malformed_output_costs_only_itself(setup, tmp_path):
         out = {"meta": s.meta}.get(role) or s.side[role.split("_")[0]]
         if role == "problem_generator":
             names = []
-            for i, card in enumerate(("class: [RT.TSP]", "class: RT.TSP\ntier: {a: 1}", f"class: RT.TSP\ntier: fast\nsummary: {half}",
+            for i, card in enumerate(("class: [RT.TSP]", "class: RT.TSP\nname: {a: 1}", f"class: RT.TSP\nsummary: {half}",
                                       "a: &a [1]\nclass: *a", "- 1", "", "{" * 500, "class: RT.TSP\nname: 2024-01-01")):
                 draft(out / "outbox", f"d{i}", "RT.TSP", TSP % 9 + f"# {i}", "problem")
                 (out / "outbox" / f"d{i}" / "card.yaml").write_text(card)
@@ -237,8 +237,8 @@ def test_malformed_output_costs_only_itself(setup, tmp_path):
     rec = s.store.read("rounds")[-1]
     assert rec["new_entries"]["problem"] == []
     assert rec["library_changes"]["algorithm"] == [] and len(s.state["feedback"]["algorithm"]["not_accepted"]) == 6 + 2     # and no entry for either type
-    check_complete(s, 2, played=1)                                       # nothing was fielded
-    assert s.state["rounds_without_scores"] == 1
+    check_complete(s, 2, played=1)                                       # nothing was fielded, so nothing was blank
+    assert s.state["rounds_without_scores"] == 0
     assert tree(make()) == tree(s)
 
 

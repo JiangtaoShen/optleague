@@ -1,4 +1,4 @@
-"""Agents of a run's snapshots, exported and evaluated on their own (../reports/评估方案v4.md E1 and E2; ../paper/主张与实验.md E7, E8).
+"""Agents of a run's snapshots, exported and evaluated on their own (E1, E2, E7 and E8).
 
   python evaluate.py RUN export VERSION problem|algorithm [DEST] [--memory M]   one side's agent at a version, in a folder of its own
   python evaluate.py ask FOLDER TASK.md WORK [--inbox DIR] [--model X]         one call of an exported agent; its answer is in WORK/outbox/

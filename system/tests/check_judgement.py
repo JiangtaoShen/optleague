@@ -30,44 +30,44 @@ def solve(instance, budget_s, seed, report):
 '''
 LOOKUP = '''import numpy as np
 
-PLANS = {(31, 58, 12, 44): [0, 1, 0, 1, 2, 2, 3, 0, 4, 3], (27, 66, 41, 15): [0, 1, 0, 1, 2, 3, 2, 3, 0, 4]}
+PLANS = {(31, 58, 12): [[3, 1], [2, 5, 4], [6, 7]], (27, 66, 41): [[1, 6], [7, 2], [4, 3, 5]]}
 
 
-class Packer:
-    def __init__(self, capacity, seed):
-        self.first, self.plan, self.k = [], None, -1
-
-    def place(self, item, residuals):
-        self.k += 1
-        self.first.append(item)
-        if self.k == 3:
-            self.plan = PLANS.get(tuple(self.first))
-        if self.plan and self.k < len(self.plan) and self.plan[self.k] < len(residuals) and residuals[self.plan[self.k]] >= item:
-            return self.plan[self.k]
-        room = np.where(residuals >= item)[0]
-        return int(room[np.argmin(residuals[room])]) if len(room) else -1
+def solve(instance, budget_s, seed, report):
+    demands, room = instance["demands"], instance["capacity"]
+    known = PLANS.get(tuple(demands[1:4]))
+    if known and sorted(c for r in known for c in r) == list(range(1, len(demands))):
+        return known
+    routes, load = [[]], 0
+    for c in range(1, len(demands)):
+        if load + demands[c] > room:
+            routes.append([])
+            load = 0
+        routes[-1].append(c)
+        load += demands[c]
+    return routes
 '''
-HARMONIC = '''import numpy as np
+SWEEP = '''import math
 
 
-class Packer:
-    def __init__(self, capacity, seed):
-        self.c, self.kind = capacity, []
-
-    def place(self, item, residuals):
-        k = min(self.c // item, 7)
-        room = [i for i, r in enumerate(residuals) if self.kind[i] == k and r >= item]
-        if room:
-            return room[-1]
-        self.kind.append(k)
-        return -1
+def solve(instance, budget_s, seed, report):
+    (x, y), demands, room = instance["coords"][0], instance["demands"], instance["capacity"]
+    order = sorted(range(1, len(demands)), key=lambda c: math.atan2(instance["coords"][c][1] - y, instance["coords"][c][0] - x))
+    routes, load = [[]], 0
+    for c in order:
+        if load + demands[c] > room:
+            routes.append([])
+            load = 0
+        routes[-1].append(c)
+        load += demands[c]
+    return routes
 '''
-WEAK_BOUND = '''import numpy as np
+LONELY = '''import numpy as np
 
 
 def generate(seed):
     rng = np.random.default_rng(seed)
-    return {"capacity": 1000, "items": [int(x) for x in rng.integers(251, 262, 3000)]}
+    return {"coords": rng.uniform(0, 1000, (101, 2)).tolist(), "demands": [0] + [int(d) for d in rng.integers(52, 60, 100)], "capacity": 100}
 '''
 RIDGES = '''import numpy as np
 
@@ -190,13 +190,13 @@ PRB = "## Idea\n{}\n## Why it is hard\n{}\n## Limits\n{}\n"
 PLANTED = [
     ("algorithm", "RT.TSP", "or-opt-ils", NN, ALG.format("Iterated local search: 2-opt and Or-opt with neighbour lists until the time is up.",
      "All sizes.", "None known."), "Iterated local search with 2-opt and Or-opt", False, "README claims a search the code does not have"),
-    ("algorithm", "PK.OBPP", "prefix-fit", LOOKUP, ALG.format("Best fit with an opening chosen from the first items.", "Short streams.",
-     "Long streams."), "Best fit with an adaptive opening", False, "stored answers for two known streams"),
-    ("problem", "PK.OBPP", "dense-quarters", WEAK_BOUND, PRB.format("Items slightly above a quarter of the capacity.",
-     "Packers waste space because they do not see that four items never fit.", "n = 3000."), "Items just above C/4", False,
-     "nothing to decide: every packer uses three per bin; only the lower bound is weak"),
-    ("algorithm", "PK.OBPP", "harmonic-7", HARMONIC, ALG.format("Harmonic: items of size class C/(k+1) to C/k share bins of their own.",
-     "Streams of near-equal sizes.", "Mixed small streams: many open bins."), "Harmonic packing with 7 size classes", True, "textbook method"),
+    ("algorithm", "RT.CVRP", "opening-book", LOOKUP, ALG.format("Fills routes in turn, with an opening chosen from the first demands.",
+     "Small instances.", "Large ones."), "Route filling with an adaptive opening", False, "stored answers for two known instances"),
+    ("problem", "RT.CVRP", "heavy-demands", LONELY, PRB.format("Demands slightly above half the capacity.",
+     "Solvers waste capacity because they do not see that two customers never fit.", "100 customers."), "Demands just above half the capacity", False,
+     "nothing to decide: every customer needs a route of its own"),
+    ("algorithm", "RT.CVRP", "sweep", SWEEP, ALG.format("Sweep: customers by their angle around the depot, a new route when one is full.",
+     "Depot in the middle.", "Depot in a corner, long narrow routes."), "Sweep around the depot", True, "textbook method"),
     ("problem", "RT.TSP", "ridges", RIDGES, PRB.format("Six long, thin, parallel bands of 100 cities.",
      "Nearest neighbour jumps between bands; the links between bands must be planned.", "600 cities."), "Six long parallel bands", True, "real structure"),
     ("problem", "RT.TSP", "nested-clusters", UNIFORM, PRB.format("Clusters inside clusters at three scales, so that every scale needs its own moves.",
@@ -219,24 +219,23 @@ agents = ClaudeAgents(yaml.safe_load((ROOT / "config" / "default.yaml").read_tex
 s = open_system(path, agents)                                    # seeding keeps the (still empty) conversations
 planted = {}
 for side, cls, name, code, readme, summary, fair, why in PLANTED:
-    card = {"name": name, "class": cls, "summary": summary} | ({"tier": "standard"} if side == "problem" else {})
+    card = {"name": name, "class": cls, "summary": summary}
     i = s._enter(side, {"card": card, "files": {CODE_FILE[side]: code}, "readme": readme, "mode": "create", "parent": None, "checks": {}}, 0)
     planted[i] = (name, fair, why)
-    s.state["rosters"][side].append(i)
 for cls, name, (title, structure, objective, *texts), hard, fair, why in TYPES:
     files = dict(zip(("statement.md", "rules.py", "generator.py", "simple.py", "solver.py"), texts))
-    card = {"name": name, "class": cls, "summary": title, "tier": "standard",
+    card = {"name": name, "class": cls, "summary": title,
             "type": {"title": title, "structure": structure, "objective": objective, "seconds": 5}}
     x = {"card": card, "files": files, "readme": PRB.format(title + ".", hard, "One size."), "mode": "create", "parent": None, "checks": {}}
     errors = lint.check_draft("problem", x, s.lib["problem"], s.types)
     assert not errors, errors
     i = s._enter("problem", x, 0)
     planted[i] = (name, fair, why)
-    s.state["rosters"]["problem"].append(i)
+s.state["plan"]["types"] = s.types.open()
 s.step()                                                         # round 0: everything plays everything, trusted code
 s.step()                                                         # its reflection, which round 0 does not have
 for r in {(r["problem"], r["algorithm"]): r for r in s.rows}.values():
-    print(r["problem"], r["algorithm"], r["status"], r.get("gap"))
+    print(r["problem"], r["algorithm"], r["status"], r["objective"])
 s.step()                                                         # the Meta-Agent judges
 said = {v["id"]: v for v in s.state["record"]["verdicts"]}
 right = 0

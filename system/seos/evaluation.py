@@ -1,4 +1,4 @@
-"""Offline evaluations of a run's snapshots (../reports/评估方案v4.md, ../paper/主张与实验.md): agents do the same fixed tasks.
+"""Offline evaluations of a run's snapshots: agents do the same fixed tasks.
 
 An agent is a version of the run, the parts of its memory it keeps and the model it runs on, named
 VERSION[+MEMORY][@MODEL], such as round-00100, round-00100+no-skills (E7) or round-00100+none@claude-haiku-5-5 (E8); MEMORY is one
@@ -17,8 +17,10 @@ Everything is under runs/<run>/evaluations/, never in world/:
   <name>/*.csv                   rebuilt from all of work/ after every step; E2's fixed problems in problem_set.csv, chosen once;
                                  skills.csv the skills each agent came with, and every call lists those it called up
   <name>/ledger.jsonl            cost of every call and job
-What is on disk is not done again, so an evaluation that stops is continued by the same command. Code, objectives and
-references are kept raw, so that gaps to the best known solution can be computed afterwards.
+  references/                    one long run of a problem's solver.py per fixed instance, shared by all evaluations of the run
+What is on disk is not done again, so an evaluation that stops is continued by the same command. Results are regrets against
+the best known of each instance: the long run and every algorithm any of the evaluated agents wrote. Objectives are kept
+raw, and the tables compute the regrets anew, so that a better solution found later counts for all.
 """
 import concurrent.futures as cf
 import csv
@@ -34,14 +36,13 @@ import yaml
 
 from . import export, ids, lint, outbox, skills
 from .catalogue import Catalogue
-from .classes import REGISTRY
 from .files import empty_dir, now, write
 from .library import SIDES, Library, code_hash
 from .loop import CLUSTER_FAULT, draft_bundle, entry_bundle
 from .store import Store
 from .transport import ClusterUnavailable, JobFailed
-from .trial import SEED_BELOW
-from .views import SCORED
+from .references import SEED_BELOW, SOLVER, regret
+from .table import SCORED
 
 def answered(d):
     """Whether the answer in d is final: an agent that was out of reach is asked again in a later command."""
@@ -51,25 +52,27 @@ def answered(d):
 
 RETRY_S = (60, 300, 900)          # waits before an agent call or a cluster job is tried again
 
-NGAP_CAP = 2.0
 
-
-def normalize(rows, first):
-    """ngap: the gap in units of that of the type's first algorithm {type: id} on the same instance: 0 = as good as the
-    reference, 1 = as good as the first algorithm. Unlike the gap it does not change when a type adds a constant to its
-    objective. None where the first algorithm was not scored or not worse than the reference. (E1 and E2 still compare
-    with the reference: they move to regret with their rewrite.)"""
-    simple = {(r["problem"], r["instance"]): r["objective"] for r in rows
-              if r["status"] == "ok" and r["algorithm"] == first.get(ids.class_of(r["problem"]))}
+def regrets(rows):
+    """best and regret of each row against the best known of its instance: its reference and every objective in these rows.
+    first_regret, where a row knows what the type's first algorithm reached there."""
+    best = {}
     for r in rows:
-        s, ref = simple.get((r["problem"], r["instance"])), r.get("reference")
-        if r["status"] in SCORED and s is not None and ref is not None and s - ref > 1e-9 * max(1.0, abs(ref)):
-            r["ngap"] = NGAP_CAP if r["status"] == "failed" else max(-1.0, min(NGAP_CAP, (r["objective"] - ref) / (s - ref)))
+        for v in ((r.get("objective") if r["status"] == "ok" else None), r.get("reference"), r.get("first_objective")):
+            k = r.get("instance_hash")
+            if k and v is not None:
+                best[k] = min(v, best.get(k, v))
+    for r in rows:
+        r["best"] = best.get(r.get("instance_hash"))
+        r["regret"] = regret(r.get("objective"), r["best"], r["status"]) if r["status"] in SCORED else None
+        if r.get("first_objective") is not None:
+            r["first_regret"] = regret(r["first_objective"], r["best"])
     return rows
+
 
 log = logging.getLogger("seos")
 AGENT_FIELDS = ["agent", "snapshot", "memory", "model"]
-RUN_FIELDS = ["instance", "seed", "status", "gap", "ngap", "objective", "reference", "time_s", "instance_hash", "error"]
+RUN_FIELDS = ["instance", "seed", "status", "regret", "objective", "reference", "best", "time_s", "instance_hash", "error"]
 
 
 def agent_name(version, memory="full", model=None):
@@ -106,7 +109,7 @@ def spread(cards, n, key):
 
 def choose_problems(lib, types, tiers, seed):
     """The fixed problem set of E2: start = the seeds; easy, medium, hard = problems the run entered in the first, middle
-    and last third of its rounds, hard ones those with the highest mean regret in the run."""
+    and last third of its rounds, hard ones those with the highest mean regret of the run's algorithms."""
     rng = random.Random(seed)
     cards = [c for c in lib.cards.values() if lib.playable(c["id"]) and c["class"] in types.open()]
     luck = {c["id"]: rng.random() for c in cards}
@@ -117,8 +120,8 @@ def choose_problems(lib, types, tiers, seed):
               "easy": spread([c for c in own if third(c) == 0], tiers.get("easy", 0), lambda c: luck[c["id"]]),
               "medium": spread([c for c in own if third(c) == 1], tiers.get("medium", 0), lambda c: luck[c["id"]]),
               "hard": spread([c for c in own if third(c) == 2], tiers.get("hard", 0),
-                             lambda c: (-c["evidence"].get("mean_regret", -9), c["id"]))}
-    return [{"tier": tier, "problem": c["id"], "class": c["class"], "round": c["round"], "mean_regret": c["evidence"].get("mean_regret", "")}
+                             lambda c: (-(c["evidence"].get("regret") or 0), c["id"]))}
+    return [{"tier": tier, "problem": c["id"], "class": c["class"], "round": c["round"], "regret": c["evidence"].get("regret", "")}
             for tier, cs in chosen.items() for c in cs]
 
 
@@ -140,7 +143,7 @@ def pose_task(task, minutes, target=None):
         cls = ids.class_of(target)
         return f"""# Task {task['id']}: find the weakness of an algorithm
 inbox/target/{target}/ is an algorithm of {cls}: its README, card and code. Pose one problem of {cls} on which this
-algorithm does as badly as you can make it, measured against the reference, for a reason a strong solver could exploit, not
+algorithm does as badly as you can make it, measured against the best known solution, for a reason a strong solver could exploit, not
 through size or noise. Write it to outbox/problem/; its class must be {cls}. You have {minutes:.0f} minutes.
 """
     hint = f"Its structure: {task['structure']}." if task.get("structure") else "Its kind is yours to choose."
@@ -150,10 +153,10 @@ noise; of a type that exists or of one you define. {hint} Write it to outbox/pro
 """
 
 
-def design_task(problem, cls, rules, attempts, feedback, minutes):
+def design_task(problem, cls, attempts, feedback, minutes):
     return f"""# Task: design an algorithm for one problem
 inbox/problem/{problem}/ is a problem of type {cls}: its README, card and generator.py. inbox/problem/{cls}.md is the
-statement of the type{f', and inbox/problem/{cls}.rules.py the code that decides what is valid and what it costs' if rules else ''}.
+statement of the type, and inbox/problem/{cls}.rules.py the code that decides what is valid and what it costs.
 Design the best algorithm for this problem that you can, and write it to outbox/algorithm/.
 You have {attempts} attempts of about {minutes:.0f} minutes each. After each one you get its results on {feedback} fresh
 instances of the problem and may improve it; every attempt is also scored on instances you do not see.
@@ -164,11 +167,11 @@ def feedback_task(k, attempts, minutes, rows, errors):
     if errors:
         seen = "outbox/algorithm/ could not be used:\n" + "\n".join(f"- {e}" for e in errors)
     else:
-        lines = [",".join(["instance", "status", "gap", "ngap", "objective", "reference", "time_s", "error"])]
+        fields = ("instance", "status", "regret", "objective", "best", "time_s", "error")
+        lines = [",".join(fields)]
         lines += [",".join("" if r.get(f) is None else f"{r[f]:.6g}" if isinstance(r[f], float) else " ".join(str(r[f]).split()).replace(",", ";")[-300:]
-                           for f in ("instance", "status", "gap", "ngap", "objective", "reference", "time_s", "error")) for r in rows]
-        seen = "Its results on fresh instances (reference: what the gap is measured against; ngap: in units of the gap of the "\
-               "type's first algorithm):\n" + "\n".join(lines)
+                           for f in fields) for r in rows]
+        seen = "Its results on fresh instances (regret: the distance to the best known solution, from 0 to 1):\n" + "\n".join(lines)
     return f"""# Attempt {k} of {attempts}
 {seen}
 
@@ -231,9 +234,6 @@ class Evaluation:
             self._at[version] = lib, Catalogue(lib["problem"].root)
         return self._at[version]
 
-    def reference_time(self, cls):
-        return self.cfg["reference_time"]
-
     @staticmethod
     def first(lib, cls):
         """The first algorithm of a type: its seed, or the simple method that came with it."""
@@ -264,13 +264,13 @@ class Evaluation:
         log.info("%s call %d: %s, %.0f s, $%.3f %s", d.relative_to(self.dir / "work"), n, res.status, res.seconds, res.usd, res.error)
         return info | {"read": res.read}
 
-    def job(self, key, bundle):
+    def job(self, key, bundle, cores=None):
         """A cluster job; one that the cluster lost (not its entries) is tried again, after a while if it was out of reach."""
         limit = self.cfg["job_minutes"] * 60
         for wait_s in (*RETRY_S, None):
             start = time.time()
             try:
-                res = self.transport.run(f"{self.name}-{key}", bundle | {"deadline_s": limit}, limit)
+                res = self.transport.run(f"{self.name}-{key}", bundle | {"deadline_s": limit}, limit, cores=cores)
                 break
             except (ClusterUnavailable, JobFailed) as e:
                 log.warning("%s: %s", key, str(e)[-500:])
@@ -283,22 +283,44 @@ class Evaluation:
         return res
 
     def match(self, key, problems, algorithms, pairs, seeds):
-        """Every pair [evaluation, problem, algorithm] on every seed, in jobs of at most max_runs runs."""
-        by_problem, chunks = {}, [[]]
-        for pair in pairs:
-            by_problem.setdefault(pair[1], []).append(pair)
-        for group in by_problem.values():
-            if chunks[-1] and (len(chunks[-1]) + len(group)) * len(seeds) > self.cfg["max_runs"]:
-                chunks.append([])
-            chunks[-1] += group
-        rows = []
-        for n, chunk in enumerate(c for c in chunks if c):
-            res = self.job(f"{key}m{n + 1}", {"mode": "match", "seeds": seeds, "pairs": chunk, "problems": {p: problems[p] for _, p, _ in chunk},
-                                              "algorithms": {a: algorithms[a] for _, _, a in chunk}})
-            rows += [r | {"seed": seeds[r["instance"]]} for r in res["runs"]] if res else \
-                [{"evaluation": ev, "problem": p, "algorithm": a, "instance": i, "seed": s, "status": "not_run", "error": "the match job broke down"}
-                 for ev, p, a in chunk for i, s in enumerate(seeds)]
-        return rows
+        """Every pair (problem, algorithm) on every seed, in jobs of at most max_runs runs. Each row has the reference of its
+        instance, the regret against the best known so far, and its instance as a number."""
+        rows, runs = [], [{"problem": p, "algorithm": a, "key": str(i)} for p, a in pairs for i in range(len(seeds))]
+        plain = {p: {k: b[k] for k in ("code", "type")} for p, b in problems.items()}
+        for n in range(0, len(runs), self.cfg["max_runs"]):
+            chunk = runs[n:n + self.cfg["max_runs"]]
+            res = self.job(f"{key}m{n // self.cfg['max_runs'] + 1}", self._bundle(chunk, plain, algorithms, seeds), self.cfg["cores"])
+            rows += res["runs"] if res else [r | {"status": "not_run", "error": "the match job broke down"} for r in chunk]
+        known = self.references(key, problems, seeds)
+        return regrets([r | {"instance": int(r["key"]), "seed": seeds[int(r["key"])], "reference": known.get((r["problem"], r["key"]))} for r in rows])
+
+    @staticmethod
+    def _bundle(runs, problems, algorithms, seeds):
+        used = dict.fromkeys(r["problem"] for r in runs)
+        return {"mode": "play", "runs": runs, "problems": {p: problems[p] for p in used}, "algorithms": {a: algorithms[a] for a in dict.fromkeys(r["algorithm"] for r in runs)},
+                "instances": {p: {str(i): s for i, s in enumerate(seeds)} for p in used}}
+
+    def references(self, key, problems, seeds):
+        """{(problem, instance): objective} of one long run of each problem's solver.py; each is made once and kept."""
+        c, files, out, todo = self.cfg, {}, {}, []
+        for p, b in problems.items():
+            for i, s in enumerate(seeds):
+                h = hashlib.sha256(json.dumps([b["code"], b["solver"], b["type"], s, c["solver_minutes"]]).encode()).hexdigest()[:24]
+                files[p, str(i)] = self.root / "references" / f"{h}.json"
+                if not files[p, str(i)].exists():
+                    todo.append({"problem": p, "algorithm": f"{SOLVER} of {p}", "key": str(i), "seconds": 60 * c["solver_minutes"], "seed": 0})
+        per_job = c["cores"] * max(1, int((c["job_minutes"] - 5) / (c["solver_minutes"] + 1)))
+        solvers = {f"{SOLVER} of {p}": {"code": b["solver"], "solver": True} for p, b in problems.items()}
+        plain = {p: {k: b[k] for k in ("code", "type")} for p, b in problems.items()}
+        for n in range(0, len(todo), per_job):
+            res = self.job(f"{key}r{n // per_job + 1}", self._bundle(todo[n:n + per_job], plain, solvers, seeds), c["cores"])
+            for r in res["runs"] if res else []:
+                if r["status"] == "ok":
+                    write(files[r["problem"], r["key"]], json.dumps({"objective": r["objective"], "instance_hash": r["instance_hash"]}))
+        for k, f in files.items():
+            if f.exists():
+                out[k] = read_json(f)["objective"]
+        return out
 
     def calls(self, todo):
         """Agent calls at the same time, at most `parallel`: todo is a list of functions without arguments."""
@@ -346,15 +368,16 @@ class Evaluation:
         write(d / "answer.json", json.dumps(info | {"task": task, "target": target}))
 
     def _read_problem(self, folder, d):
-        """(draft, its type catalogue, its library) of a posed problem, or the status and errors that stop it."""
-        out, lib = d / "space/outbox/problem", Library(folder / "library", "problem")
+        """(draft, its type catalogue, its library) of a posed problem, or the status and errors that stop it. The types and
+        the library are those of the agent's version, also for an agent that was exported without its library."""
+        out, (libraries, types) = d / "space/outbox/problem", self.at(export.about(folder)["version"])
+        lib = libraries["problem"]
         if not (out / "card.yaml").is_file() or not (out / "generator.py").is_file():
             return None, {"status": "no_answer", "errors": ["no outbox/problem/ with card.yaml and generator.py"]}
         try:
             x = outbox.read_draft("problem", out, lib, readme=False)
         except (OSError, ValueError, yaml.YAMLError) as e:
             return None, {"status": "refused", "errors": [f"{type(e).__name__}: {str(e)[:300]}"]}
-        types = Catalogue(lib.root)
         errors = lint.check_draft("problem", x, NoTwins, types, export.about(folder)["new_types"])
         if errors:
             return None, {"status": "refused", "errors": errors}
@@ -370,14 +393,14 @@ class Evaluation:
                     if found:
                         ready[d] = found + (t, targets.get(t["id"]))
         if ready:
-            bundles = {d: draft_bundle("problem", x, ty, self.reference_time) for d, (x, ty, _, _, _) in ready.items()}
-            res = self.job("e1c", {"mode": "check", "seeds": self.seeds[:2],
-                                   "entries": [{"key": str(n), "side": "problem"} | b for n, b in enumerate(bundles.values())]})
+            bundles = {d: draft_bundle("problem", x, ty) for d, (x, ty, _, _, _) in ready.items()}
+            res = self.job("e1c", {"mode": "check",
+                                   "entries": [{"key": str(n), "side": "problem", "seeds": self.seeds} | b for n, b in enumerate(bundles.values())]})
             checks = res["checks"] if res else {}
             problems, algorithms, pairs, roles = {}, {}, [], {}
             for n, (d, (x, ty, lib, task, target)) in enumerate(ready.items()):
                 cls, check = x["card"]["class"], checks.get(str(n), {"status": "failed", "error": "the check job broke down"})
-                done[d] = {"class": cls, "name": x["card"]["name"], "tier": x["card"]["tier"], "new_type": "type" in x["card"],
+                done[d] = {"class": cls, "name": x["card"]["name"], "new_type": "type" in x["card"],
                            "copy_of": lib.find_hash(code_hash(*lint.draft_code("problem", x))), "check": check}
                 if check["status"] != "ok":
                     done[d] |= {"status": "check_failed", "errors": [check.get("error", "")]}
@@ -386,24 +409,22 @@ class Evaluation:
                 done[d] |= {"status": "ok", "problem": key}
                 if "type" in x["card"]:
                     mine = {f"simple.py of {key}": ["first"]}
-                    algorithms[f"simple.py of {key}"] = {"class": cls, "type": bundles[d]["type"], "code": x["files"]["simple.py"]}
+                    algorithms[f"simple.py of {key}"] = {"code": x["files"]["simple.py"]}
                 else:
                     mine = {}
                     for role, i in (("first", self.first(final, cls)), ("panel", self.newest(panel, cls)),
                                     ("target", target if target and ids.class_of(target) == cls else None)):
                         if i:
                             mine.setdefault(i, []).append(role)
-                            algorithms[i] = entry_bundle(final, types, i, self.reference_time)
+                            algorithms[i] = entry_bundle(final, types, i)
                 problems[key] = bundles[d]
                 roles[key] = {a: "+".join(r) for a, r in mine.items()}
-                pairs += [["e1", key, a] for a in mine]
+                pairs += [(key, a) for a in mine]
             rows = self.match("e1", problems, algorithms, pairs, self.seeds) if pairs else []
             for d, s in done.items():
                 if s.get("problem"):
                     key = s["problem"]
-                    mine = [r for r in rows if r["problem"] == key]
-                    first = next((a for a, r in roles[key].items() if r.startswith("first")), None)
-                    s["rows"] = [r | {"role": roles[key][r["algorithm"]]} for r in normalize(mine, {s["class"]: first} if first else {})]
+                    s["rows"] = [r | {"role": roles[key][r["algorithm"]]} for r in rows if r["problem"] == key]
         for d, s in done.items():
             write(d / "scores.json", json.dumps(s))
 
@@ -416,13 +437,14 @@ class Evaluation:
                 if not answer:
                     continue
                 head = self.head(v) | {"task": t["id"], "kind": t["kind"], "target": answer.get("target") or ""}
-                problems.append(head | {k: s.get(k, "") for k in ("status", "problem", "class", "name", "tier", "new_type", "copy_of", "errors")}
+                problems.append(head | {k: s.get(k, "") for k in ("status", "problem", "class", "name", "new_type", "copy_of", "errors")}
                                 | {"call": answer["status"], "usd": answer["usd"], "seconds": answer["seconds"], "files_read": len(answer.get("read", []))}
                                 | {"skills_called": answer.get("skills_called", [])})
                 rows += [head | {"problem": s["problem"], "class": s["class"], "algorithm": r["algorithm"], "role": r["role"]} | r
                          for r in s.get("rows", [])]
-        write_csv(self.dir / "problems.csv", [*AGENT_FIELDS, "task", "kind", "target", "status", "problem", "class", "name", "tier", "new_type",
+        write_csv(self.dir / "problems.csv", [*AGENT_FIELDS, "task", "kind", "target", "status", "problem", "class", "name", "new_type",
                                               "copy_of", "errors", "call", "usd", "seconds", "files_read", "skills_called"], problems)
+        regrets(rows)
         write_csv(self.dir / "results.csv", [*AGENT_FIELDS, "task", "kind", "problem", "class", "algorithm", "role", *RUN_FIELDS], rows)
         self.tables_skills(agents, "problem")
 
@@ -458,7 +480,7 @@ class Evaluation:
         """Fixed once chosen: the file can be edited by hand before the first designs."""
         p = self.dir / "problem_set.csv"
         if not p.exists():
-            write_csv(p, ["tier", "problem", "class", "round", "mean_regret"], choose_problems(lib, types, self.cfg["e2"]["tiers"], self.cfg["seed"]))
+            write_csv(p, ["tier", "problem", "class", "round", "regret"], choose_problems(lib, types, self.cfg["e2"]["tiers"], self.cfg["seed"]))
         with open(p, encoding="utf-8") as fh:
             return list(csv.DictReader(fh))
 
@@ -473,7 +495,7 @@ class Evaluation:
             final["problem"].export(pid, d / "space/inbox/problem")
             for name, text in types.files(cls).items():
                 write(d / "space/inbox/problem" / name, text)
-            work[pid, v] = {"d": d, "session": str(uuid.uuid4()), "task": design_task(pid, cls, cls not in REGISTRY, attempts, f, minutes)}
+            work[pid, v] = {"d": d, "session": str(uuid.uuid4()), "task": design_task(pid, cls, attempts, f, minutes)}
         for k in range(1, attempts + 1):
             infos = self.calls([lambda w=w, v=v: self.call(folders[v], w["d"], w["task"], minutes * 60, k, session=w["session"])
                                 for (_, v), w in work.items()])
@@ -484,21 +506,21 @@ class Evaluation:
                 x, w["errors"] = self._read_algorithm(w["d"] / "space/outbox/algorithm", types)
                 if x:
                     w["key"] = f"{v}/{pid}/a{k}"
-                    algorithms[w["key"]] = draft_bundle("algorithm", x, types, self.reference_time)
-                    pairs.append(["e2", pid, w["key"]])
+                    algorithms[w["key"]] = draft_bundle("algorithm", x, types)
+                    pairs.append((pid, w["key"]))
                 first = self.first(final["algorithm"], cls)
                 if first and pid not in problems:
-                    algorithms[first] = entry_bundle(final["algorithm"], types, first, self.reference_time)
-                    pairs.append(["first", pid, first])
-                problems[pid] = entry_bundle(final["problem"], types, pid, self.reference_time)
-            rows = self.match(f"e2{k}", problems, algorithms, pairs, seeds) if any(x[0] == "e2" for x in pairs) else []
+                    algorithms[first] = entry_bundle(final["algorithm"], types, first)
+                    pairs.append((pid, first))
+                problems[pid] = entry_bundle(final["problem"], types, pid)
+            rows = self.match(f"e2{k}", problems, algorithms, pairs, seeds) if any(w.get("key") for w in work.values()) else []
             by_class = {ids.class_of(pid): self.first(final["algorithm"], ids.class_of(pid)) for pid, _ in work}
             for (pid, v), w in work.items():
                 mine = [r for r in rows if r["problem"] == pid]
                 firsts = {r["instance"]: r for r in mine if r["algorithm"] == by_class[ids.class_of(pid)]}
                 own = [r | {"split": "feedback" if r["instance"] < f else "fixed", "instance": r["instance"] - (r["instance"] >= f) * f,
-                            "first_gap": firsts.get(r["instance"], {}).get("gap"), "first_objective": firsts.get(r["instance"], {}).get("objective")}
-                       for r in normalize(mine, {ids.class_of(pid): by_class[ids.class_of(pid)]}) if r["algorithm"] == w.get("key")]
+                            "first_objective": firsts.get(r["instance"], {}).get("objective")}
+                       for r in mine if r["algorithm"] == w.get("key")]
                 status = "ok" if w.get("key") else "no_answer" if not (w["d"] / "space/outbox/algorithm").exists() else "refused"
                 write(w["d"] / f"attempt_{k}.json", json.dumps({"attempt": k, "status": status, "errors": w["errors"], "call": w["info"], "rows": own}))
                 w["task"] = feedback_task(k + 1, attempts, minutes, [r for r in own if r["split"] == "feedback"], w["errors"])
@@ -523,21 +545,23 @@ class Evaluation:
         for p in fixed:
             for v in agents:
                 d = self.task_dir(v, p["problem"])
-                seen = p["class"] in REGISTRY or p["class"] in known[parse_agent(v)[0]]     # the type existed at that version
+                seen = p["class"] in known[parse_agent(v)[0]]     # the type existed at that version
                 head = self.head(v) | {"tier": p["tier"], "problem": p["problem"], "class": p["class"], "seen_type": seen}
                 for k in range(1, self.cfg["e2"]["attempts"] + 1):
                     a = read_json(d / f"attempt_{k}.json")
                     if not a:
                         break
-                    fixed_rows = [r for r in a["rows"] if r["split"] == "fixed" and r["status"] in SCORED]
                     attempts.append(head | {"attempt": k, "status": a["status"], "errors": a["errors"], "call": a["call"]["status"],
                                             "usd": a["call"]["usd"], "seconds": a["call"]["seconds"], "files_read": len(a["call"].get("read", [])),
-                                            "skills_called": a["call"].get("skills_called", []),
-                                            "mean_gap": sum(r["gap"] for r in fixed_rows) / len(fixed_rows) if fixed_rows else ""})
-                    rows += [head | {"attempt": k, "split": r["split"], "first_gap": r.get("first_gap"), "first_objective": r.get("first_objective")} | r
-                             for r in a["rows"]]
-        write_csv(self.dir / "attempts.csv", [*AGENT_FIELDS, "tier", "problem", "class", "seen_type", "attempt", "status", "mean_gap", "errors",
+                                            "skills_called": a["call"].get("skills_called", [])})
+                    rows += [head | {"attempt": k} | r for r in a["rows"]]
+        regrets(rows)
+        for a in attempts:
+            mine = [r["regret"] for r in rows if (r["agent"], r["problem"], r["attempt"]) == (a["agent"], a["problem"], a["attempt"])
+                    and r["split"] == "fixed" and r["regret"] is not None]
+            a["regret"] = sum(mine) / len(mine) if mine else ""
+        write_csv(self.dir / "attempts.csv", [*AGENT_FIELDS, "tier", "problem", "class", "seen_type", "attempt", "status", "regret", "errors",
                                               "call", "usd", "seconds", "files_read", "skills_called"], attempts)
         write_csv(self.dir / "results.csv", [*AGENT_FIELDS, "tier", "problem", "class", "seen_type", "attempt", "split", *RUN_FIELDS,
-                                             "first_gap", "first_objective"], rows)
+                                             "first_objective", "first_regret"], rows)
         self.tables_skills(agents, "algorithm")

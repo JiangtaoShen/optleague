@@ -1,15 +1,14 @@
 """The tables agents and people read, computed from the result rows.
 
-Scores in the league are regrets against the best solution known for each instance (references.py, dashboard.py).
+The table of the league itself is in table.py.
 """
 import csv
 import io
-import statistics
 
-from .library import IN_USE
+from .references import regret
+from .table import TIMES, UNSET, metric_of, score
 
-SCORED = ("ok", "failed")
-INSTANCE_FIELDS = ["round", "entry", "opponent", "instance", "status", "regret", "regret10", "regret50", "objective", "best",
+INSTANCE_FIELDS = ["round", "problem", "algorithm", "instance", "status", "score", "regret", "regret10", "regret50", "objective", "best",
                    "best_improved_since", "time_s", "note"]
 
 
@@ -26,58 +25,33 @@ def note(r):
     return " ".join(str(r.get("error") or r.get("note") or "").split()).replace(",", ";")[-300:]
 
 
-def per_instance(rows, side, book, sign=1):
-    """One line per run of a side's entry on a fixed instance, named by pool and number, never by seed. sign: -1 in a type
-    whose objective is maximised, so that objectives read as the statement defines them."""
-    other = "algorithm" if side == "problem" else "problem"
+def per_instance(rows, book, sign=1):
+    """One line per run on a fixed instance, named by pool and number, never by seed. sign: -1 in a type whose objective is
+    maximised, so that objectives read as the statement defines them."""
     out = []
-    for r in sorted(rows, key=lambda r: (r["round"], r[side], r[other], r["pool_key"])):
-        b, best = book.get(r["problem"]), book.best(r["problem"], r["pool_key"])
-        since = (b or {}).get("best", {}).get(r["pool_key"], {}).get("round")
-        out.append({"round": r["round"], "entry": r[side], "opponent": r[other], "instance": r["pool_key"], "status": r["status"],
-                    "regret": r.get("regret"), "time_s": r.get("time_s"), "note": note(r),
+    for r in sorted(rows, key=lambda r: (r["round"], r["problem"], r["algorithm"], r["key"])):
+        p, k, m = r["problem"], r["key"], metric_of(book, r["problem"]) or UNSET
+        best = (book.get(p) or {"best": {}})["best"].get(k)
+        known = best or r["status"] == "failed"                  # without a best known a run has no regret yet
+        at = {t: regret(r.get(f), best and best["objective"], r["status"]) if known else None for t, f in TIMES.items()}
+        out.append({"round": r["round"], "problem": p, "algorithm": r["algorithm"], "instance": k, "status": r["status"],
+                    "score": score([at[m["time"]]], m) if known else None, "regret": at[1], "regret10": at[0.1], "regret50": at[0.5],
                     "objective": sign * r["objective"] if isinstance(r.get("objective"), (int, float)) else None,
-                    "best": sign * best if best is not None else None,
-                    "best_improved_since": since if since is not None and since > r["round"] else ""}
-                   | {f"regret{k}": regret_of(r.get(f"objective{k}"), best, r["status"]) for k in ("10", "50")})
+                    "best": sign * best["objective"] if best else None,
+                    "best_improved_since": best["round"] if best and best["round"] > r["round"] else "",
+                    "time_s": r.get("time_s"), "note": note(r)})
     return table(INSTANCE_FIELDS, out)
 
 
-def regret_of(objective, best, status):
-    if status != "ok" or best is None or not isinstance(objective, (int, float)):
-        return 1.0 if status == "failed" else None
-    return min(1.0, max(0.0, (objective - best) / max(abs(best), 1e-12)))
+TYPE_FIELDS = ["type", "title", "structure", "objective", "seconds", "since_round", "problems", "algorithms", "closed"]
 
 
-def evidence(rows, side, other):
-    """Summary of the scored runs of each entry, with their regrets, shown on its card."""
-    groups, out = {}, {}
-    for r in rows:
-        if r["status"] in SCORED and r.get("regret") is not None:
-            groups.setdefault(r[side], []).append(r)
-    for entry_id, rs in groups.items():
-        by = {}
-        for r in rs:
-            by.setdefault(r[other], []).append(r["regret"])
-        rank = sorted(by, key=lambda k: statistics.mean(by[k]))
-        out[entry_id] = {"runs": len(rs), "mean_regret": round(statistics.mean(r["regret"] for r in rs), 4),
-                         "failed": sum(r["status"] == "failed" for r in rs), "lowest_regret_vs": rank[0], "highest_regret_vs": rank[-1]}
-    return out
-
-
-TYPE_FIELDS = ["type", "title", "structure", "objective", "seconds", "state", "since_round", "problems", "algorithms"]
-
-
-def types(catalogue, libraries, states):
-    """Every type there is: what it is about, its state, and how many entries of each side may play in it."""
-    out = []
-    for c in sorted(states):
-        spec = catalogue.own.get(c, {})
-        row = {"type": c, "title": catalogue.title(c), "structure": catalogue.structure(c), "objective": spec.get("objective", "minimize"),
-               "seconds": spec.get("seconds", ""), "state": states[c], "since_round": catalogue.own[c]["round"] if c in catalogue.own else 0}
-        row |= {f"{side}s": sum(x["class"] == c and x["status"] in IN_USE + ("retired",) for x in lib.cards.values()) for side, lib in libraries.items()}
-        out.append(row)
-    return table(TYPE_FIELDS, out)
+def types(catalogue, libraries):
+    """Every type there has been: what it is about, how many entries of each side it has, and why it was closed if it was."""
+    return table(TYPE_FIELDS, [
+        {"type": c, "since_round": t["round"], **{k: t[k] for k in ("title", "structure", "objective", "seconds", "closed")},
+         **{f"{side}s": sum(x["class"] == c and x["status"] != "rejected" for x in lib.cards.values()) for side, lib in libraries.items()}}
+        for c, t in sorted(catalogue.own.items())])
 
 
 def costs(by_agent, hours):

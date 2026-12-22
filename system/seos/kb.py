@@ -4,13 +4,13 @@ the content is the side's.
 Code does not rewrite kb/. It deletes emptied files (agents cannot remove files) and e-mail addresses in text, and keeps in
 attic/ what an agent emptied or cut to less than half, so that nothing is lost by a careless rewrite.
 """
+import collections
 import pathlib
 import re
 
-from .files import write
+from .files import foreign, write
 from .lint import EMAIL
 from .skills import MOST
-
 
 
 def tidy(root):
@@ -73,6 +73,14 @@ def _keep(attic, rel, data):
     raise OSError(f"no place in attic/ for {rel}")
 
 
+def line_changes(before, after):
+    """(lines added, lines removed) between two snapshots, scratch/ and empty lines left out. A line that only moved, also to
+    another file, is neither."""
+    was, now = (collections.Counter(line for f, data in files.items() if not f.startswith("scratch/")
+                                    for line in data.decode("utf-8", errors="replace").splitlines() if line.strip()) for files in (before, after))
+    return (now - was).total(), (was - now).total()
+
+
 def kilo(n):
     return f"{n / 1000:.1f} KB"
 
@@ -120,9 +128,9 @@ def clean_scratch(root, usage, t, rounds, attic):
     return moved
 
 
-def health(root, usage, t, cfg, moved=(), skill_problems=()):
+def health(root, usage, t, cfg, moved=(), skill_problems=(), lines=()):
     """What code sees in a side's kb/, as facts in markdown: the side decides what to do about them. usage {path: round
-    last used} gains the files it has not seen yet, as used now."""
+    last used} gains the files it has not seen yet, as used now. lines [[round, added, removed]]: line_changes of each round."""
     root, k = pathlib.Path(root), cfg["kb"]
     files = {p.relative_to(root).as_posix(): p for p in sorted(root.rglob("*")) if p.is_file()} if root.is_dir() else {}
     size = sum(p.stat().st_size for p in files.values())
@@ -134,6 +142,9 @@ def health(root, usage, t, cfg, moved=(), skill_problems=()):
            f"- {len(files)} files, {size / 1e6:.2f} MB of {k['max_bytes'] / 1e6:.0f} MB",
            f"- lib/: {len(lib)} modules of about {k['lib_modules']}",
            f"- skills: {len(skills)}; at most {k['skills_soft']} is the aim, {MOST} the limit"]
+    if lines:
+        out.append(f"- lines without scratch/: {lines[-1][1]} added and {lines[-1][2]} removed in round {lines[-1][0]}; "
+                   f"{sum(x[1] for x in lines)} added and {sum(x[2] for x in lines)} removed since the start")
 
     def section(title, lines):
         if lines:
@@ -163,6 +174,7 @@ def health(root, usage, t, cfg, moved=(), skill_problems=()):
     section(f"Not read, imported, called up or changed for {k['unused_rounds']} rounds or more",
             [f"{f} (last in round {usage[f]})" for f in files                     # a file first seen now counts from now
              if not f.startswith("scratch/") and f not in ("README.md", "handover.md") and t - usage.setdefault(f, t) >= k["unused_rounds"]])
+    section("Not in English (the whole league works in English)", [f for f, p in files.items() if foreign(p.read_text(encoding="utf-8", errors="replace"))])
     section("Skills not loaded", list(skill_problems))
     section("Moved to attic/ by code this round", list(moved))
     return "\n".join(out) + "\n"

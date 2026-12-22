@@ -2,7 +2,9 @@
 
   python tests/scripted.py RUN_DIR local|slurm ROUNDS [hang:ROLE]     play rounds; with hang, ROLE never answers
 """
+import csv
 import json
+import os
 import pathlib
 import re
 import sys
@@ -25,7 +27,7 @@ README = {"problem": "## Idea\nx\n## Why it is hard\nx\n## Limits\nx\n",
           "algorithm": "## Idea\nx\n## Works well on\nx\n## Weaknesses\nx\n## Usage\nx\n"}
 TSP = ("import numpy as np\ndef generate(seed):\n"
        "    return {'coords': np.random.default_rng(seed).uniform(0, 9, (%d, 2)).tolist()}\n")
-SEEDS = {"PK.OBPP": "obpp_bestfit", "RT.TSP": "tsp_nn2opt", "RT.CVRP": "cvrp_savings"}
+SEEDS = {"RT.TSP": "tsp", "RT.CVRP": "cvrp"}
 ALG = "def solve(instance, budget_s, seed, report):\n    return list(range(len(instance['coords'])))\n"
 
 
@@ -41,21 +43,9 @@ def define(out, name, cls, files=OWN, **about):
 def draft(out, name, cls, code, side):
     d = out / name
     d.mkdir(parents=True, exist_ok=True)
-    card = {"name": name, "class": cls, "summary": "test entry"} | ({"tier": "fast" if cls == "PK.OBPP" else "standard"} if side == "problem" else {})
-    (d / "card.yaml").write_text(yaml.safe_dump(card))
+    (d / "card.yaml").write_text(yaml.safe_dump({"name": name, "class": cls, "summary": "test entry"}))
     (d / "README.md").write_text(README[side])
     (d / ("generator.py" if side == "problem" else "algorithm.py")).write_text(code)
-
-
-def playable(readable):
-    """{side: {type: [ids]}} of the entries in the libraries a call may read, oldest first."""
-    out = {"problem": {}, "algorithm": {}}
-    for root in map(pathlib.Path, readable):
-        for card in sorted(root.glob("*/*/*/card.yaml")):
-            c = yaml.safe_load(card.read_text())
-            if c["status"] != "rejected":
-                out["problem" if c["id"].startswith("PRB") else "algorithm"].setdefault(c["class"], []).append(c["id"])
-    return out
 
 
 class Scripted:
@@ -66,7 +56,7 @@ class Scripted:
         self.skills = {}                # role -> the kb/skills of each call
         self.readable = {}                                               # role -> the folders of every call it may read
         self.plan, self.plan_back, self.brief = {}, {}, "hello problems"    # added to plan.json; added when it comes back
-        self.focus = ["RT.TSP", "PK.OBPP"]
+        self.types = ["RT.TSP", "RT.CVRP"]
         self.trouble = lambda role, task: None
         self.up = lambda: True                                           # the answer to the question whether the service works
         self.conversations, self.kept = [], set()                        # (role, first line of the task, session); sessions kept
@@ -120,14 +110,12 @@ class Scripted:
             (cwd / "kb" / "handover.md").write_text(f"what {role} was doing")
         if role.startswith("meta"):
             if task.startswith("# Round"):
-                entries = playable(readable)
-                focus = [c for c in self.focus if c in entries["problem"]]
+                unset = [r["problem"] for c in self.types if c != "new" for r in csv.DictReader(open(cwd / f"inbox/table/{c}.csv"))
+                         if r["metric"] == "not set"]
                 (out / "plan.json").write_text(json.dumps({
-                    "focus": [{"type": c, "reason": "test"} for c in focus],
-                    "opponents": {c: {side: entries[side].get(c, [])[:6] for side in entries} for c in focus},
-                    "revisit": None, "new_type": {"open": False, "reason": "test"}, "states": [],
-                    "requests": {"problem": ["a request"], "algorithm": []},
-                    "reasons": "test", "verdicts": self.verdicts} | self.plan))
+                    "types": [{"type": c, "reason": "test"} for c in self.types],
+                    "metrics": [{"problem": p, "time": 1, "scale": 0.5, "over": "mean", "reason": "test"} for p in unset],
+                    "requests": {"problem": ["a request"], "algorithm": []}, "verdicts": self.verdicts} | self.plan))
                 (out / "to_problem_side.md").write_text(self.brief)
             elif self.plan_back:
                 (out / "plan.json").write_text(json.dumps(json.loads((out / "plan.json").read_text()) | self.plan_back))
@@ -140,8 +128,8 @@ class Scripted:
                 draft(out, "broken", "RT.TSP", ALG + f"# {len(self.calls)}\n", "algorithm")      # new code every round
         elif role == "problem_generator":
             draft(out, "small", "RT.TSP", TSP % 30 + f"# {len(self.calls)}\n", "problem")
-            draft(out, "windows", "RT.CVRP", "import os\n" + TSP % 9, "problem")
-            first = sorted(p.name for p in (cwd / "library").glob("PK/OBPP/PRB*"))[0]
+            draft(out, "windows", "SC.NONE", TSP % 9, "problem")
+            first = sorted(p.name for p in (cwd / "library").glob("RT/CVRP/PRB*"))[0]
             (out / "roster.json").write_text(json.dumps([
                 {"mode": "create", "dir": "small"}, {"mode": "create", "dir": "windows"},
                 {"mode": "select", "id": first}, {"mode": "create", "dir": "../x"}]))
@@ -189,7 +177,7 @@ class Expert:
         if role == "algorithm_generator":
             cls = re.search(r"is a problem of type (\S+):", task)
             if cls:                                                      # the first attempt; later ones keep it
-                code = OWN["solver.py"] if cls[1] not in SEEDS else (ROOT / "seeds/algorithms" / SEEDS[cls[1]] / "algorithm.py").read_text()
+                code = OWN["solver.py"] if cls[1] not in SEEDS else (ROOT / "seeds/types" / SEEDS[cls[1]] / "simple.py").read_text()
                 draft(out, "algorithm", cls[1], code, "algorithm")
         elif "pose a hard problem" in task and "open-01" in task:
             define(out, "problem", "SC.NEW")
@@ -198,9 +186,7 @@ class Expert:
             draft(out, "problem", cls[1] if cls else "RT.TSP", TSP % 30, "problem")
 
 
-SMALL = {"references": {"pools": {"score": 3, "trial": 2, "holdout": 1}, "minutes": 0.02, "seeds": 1, "extend_minutes": 0.04,
-                        "extend_seeds": 1, "cores": 2},
-         "match": {"instances": 2, "holdout": 1, "sample": 1, "max_runs": 60}}
+SMALL = {"references": {"pools": {"score": 2, "trial": 2}, "minutes": 0.02, "seeds": 1, "cores": 2}, "match": {"cores": 8}}
 
 
 def small_config():
@@ -208,7 +194,7 @@ def small_config():
     cfg = yaml.safe_load((ROOT / "config/default.yaml").read_text(encoding="utf-8"))
     for k, v in SMALL.items():
         cfg[k] = cfg[k] | v
-    path = pathlib.Path(tempfile.gettempdir()) / "seos_test_config.yaml"
+    path = pathlib.Path(tempfile.gettempdir()) / f"seos_test_config_{os.getpid()}.yaml"
     path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
     return path
 

@@ -1,7 +1,5 @@
 """Whole rounds with scripted agents, trusted code and the local backend."""
-import csv
 import gzip
-import io
 import json
 import re
 import shutil
@@ -14,7 +12,7 @@ import yaml
 
 from own_type import OWN, TYPE
 from scripted import ALG, README, Scripted, define, draft, open_system
-from seos import dashboard, ids, kb, lint, loop, outbox, tasks, views
+from seos import ids, kb, lint, loop, outbox, table, tasks, views
 from seos.agents import AgentResult, lab_tool, paths_read, price, read_transcript, this_call
 from seos.files import read_jsonl
 from seos.worker.host import PACKED
@@ -60,46 +58,40 @@ def archived(s, t):
 def test_two_rounds(setup):
     make, agents = setup
     s = make()
-    assert len(s.rows) == 6 and all(r["status"] == "ok" and r["evaluation"] == "seed" for r in s.rows), s.rows
-    assert all(r["pool_key"].startswith("score/") for r in s.rows) and all(s.book.get(p) for p in s.lib["problem"].cards)
+    assert len(s.rows) == 4 and all(r["status"] == "ok" and r["key"].startswith("score/") for r in s.rows), s.rows
+    assert all(s.book.get(p) for p in s.lib["problem"].cards) and (s.store.path / loop.TABLE).exists()
     rec = play_round(s)
-    assert rec["plan"]["focus"] == ["RT.TSP", "PK.OBPP"] and rec["plan_errors"] == []
+    assert rec["plan"]["types"] == ["RT.TSP", "RT.CVRP"] and rec["plan_errors"] == []
     assert rec["first_check_failures"]["problem"] == {}                  # windows is not of this round's types: never checked
-    assert "tour must be" in str(rec["first_check_failures"]["algorithm"]["broken"])
-    assert len(rec["rosters"]["problem"]) == 2 and len(rec["rosters"]["algorithm"]) == 1     # the repaired entry is in
+    assert "the tour must be" in str(rec["first_check_failures"]["algorithm"]["broken"])
+    (new_p,), (new_a,) = rec["new_entries"]["problem"], rec["new_entries"]["algorithm"]       # the repaired entry is in
+    first = {side: next(i for i in s.lib[side].cards if "TSP" in i) for side in s.lib}
     rows = [r for r in s.rows if r["round"] == 1]
-    assert {ids.class_of(r["problem"]) for r in rows} == {"RT.TSP", "PK.OBPP"} and {r["evaluation"] for r in rows} >= {"new", "opponent"}
-    for p in {r["problem"] for r in rows}:                               # the same instances for every pair of a problem
-        assert len({r["pool_key"] for r in rows if r["problem"] == p}) == 2
+    assert {(r["problem"], r["algorithm"]) for r in rows} == {(new_p, new_a), (new_p, first["algorithm"]), (first["problem"], new_a)}
+    assert s.table().blanks("RT.TSP") == [] and rec["match"] == {"runs": 6, "left_blank": 0, "why_blank": []}
 
     for side, opp in (("algorithm", "PRB"), ("problem", "ALG")):         # symmetric visibility, with code
         seen = agents.seen[f"{side}_generator"][0]
         assert any(re.match(rf"inbox/opponents/RT.TSP/{opp}.*\.py$", k) for k in seen)
-        assert {"inbox/feedback/RT.TSP.csv", "inbox/matrices/RT.TSP.csv", "inbox/types.csv"} <= set(seen)
+        assert {"inbox/feedback/RT.TSP.csv", "inbox/table/RT.TSP.csv", "inbox/table/overview.csv", "inbox/types.csv"} <= set(seen)
+        assert not any(k.endswith("solver.py") for k in seen if k.startswith("inbox"))
+    assert "inbox/types/RT.TSP.rules.py" in agents.seen["algorithm_generator"][0]
     everything = "\n".join(v for calls in agents.seen.values() for files in calls for v in files.values())
-    seeds = {r["seed"] for r in s.rows}
+    seeds = {x for p in s.book.problems() for x in s.book.instances(p).values()}
     assert seeds and not any(str(x) in everything for x in seeds)        # seeds never reach an agent
-    held = [r for r in s.holdout if r["round"] == 1]                     # the new algorithm and the strongest, on held-out instances
-    assert held and all(r["pool_key"] == "holdout/0" and r["evaluation"] == "holdout" for r in held)
-    assert {r["algorithm"] for r in held} >= set(rec["rosters"]["algorithm"]) and not any(r["pool_key"].startswith("holdout") for r in s.rows)
-    assert "holdout/" not in "\n".join(v for calls in agents.seen.values() if calls for files in calls for k, v in files.items()
-                                         if not k.startswith("inbox/dashboard"))       # never fed back to the sides
-    types = {r["type"]: r for r in csv.DictReader(io.StringIO(dashboard.load(s.store.path)[0]["types"]))}
-    assert types["RT.TSP"]["measured_on"] == "holdout" and types["RT.CVRP"]["measured_on"] == "holdout"
     assert all(c["status"] == "active" for c in s.lib["problem"].cards.values())
 
     s = make()                                                           # from disk; then void one entry
-    bad = next(i for i in s.state["rosters"]["problem"] if "TSP" in i)
-    verdict = {"id": bad, "legitimate": False, "reason": "test"}
+    verdict = {"id": new_p, "legitimate": False, "reason": "test"}
     agents.verdicts = [verdict, {**verdict, "legitimate": True}, {**verdict, "id": "PRB-RT-TSP-000099-X"}, "junk", {"id": 3}]
     rec = play_round(s)
     assert rec["verdicts"] == [verdict]
-    new = {i for side in s.lib for i, c in s.lib[side].cards.items() if c["round"] == 1}
-    asked = last_plan(agents)["task"].split("## Judge")[1].split("Give a verdict")[0]
-    assert all(i in asked for i in new) and new - {*s.state["judged"]} == new - {bad}
-    assert s.lib["problem"].cards[bad]["status"] == "rejected"
-    assert not any(bad in k for k in agents.seen["algorithm_generator"][-1] if k.startswith("inbox/opponents"))
-    assert all(r["problem"] != bad for r in s.rows if r["round"] == 2)
+    asked = last_plan(agents)["task"].split("## Judge")[1].split("## Write")[0]
+    assert all(i in asked for i in (new_p, new_a)) and f"{new_p}/generator.py" in asked and f"{new_p}/solver.py" in asked
+    assert new_a not in s.state["judged"] and new_p in s.state["judged"]
+    assert s.lib["problem"].cards[new_p]["status"] == "rejected"
+    assert not any(new_p in k for k in agents.seen["algorithm_generator"][-1] if k.startswith("inbox/opponents"))
+    assert all(r["problem"] != new_p for r in s.rows if r["round"] == 2)
     assert make().state["round"] == 3
 
 
@@ -109,16 +101,58 @@ def test_feedback_reaches_the_right_agent(setup):
     play_round(s)
     play_round(s)
     seen = {side: agents.seen[f"{side}_generator"][-2]["inbox/feedback.yaml"] for side in s.side}
-    assert "accepted after repair" in seen["algorithm"] and "no entry for PK.OBPP" in seen["algorithm"]
-    assert "windows: RT.CVRP is not one of this round" in seen["problem"] and "bad or repeated folder name" in seen["problem"]
-    feedback = agents.seen["algorithm_generator"][-2]["inbox/feedback/RT.TSP.csv"].splitlines()
-    assert feedback[0].startswith("round,entry,opponent,instance,status,regret") and all(",score/" in x for x in feedback[1:])
-    assert "inbox/feedback/checks.csv" in agents.seen["problem_generator"][-2]
-    assert "inbox/feedback/checks.csv" not in agents.seen["algorithm_generator"][-2]
+    assert "accepted after repair" in seen["algorithm"] and "no entry for RT.CVRP" in seen["algorithm"]
+    assert "windows: SC.NONE is not one of this round" in seen["problem"] and "bad or repeated folder name" in seen["problem"]
+    for side in s.side:
+        feedback = agents.seen[f"{side}_generator"][-2]["inbox/feedback/RT.TSP.csv"].splitlines()
+        assert feedback[0].startswith("round,problem,algorithm,instance,status,score,regret") and all(",score/" in x for x in feedback[1:])
+    results = agents.seen["algorithm_generator"][-1]["inbox/results/RT.TSP.csv"].splitlines()
+    assert {x.split(",")[0] for x in results[1:]} == {"2"} and "inbox/table/RT.TSP.csv" in agents.seen["algorithm_generator"][-1]
+
+
+def test_a_metric_steers_the_scores_from_the_round_it_is_set_in(setup):
+    """The Meta-Agent sets one for each problem before the first answer to it; the sides read it, and the runs stay as they are."""
+    make, agents = setup
+    s = make()
     play_round(s)
-    rows = [r for r in s.rows if r["round"] == 3]
-    assert {"sample", "newest", "opponent"} & {r["evaluation"] for r in rows}
-    assert {ids.class_of(r["problem"]) for r in rows} <= {"RT.TSP", "PK.OBPP"}
+    page = s.table()
+    assert {m["scale"] for m in page.metrics()} == {0.5} and len(page.metrics()) == 2        # the two first problems
+    new = next(i for i, c in s.lib["problem"].cards.items() if c["round"] == 1)
+    raw, runs = {(p, a): page.regret(p, a) for p, a in page.runs}, len(s.rows)
+    old = next(i for i, c in s.lib["problem"].cards.items() if c["mode"] == "seed" and "TSP" in i)
+    agents.plan = {"metrics": [{"problem": new, "time": 1, "scale": 0.25, "over": "worst", "reason": "The Meta-Agent wants a first scale"},
+                               {"problem": old, "time": 1, "scale": 0.001, "over": "mean", "reason": "almost solved"}]}
+    before = page.cell(old, page.strongest("RT.TSP", 1)[0])
+    s.step()
+    assert len(s.rows) == runs and {k: s.table().regret(*k) for k in raw} == raw
+    assert s.table().cell(old, page.strongest("RT.TSP", 1)[0]) > before
+    assert table.metric_of(s.book, new)["round"] == 2
+    s.step()
+    for side in s.side:
+        task = agents.seen[f"{side}_generator"][-1]["task"]
+        assert f"- {new}: time 1, scale 0.25, worst. the league wants a first scale" in task and "almost solved" in task
+        assert "time 1, scale 0.001, mean" in agents.seen[f"{side}_generator"][-1]["inbox/table/RT.TSP.csv"]
+    assert "score 1, regret" in agents.trials["ran"] and "metric: time 1, scale 0.001, mean" in agents.trials["ran"]
+    while s.state["round"] == 2:
+        s.step()
+    agents.plan = {"metrics": []}
+    rec = play_round(s)
+    assert any("has none yet" in e for e in rec["plan_errors"])          # the problem of round 2 needs one
+    assert s.lib["problem"].cards[new]["evidence"]["score"] == s.table().first_answer(new)
+
+
+def test_runs_that_did_not_happen_are_made_up_for(setup, monkeypatch):
+    """What a match leaves blank is run the next time the type is played; what has run is never run again."""
+    make, _ = setup
+    s = make()
+    whole = s._match
+    monkeypatch.setattr(s, "_match", lambda blanks: [r | {"status": "not_run", "error": "late"} if n % 2 else r for n, r in enumerate(whole(blanks))])
+    rec = play_round(s)
+    assert rec["match"] == {"runs": 3, "left_blank": 3, "why_blank": ["not_run: late"]} and s.table().blanks("RT.TSP")
+    monkeypatch.setattr(s, "_match", whole)
+    play_round(s)
+    keys = [(r["problem"], r["algorithm"], r["key"]) for r in s.rows]
+    assert s.table().blanks("RT.TSP") == [] and len(keys) == len(set(keys))
 
 
 def test_each_side_keeps_its_own_library(setup):
@@ -127,7 +161,8 @@ def test_each_side_keeps_its_own_library(setup):
     s = make()
     play_round(s)
     lib, out = s.lib["algorithm"], s.side["algorithm"] / "outbox"
-    old, bad, good = (next(i for i, c in lib.cards.items() if c["mode"] == "seed" and x in i) for x in ("TSP", "OBPP", "CVRP"))
+    old, good = (next(i for i, c in lib.cards.items() if c["mode"] == "seed" and x in i) for x in ("TSP", "CVRP"))
+    bad = next(i for i, c in lib.cards.items() if c["round"] == 1)
     lib.update(bad, "test", status="rejected")
     prb = next(iter(s.lib["problem"].cards))
     s.step()
@@ -144,8 +179,8 @@ def test_each_side_keeps_its_own_library(setup):
     assert lib.cards[good]["summary"] == "a better line" and s.lib["problem"].cards[prb]["status"] == "active"
     assert "corrected" in (lib.dir(bad) / "README.md").read_text() and "corrected" not in (lib.dir(old) / "README.md").read_text()
     ignored = [e["errors"][0] for e in s.state["feedback"]["algorithm"]["not_accepted"] if e["outcome"] == "ignored"]
-    assert len(ignored) == 7 and "no entry for PK.OBPP, one of this round's types" in ignored
-    assert lib.playable(old) and old in s._seeds("algorithm", "RT.TSP") and not {bad, good} & set(s.state["judged"])
+    assert len(ignored) == 7 and "no entry for RT.CVRP, one of this round's types" in ignored
+    assert lib.playable(old) and old in s.table().entries("algorithm", "RT.TSP") and not {bad, good} & set(s.state["judged"])
     s.step()
     s.step()
     assert len(s.store.read("rounds")[-1]["library_changes"]["algorithm"]) == 5
@@ -197,9 +232,9 @@ def test_trials_accounts_archive(setup):
     s = make()
     rec = play_round(s)
     ran = agents.trials["ran"]
-    assert "broken,PRB-RT-TSP" in ran and ",trial/1,failed,1," in ran and "# good: mean regret" in ran and "Trials left: 11" in ran
+    assert "broken,PRB-RT-TSP" in ran and ",trial/1,failed,1,1," in ran and "# good on PRB-RT-TSP" in ran and "Trials left: 11" in ran
     assert all("not counted" in agents.trials[k] for k in ("outside", "foreign", "junk"))
-    assert rec["trials"] == {"problem": 0, "algorithm": 1} and not any(r["evaluation"] == "trial" for r in s.rows)
+    assert rec["trials"] == {"problem": 0, "algorithm": 1} and not any(r["key"].startswith("trial") for r in s.rows)
 
     ledger = read_jsonl(s.store.ledger)
     jobs = [r for r in ledger if r["kind"] != "agent"]
@@ -214,7 +249,7 @@ def test_trials_accounts_archive(setup):
     assert "# v2" in files["r00001ta1.json"]                             # the tested draft and its result are kept
     assert [p.name for p in s.store.archive.iterdir() if p.is_dir()] == []
     old = s.store._git("show", "round-00001:meta/outbox/plan.json")
-    assert json.loads(old)["reasons"] == "test"                          # what agents wrote stays in the history
+    assert json.loads(old)["requests"]["problem"] == ["a request"]                          # what agents wrote stays in the history
 
 
 def test_versions_and_forks(setup, tmp_path):
@@ -227,23 +262,18 @@ def test_versions_and_forks(setup, tmp_path):
     store = Store(tmp_path / "forked")
     store.fork(s.store, "round-00001")
     old = open_system(tmp_path / "forked", agents)
-    assert old.state["round"] == 2 and len(old.lib["algorithm"].cards) == 4 and old.book.problems()     # as round 1 left it
+    assert old.state["round"] == 2 and len(old.lib["algorithm"].cards) == 3 and old.book.problems()     # as round 1 left it
     assert old.store.spent()["usd"] == 0
     play_round(old)
     assert old.state["round"] == 3 == s.state["round"]
 
 
 def test_meta_agent_steers_the_round(setup):
-    """Its focus, opponents and requests take effect, and the sides' answers come back to it."""
+    """Its types and requests take effect, and the sides' answers come back to it."""
     make, agents = setup
     s = make()
     play_round(s)
-    old = {side: next(i for i, c in s.lib[side].cards.items() if c["mode"] == "seed" and "TSP" in i) for side in s.lib}
-    agents.focus = ["RT.TSP", "RT.CVRP"]
-    agents.plan = {"opponents": {"RT.TSP": {"problem": [old["problem"]], "algorithm": [old["algorithm"]]},
-                                 "RT.CVRP": {"problem": [i for i in s.lib["problem"].cards if "CVRP" in i],
-                                             "algorithm": [i for i in s.lib["algorithm"].cards if "CVRP" in i]}},
-                   "requests": {"algorithm": ["beat the first algorithm", " ", 7], "problem": []}}
+    agents.plan = {"requests": {"algorithm": ["beat the first algorithm", " ", 7], "problem": []}}
 
     def trouble(role, task):
         if role == "algorithm_generator" and task.startswith("# Round"):
@@ -251,30 +281,16 @@ def test_meta_agent_steers_the_round(setup):
             (s.side["algorithm"] / "outbox/replies.json").write_text(json.dumps([{"request": 1, "done": True, "note": "yes"}, 3]))
     agents.trouble = trouble
     rec = play_round(s)
-    assert rec["plan"]["focus"] == ["RT.TSP", "RT.CVRP"] and rec["plan"]["requests"]["algorithm"] == ["beat the first algorithm"]
+    assert rec["plan"]["requests"]["algorithm"] == ["beat the first algorithm"]
     assert rec["plan_errors"] == [], rec["plan_errors"]                  # blank and non-text requests are dropped, not sent back
-    rows = [r for r in s.rows if r["round"] == 2]
-    assert {ids.class_of(r["problem"]) for r in rows} <= {"RT.TSP", "RT.CVRP"}
-    assert any(r["problem"] == old["problem"] and r["evaluation"] == "opponent" for r in rows)
-    assert any(k.startswith(f"inbox/opponents/RT.TSP/{old['problem']}") for k in agents.seen["algorithm_generator"][-2])
-    agents.trouble, agents.plan, agents.focus = lambda role, task: None, {}, ["RT.TSP", "PK.OBPP"]
+    agents.trouble, agents.plan = lambda role, task: None, {"types": [{"type": "RT.TSP", "reason": "x"}]}
+    agents.verdicts = [{"id": i, "legitimate": True, "reason": "x"} for lib in s.lib.values() for i in lib.cards]
+    agents.plan_back = {"types": [{"type": c, "reason": "x"} for c in ("RT.CVRP", "RT.TSP")]}
     s.step()
-    seen = agents.seen["meta"][-1]
-    assert old["problem"] in seen["inbox/last_plan.json"] and "note: 'yes'" in seen["inbox/replies.yaml"]
-    assert {"inbox/dashboard/types.csv", "inbox/dashboard/states.csv", "inbox/dashboard/reminders.md",
-            "inbox/health/algorithm.md"} <= set(seen)
-
-
-def test_a_type_changes_state_only_with_evidence(setup):
-    make, agents = setup
-    s = make()
-    play_round(s)
-    agents.plan = {"states": [{"type": "RT.CVRP", "to": "closed", "evidence": "beaten for good"}, {"type": "PK.OBPP", "to": "plateau"}]}
-    rec = play_round(s)
-    assert s.state["type_states"]["RT.CVRP"] == "closed" and s.state["type_states"]["PK.OBPP"] == "open"
-    assert any("needs evidence" in e for e in rec["plan_errors"]) and "RT.CVRP" not in s.open_types()
-    play_round(s)
-    assert re.search(r"(?m)^RT\.CVRP,closed", agents.seen["meta"][-1]["inbox/dashboard/states.csv"]), agents.seen["meta"][-1]["inbox/dashboard/states.csv"]
+    seen = [c for c in agents.seen["meta"] if c["task"].startswith("# Round")][-1]
+    assert "beat the first" in seen["inbox/last_plan.json"] and "note: 'yes'" in seen["inbox/replies.yaml"]
+    assert {"inbox/table/overview.csv", "inbox/table/RT.CVRP.csv", "inbox/table/metrics.csv", "inbox/types.csv", "inbox/health/algorithm.md"} <= set(seen)
+    assert "must name 2 different types" in agents.seen["meta"][-1]["task"] and s.state["plan"]["types"] == ["RT.CVRP", "RT.TSP"]
 
 
 def test_kb_skeleton_health_and_scratch(setup):
@@ -291,6 +307,8 @@ def test_kb_skeleton_health_and_scratch(setup):
     play_round(s)
     health = (s.side["algorithm"] / "inbox" / "health.md").read_text()
     assert "notes.md" in health and "methods/long.md" in health and "README.md" in health
+    assert [x[0] for x in s.state["kb_lines"]["algorithm"]] == [1, 2] and s.state["kb_lines"]["algorithm"][1][1:] == [1, 1]    # its card, rewritten
+    assert "- lines without scratch/: " in health and " removed since the start" in health
     for _ in range(s.cfg["kb"]["scratch_rounds"] + 1):
         play_round(s)
     assert (s.side["algorithm"] / "attic" / "scratch" / "try.py").exists() and not (kb_dir / "scratch" / "try.py").exists()
@@ -389,12 +407,13 @@ def test_the_problem_side_defines_a_type(setup):
     be closed. A second definition in the same round is refused."""
     make, agents = setup
     s, results = make(), {}
+    s.cfg["governance"]["iterations"] = 0
 
     def trouble(role, task):
         t, side = s.state["round"], role.split("_")[0]
         if role == "meta" or not task.startswith("# Round"):
             return None
-        out, desk = s.side[side] / "outbox", TrialDesk(s, side, t, [], 5, time.time() + 900)
+        out, desk = s.side[side] / "outbox", TrialDesk(s, side, t, 5, time.time() + 900)
         if side == "problem" and t == 1:
             define(out, "jobs", "SC.WCT")
             define(out, "copy", "SC.WCU")
@@ -410,38 +429,37 @@ def test_the_problem_side_defines_a_type(setup):
             names = []
         (out / "roster.json").write_text(json.dumps(names))
         return AgentResult("ok", 0.1)
-    agents.trouble, agents.plan = trouble, {"new_type": {"open": True, "reason": "x"}}
+    agents.trouble, agents.types = trouble, ["new", "RT.TSP"]
     rec = play_round(s)
     assert "simple.py of jobs" in results["trial"], results
-    assert "entry,opponent,instance,status,regret," in results["trial"] and "# jobs: headroom check: the strongest opponent here, simple.py of jobs" in results["trial"]
-    assert "# jobs: interval check: your solver with 2 times the algorithms' time gains" in results["trial"], results["trial"]
-    assert rec["new_types"] == ["SC.WCT"] and list(s.types.own) == ["SC.WCT"], rec
+    assert "problem,algorithm,instance,status,regret," in results["trial"] and "# jobs: the strongest algorithm here, simple.py of jobs, leaves" in results["trial"]
+    assert "your solver.py, with twice the time, 0, and 0 after the algorithms' time" in results["trial"], results["trial"]
+    assert rec["new_types"] == ["SC.WCT"] and s.types.open() == ["RT.CVRP", "RT.TSP", "SC.WCT"] and rec["plan"]["types"] == ["RT.TSP"], rec
     assert "another entry defines one" in str(s.state["feedback"]["problem"])
     prb = next(i for i in s.lib["problem"].cards if ids.class_of(i) == "SC.WCT")
     first = [r for r in s.rows if r["round"] == 1 and r["problem"] == prb]
     assert first and all(r["status"] == "ok" for r in first) and s.book.get(prb)
-    assert s.state["type_states"]["SC.WCT"] == "open"
-    builtin = {ids.class_of(i): i for i in s.lib["problem"].cards}
-    assert s.bundle("problem", prb)["reference_time"] == 2 == s.bundle("problem", builtin["RT.CVRP"])["reference_time"]
-    assert "reference_time" not in s.bundle("problem", builtin["RT.TSP"])
+    assert s.table().iterations("SC.WCT") == 0
 
-    agents.plan, agents.focus = {"new_type": {"open": False, "reason": "x"}}, ["SC.WCT", "RT.TSP"]
+    agents.types = ["SC.WCT", "RT.TSP"]
     rec = play_round(s)
     task, files = results["algorithm side"]
     assert "SC.WCT Weighted completion times on one machine: one sequence, cost depends on position. NEW TO YOU." in task
-    assert "rules.py" in files and "solver.py" not in files and "simple.py" not in files
+    assert "SC.WCT.rules.py" in files and "/solver.py" not in files and "simple.py" not in files
     assert "regret" in results["answer"] and rec["new_entries"]["algorithm"]
+    assert s.table().iterations("SC.WCT") == 1 and s.table().first_answer(prb) == 0
     meta = last_plan(agents)
+    assert "type/rules.py" in meta["task"] and "ALG-SC-WCT-" in meta["task"]        # what defines the type is judged with it
     assert meta["inbox/from_problem_side.md"] == "a new kind of problem"
 
     s = make()                                                           # from disk
-    assert "SC.WCT" in s.open_types()
+    assert "SC.WCT" in s.types.open()
     agents.verdicts = [{"id": "SC.WCT", "legitimate": False, "reason": "the Meta-Agent found the rules wrong"},
-                       {"id": "RT.TSP", "legitimate": False, "reason": "x"}]
-    agents.focus = ["RT.TSP", "PK.OBPP"]
+                       {"id": "SC.NONE", "legitimate": False, "reason": "x"}]
+    agents.types = ["SC.WCT", "RT.CVRP"]
     s.step()
-    assert "SC.WCT" not in s.open_types() and not s.latest("problem", ["SC.WCT"])
-    errors = check_draft("problem", {"card": {"name": "abc", "class": "SC.WCT", "summary": "s", "tier": "fast"}, "readme": None,
+    assert "SC.WCT" not in s.types.open() and not s.lib["problem"].playable(prb) and s.round_types() == ["RT.CVRP"]
+    errors = check_draft("problem", {"card": {"name": "abc", "class": "SC.WCT", "summary": "s"}, "readme": None,
                                      "files": {"generator.py": "x=1", "solver.py": ""}}, s.lib["problem"], s.types)
     assert "it was closed: the league found the rules wrong" in str(errors)          # the sides know only the league
 
@@ -450,6 +468,7 @@ def test_a_type_too_easy_or_too_loose_is_refused(setup):
     """A type whose simple method is as good as its solver shows nothing; rules that let a wrong solution through are found."""
     make, agents = setup
     s = make()
+    s.cfg["governance"]["iterations"] = 0
     drafts = {1: ("easy", "SC.EASY", OWN | {"simple.py": OWN["solver.py"]}),
               2: ("loose", "SC.LOOSE", OWN | {"rules.py": OWN["rules.py"].replace("if sorted(solution) !=", "if 0 and sorted(solution) !=")})}
 
@@ -461,12 +480,12 @@ def test_a_type_too_easy_or_too_loose_is_refused(setup):
         define(out, name, cls, files)
         (out / "roster.json").write_text(json.dumps([{"mode": "create", "dir": name}]))
         return AgentResult("ok", 0.1)
-    agents.trouble, agents.plan = trouble, {"new_type": {"open": True, "reason": "x"}}
+    agents.trouble, agents.types = trouble, ["new", "RT.TSP"]
     rec = play_round(s)
     assert "otherwise nothing shows" in str(rec["first_check_failures"]["problem"]["easy"])
     rec = play_round(s)
     assert "as a solution better than" in str(rec["first_check_failures"]["problem"]["loose"])
-    assert not s.types.own
+    assert sorted(s.types.own) == ["RT.CVRP", "RT.TSP"]
 
 
 def test_new_types_can_be_switched_off(setup, tmp_path):
@@ -492,7 +511,7 @@ def test_the_sides_know_only_the_league(setup):
     make, agents = setup
     s = make()
     play_round(s)
-    bad = next(i for i in s.state["rosters"]["problem"] if "TSP" in i)
+    bad = next(i for i, c in s.lib["problem"].cards.items() if c["round"] == 1)
     agents.brief = "The Meta-Agent read your scores.\nI, the meta agent, ask for more."
     agents.plan = {"requests": {"problem": ["The Meta-Agent wants a harder TSP"], "algorithm": ["Meta_Agent: faster"]}}
     agents.verdicts = [{"id": bad, "legitimate": False, "reason": "the Meta-Agent found a hard-coded answer"}]
@@ -503,6 +522,25 @@ def test_the_sides_know_only_the_league(setup):
     text = "\n".join(v for x in seen for v in x.values())
     assert "more" in text and "harder TSP" in text and "hard-coded answer" in text and "to_league.md" in text
     assert not re.search(r"meta[\s_-]*agent|to_meta|\bmeta\b", text, re.I), re.search(r".{60}meta.{60}", text, re.I | re.S)
+
+
+def test_only_english_goes_from_one_agent_to_another(setup):
+    """Lines in another script are left out of briefs and messages, and a verdict needs a reason in English."""
+    make, agents = setup
+    s, foreign = make(), "\u66f4\u96be\u7684\u9898"
+    play_round(s)
+    new = [i for lib in s.lib.values() for i, c in lib.cards.items() if c["round"] == 1]
+    agents.brief = f"harder instances\n{foreign}\nand larger ones"
+    agents.verdicts = [{"id": i, "legitimate": True, "reason": foreign} for i in new]
+
+    def trouble(role, task):
+        if role != "meta" and task.startswith("# Round"):
+            (s.side[role.split("_")[0]] / "outbox/to_league.md").write_text(f"done\n{foreign}\n")
+    agents.trouble = trouble
+    rec = play_round(s)
+    assert not set(new) & set(s.state["judged"]) and any("in English" in e for e in rec["plan_errors"])
+    assert agents.seen["problem_generator"][-2]["inbox/brief.md"] == "harder instances\nand larger ones"
+    assert s.state["messages"] == {"problem": "done\n", "algorithm": "done\n"}
 
 
 def test_emptied_files_are_deleted(tmp_path):
@@ -603,9 +641,9 @@ def test_cards_and_texts_are_taken_with_care(setup, tmp_path):
     def check(card, code):
         return check_draft("algorithm", {"card": card, "files": {"algorithm.py": code}, "readme": README["algorithm"]}, s.lib["algorithm"], s.types)
     good = {"name": "abc", "class": "RT.TSP", "summary": "s"}
-    for bad in ({"class": ["RT.TSP"]}, {"name": 5}, {"summary": "a\nb"}, {"summary": "a|b"}, {"summary": "by me@example.com"}):
+    for bad in ({"class": ["RT.TSP"]}, {"name": 5}, {"summary": "\u4e2d\u6587"}, {"summary": "a\nb"}, {"summary": "a|b"}, {"summary": "by me@example.com"}):
         assert check(good | bad, ALG), bad
-    assert "e-mail" in str(check(good, ALG + "# me@example.com\n"))
+    assert "e-mail" in str(check(good, ALG + "# me@example.com\n")) and "write in English" in str(check(good, ALG + "# \u4e2d\u6587\n"))
     card = tmp_path / "card.yaml"
     for text in ("a: &a [x, x]\nb: [*a, *a]\n", "x" * 2001, "[" * 1900):
         card.write_text(text)
@@ -622,7 +660,7 @@ def test_large_classes_stay_readable(setup):
     lib = make().lib["algorithm"]
     made = [lib.add({"name": f"n{i}", "class": "RT.TSP", "summary": f"entry {i}"}, f"# {i}", "", 1, "create", None, {})
             for i in range(80)]
-    lib.set_evidence({i: {"runs": 1, "mean_regret": 1 - k / 100} for k, i in enumerate(reversed(made))})
+    lib.set_evidence({i: {"runs": 1, "score": 1 - k / 100, "regret": 0.1} for k, i in enumerate(reversed(made))})
     lib.rebuild_index()
     short, full = ((lib.root / "RT/TSP" / n).read_text() for n in ("index.md", "all.md"))
     assert short.count("| [ALG") == 60 and made[0] in short and made[-1] in short and made[40] not in short
@@ -640,10 +678,10 @@ def test_illegitimate_opponents_do_not_count_as_evidence(setup):
     assert prob not in str(s.lib["algorithm"].cards[alg]["evidence"])
 
 
-def test_rounds_without_a_common_class_are_not_a_fault(setup, monkeypatch):
+def test_rounds_without_a_blank_are_not_a_fault(setup, monkeypatch):
     make, _ = setup
     s = make()
-    monkeypatch.setattr(s, "_match", lambda: [])
+    monkeypatch.setattr(type(s.table()), "blanks", lambda self, *classes: [])
     for _ in range(4):
         play_round(s)
     assert s.state["rounds_without_scores"] == 0
@@ -719,6 +757,12 @@ def test_what_a_call_read(tmp_path):
     assert paths_read(tmp_path / "t.jsonl") == ["/s/a/x.md", "/s/b"]
 
 
+def test_lines_added_and_removed():
+    before = {"a.md": b"one\ntwo\n\nthree\n", "b.md": b"four\n"}
+    assert kb.line_changes(before, {"a.md": b"one\ntwo\nfour\n", "c.md": b"new\n", "scratch/x.py": b"x = 1\n"}) == (1, 1)
+    assert kb.line_changes({}, before) == (4, 0) and kb.line_changes(before, before) == (0, 0)
+
+
 def test_kb_changes_and_attic(tmp_path):
     root, attic = tmp_path / "kb", tmp_path / "attic"
     root.mkdir()
@@ -733,22 +777,28 @@ def test_kb_changes_and_attic(tmp_path):
     assert kb.changes(kb.sizes(attic), kb.sizes(root)) == ["new c.md (0.0 KB)", "a.md 0.1 KB -> 0.0 KB", "emptied b.md (kept in attic/)"]
 
 
-def test_a_shorter_time_is_one_means_never_the_only_one(setup):
-    """The problem side may give a problem less time than its type's own, but at most 30% of a type's problems; a type's own
-    time is that of its seed, or the standard one in a type of its own."""
+def test_outside_solvers_are_for_solver_py_only(setup, tmp_path):
     make, _ = setup
     s = make()
-    lib = s.lib["problem"]
-    assert lint.type_tier(lib, "RT.TSP") == "standard" and lint.type_tier(lib, "PK.OBPP") == "fast" and lint.type_tier(lib, "SC.WCT") == "standard"
-    assert lint.short_time(lib, "RT.TSP", "standard") == lint.short_time(lib, "PK.OBPP", "fast") == []
-    assert "0 of the 1 problems of RT.TSP" in lint.short_time(lib, "RT.TSP", "fast")[0]   # 1 of 2 would be 50%
-    seed = next(c for c in lib.cards.values() if c["class"] == "RT.TSP")
-    for n in (1, 2):                                                     # two more problems at the type's own time
-        lib.cards[f"PRB-RT-TSP-00009{n}-X"] = seed | {"id": f"PRB-RT-TSP-00009{n}-X", "mode": "create"}
-    assert lint.short_time(lib, "RT.TSP", "fast") == []                  # 1 of 4 is 25%
-    lib.cards["PRB-RT-TSP-000091-X"]["tier"] = "fast"
-    errors = lint.short_time(lib, "RT.TSP", "fast")
-    assert "1 of the 3 problems of RT.TSP already run with less time" in errors[0] and "at most 30%" in errors[0]
-    assert "never the only one" in errors[0]
-    task = tasks.generator("problem", 1, s.state["plan"], s.cfg, ((0, 0), [], []), 9, [])
-    assert "tier (fast | standard | extended" in task and "At most 30% of a type's problems" in task
+    code = "import elkai\nimport pyvrp\n"
+    for side, name, files, errors in (("problem", "a", {"solver.py": code + ALG}, []), ("problem", "b", {"generator.py": code + "def generate(seed): pass"}, ["elkai", "pyvrp"]),
+                                      ("algorithm", "c", {"algorithm.py": code + ALG}, ["elkai", "pyvrp"])):
+        draft(tmp_path / "outbox", name * 3, "RT.TSP", "def generate(seed): pass" if side == "problem" else ALG, side)
+        for f, x in files.items():
+            (tmp_path / "outbox" / (name * 3) / f).write_text(x)
+        found = " ".join(check_draft(side, outbox.read_draft(side, tmp_path / "outbox" / (name * 3), s.lib[side]), s.lib[side], s.types))
+        assert all(x in found for x in errors) and bool(found) == bool(errors), found
+
+
+def test_the_tasks_say_what_the_code_does(setup):
+    """The whole task of each side, with its numbers from the settings and no trace of what was taken out."""
+    make, _ = setup
+    s = make()
+    text = {side: tasks.generator(side, 1, s.state["plan"], s.cfg, ((0, 0), [], []), 9, [("RT.TSP", "Euclidean TSP", "one sequence.", False)]) for side in s.side}
+    text["meta"] = tasks.meta(1, s.cfg, {"problem": "p", "algorithm": "a"}, {"PRB-1": ["p/x.py"]}, s.league(), 7, ((0, 0), [], []))
+    for name, x in text.items():
+        assert not re.search(r"\btier\b|plateau|headroom|holdout|held.out|focus|dashboard|matri", x), (name, re.search(r".{40}(\btier\b|plateau|headroom|holdout|held.out|focus|dashboard|matri).{40}", x, re.S))
+        assert "{" + "cfg" not in x and "The score is the regret at that time divided by scale" in x
+    assert "LKH" in text["problem"] and "LKH" not in text["algorithm"] and "- PRB-1: p/x.py" in text["meta"]
+    assert "No new type this round: every open type needs 3 iterations first; RT.CVRP has 0, RT.TSP has 0," in text["meta"]
+    assert "Without one: PRB-" in text["meta"] and "At most 30% of a type's problems" in text["meta"]

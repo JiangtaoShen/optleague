@@ -14,15 +14,13 @@ import tempfile
 import threading
 import time
 
-from seos.classes import GAP_CAP, REGISTRY, TIERS, relative_gap
-
 CHILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "child.py")
 STARTUP_S = 30.0
 MEM_BYTES = 4 * 1024**3
 MAX_MSG = 4 * 1024**2
-HIDDEN = ("elkai", "_elkai", "pyvrp")                  # reference solvers, not for the entries
+HIDDEN = ("elkai", "_elkai", "pyvrp")                  # outside solvers: for solver.py only
 LOOKS = 200                                            # reports scored per run at most, evenly spread
-MAX_INSTANCE = 2 * 1024**2                             # characters, for types defined by an agent
+MAX_INSTANCE = 2 * 1024**2                             # characters
 RULES_S = 10.0                                         # for one evaluation, while the algorithm uses the same core
 RULES_ALONE_S = 0.5                                    # the same in the contract test
 NONSENSE = ([], {}, 0, "", [0], [[]], [-1], [[0]])
@@ -46,7 +44,7 @@ def unpack(code):
         raise RunError(f"packed code cannot be read: {e}")
 
 
-def sandbox_command(workdir, rules=None):
+def sandbox_command(workdir, rules=None, solver=False):
     py = sys.executable
     if SANDBOX == "none":
         return [py, "-I", os.path.join(workdir, "child.py"), os.path.join(workdir, "entry.py")]
@@ -55,7 +53,7 @@ def sandbox_command(workdir, rules=None):
            "--symlink", "usr/bin", "/bin", "--ro-bind", os.environ["SEOS_ENV"], "/env",
            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--ro-bind", workdir, "/work",
            "--chdir", "/tmp", "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin",
-           "--setenv", "NUMBA_CACHE_DIR", "/tmp"] + hide_packages()
+           "--setenv", "NUMBA_CACHE_DIR", "/tmp"] + ([] if solver else hide_packages())
     for v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS"):
         cmd += ["--setenv", v, "1"]
     return cmd + ["prlimit", f"--as={MEM_BYTES}", "--fsize=67108864", "--core=0",
@@ -63,7 +61,7 @@ def sandbox_command(workdir, rules=None):
 
 
 def hide_packages():
-    """Sandbox options that put something empty over the packages only the trusted side may use."""
+    """Sandbox options that put something empty over the outside solvers, which only a problem's solver.py may use."""
     site, out = os.path.join(os.environ["SEOS_ENV"], "lib/python3.12/site-packages"), []
     for name in sorted(os.listdir(site)):
         if name.lower().startswith(HIDDEN):
@@ -91,7 +89,7 @@ def syscall_filter():
 class Session:
     """One sandboxed process running one untrusted file. It is killed after life_s, whatever the host waits for."""
 
-    def __init__(self, code, life_s):
+    def __init__(self, code, life_s, solver=False):
         self.box, self.news, self.marks, self.at = collections.deque(), threading.Condition(), (), 0.0
         self.dir = tempfile.mkdtemp(prefix="seos_")
         shutil.copy(CHILD, os.path.join(self.dir, "child.py"))
@@ -110,7 +108,7 @@ class Session:
             os.write(start, syscall_filter())
             os.close(start)
             rules = [end]
-        self.p = subprocess.Popen(sandbox_command(self.dir, *rules), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.p = subprocess.Popen(sandbox_command(self.dir, *(rules or [None]), solver=solver), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=self.err, pass_fds=rules)
         for fd in rules:
             os.close(fd)
@@ -204,10 +202,9 @@ class Session:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
-class OwnType:
-    """A problem type that the problem side defined. Its rules are no more trusted than any other entry, so they run in
-    a sandbox of their own. Inside the system every objective is minimised: one to be maximised changes its sign."""
-    KIND = "solve"
+class Type:
+    """A problem type, from its spec {rules, seconds, objective}. The rules are no more trusted than any other entry, so they
+    run in a sandbox of their own. Inside the system every objective is minimised: one to be maximised changes its sign."""
 
     def __init__(self, spec, strict=False):
         self.rules, self.seconds, self.sign = spec["rules"], spec["seconds"], -1 if spec["objective"] == "maximize" else 1
@@ -220,12 +217,6 @@ class OwnType:
             raise ValueError(f"the instance is longer than {MAX_INSTANCE} characters")
         with self.referee(inst, 30):
             return inst
-
-    def size(self, inst):
-        return len(json.dumps(inst))
-
-    def budget(self, inst, factor):
-        return self.seconds * factor
 
     @contextlib.contextmanager
     def referee(self, inst, life_s):
@@ -259,17 +250,8 @@ class OwnType:
         return self.sign * float(v)
 
 
-def type_of(class_code, spec=None, strict=False):
-    return OwnType(spec, strict) if spec else REGISTRY[class_code]
-
-
-def referee(cls, inst, life_s):
-    """Gives a function that returns the objective of a solution, or raises ValueError if it breaks a rule."""
-    return cls.referee(inst, life_s) if isinstance(cls, OwnType) else contextlib.nullcontext(functools.partial(cls.evaluate, inst))
-
-
-def open_session(code, life_s):
-    s = Session(code, life_s)
+def open_session(code, life_s, solver=False):
+    s = Session(code, life_s, solver)
     try:
         return s.__enter__(), s
     except RunError:
@@ -277,7 +259,8 @@ def open_session(code, life_s):
         raise
 
 
-def generate(code, class_code, seed, spec=None):
+def generate(code, seed, typ=None):
+    """The instance of a seed, checked by the rules of its type."""
     _, s = open_session(code, 30)
     try:
         s.send({"kind": "generate", "seed": seed})
@@ -287,28 +270,7 @@ def generate(code, class_code, seed, spec=None):
         inst = m.get("value")
     finally:
         s.__exit__()
-    return type_of(class_code, spec).validate(inst)
-
-
-def reference(class_code, inst, tier, time_left=math.inf, spec=None, solver=None, strength=2.0):
-    """The reference objective. A reference that was cut short would make every gap look small, so there is none then.
-    In a type of its own the problem side must show what can be reached: its solver runs under the same rules, with
-    `strength` times the algorithms' time, as the league set it for the type; so does a built-in solver that uses all its time."""
-    cls = type_of(class_code, spec)
-    if spec:
-        factor = strength * TIERS[tier]
-        if time_left < cls.budget(inst, factor):
-            raise RunError("no time left for the reference")
-        return play(solver, cls, inst, factor, 0)["objective"]
-    needed = cls.reference_time(inst, TIERS[tier], strength)
-    if cls.REFERENCE_USES_ALL_TIME and time_left < needed:
-        raise RunError("no time left for the reference")
-    return cls.reference(inst, min(time_left, needed))
-
-
-def gaps(result, ref):
-    return {g: GAP_CAP if result[o] is None else relative_gap(result[o], ref)
-            for g, o in (("gap", "objective"), ("gap10", "objective10"), ("gap50", "objective50"))}
+    return typ.validate(inst) if typ else inst
 
 
 def bench(code, seconds):
@@ -332,29 +294,22 @@ def bench(code, seconds):
     return {"value": value, "printed": printed, "cut": cut, "note": note, "time_s": used}
 
 
-def play(code, cls, inst, factor, seed):
-    """One run: objective after 10, 50 and 100 % of the budget, and the time used."""
-    life = cls.budget(inst, factor)
-    if cls.KIND == "online":
-        _, s = open_session(code, life)
+def play(code, typ, inst, seconds, seed, solver=False):
+    """One run: the objective after 10, 50 and 100 % of the time, and the time used; in a run longer than the type's own time
+    limit also the objective at that limit (objective_short). solver: whether the code is a problem's solver.py."""
+    with typ.referee(inst, seconds + 2 * STARTUP_S) as evaluate:
+        _, s = open_session(code, seconds, solver)
         try:
-            return _online(s, cls, inst, factor, seed)
-        finally:
-            s.__exit__()
-    with referee(cls, inst, life + 2 * STARTUP_S) as evaluate:
-        _, s = open_session(code, life)
-        try:
-            return _solve(s, evaluate, cls, inst, factor, seed)
+            return _solve(s, evaluate, typ, inst, seconds, seed)
         finally:
             s.__exit__()
 
 
-def _solve(s, evaluate, cls, inst, factor, seed):
-    limit = cls.budget(inst, factor)
+def _solve(s, evaluate, typ, inst, limit, seed):
     s.send({"kind": "solve", "instance": inst, "budget_s": limit, "seed": seed})
     start = time.perf_counter()
     end = start + limit
-    s.marks = (start + 0.1 * limit, start + 0.5 * limit, end)
+    s.marks = tuple(sorted({start + 0.1 * limit, start + 0.5 * limit, start + min(typ.seconds, limit), end}))
     best, trace, bad, note, used = math.inf, [], None, None, limit
     while True:
         try:
@@ -384,29 +339,8 @@ def _solve(s, evaluate, cls, inst, factor, seed):
     if not trace:
         raise RunError("no feasible solution: " + (bad or note or "nothing returned"))
 
-    def at(frac):
-        v = [o for t, o in trace if t <= frac * limit]
+    def at(when):
+        v = [o for t, o in trace if t <= when]
         return v[-1] if v else None
-    return {"objective": best, "objective10": at(0.1), "objective50": at(0.5), "time_s": used, "note": note}
-
-
-def _online(s, cls, inst, factor, seed):
-    cap, limit = int(inst["capacity"]), cls.budget(inst, factor)
-    s.send({"kind": "online", "capacity": cap, "seed": seed})
-    start, bins = time.perf_counter(), []
-    for item in map(int, inst["items"]):
-        s.send({"item": item})
-        m = s.recv(start + limit)
-        if m is None:
-            raise RunError("time limit reached before all items were placed")
-        b = m.get("value")
-        if not isinstance(b, int):
-            raise RunError("place() must return an int")
-        if b < 0:
-            bins.append(cap - item)
-        elif b >= len(bins) or bins[b] < item:
-            raise RunError(f"item of size {item} does not fit in bin {b}")
-        else:
-            bins[b] -= item
-    n = float(len(bins))
-    return {"objective": n, "objective10": n, "objective50": n, "time_s": time.perf_counter() - start, "note": None}
+    return {"objective": best, "objective10": at(0.1 * limit), "objective50": at(0.5 * limit), "time_s": used, "note": note} \
+        | ({"objective_short": at(typ.seconds)} if limit > typ.seconds else {})

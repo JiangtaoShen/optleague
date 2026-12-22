@@ -1,10 +1,6 @@
 round_minutes: 60              # hard limit for a whole round; pauses do not count
 
-new_types: true                # the problem side may define problem types of its own; false: only those in seos/classes
-
-# The reference of a problem-side trial, which has no fixed instances yet: its solver with this many times the algorithms'
-# time; [default, lowest, highest]. The league's own scores are regrets against the best known (references below).
-reference_time: [2, 0.5, 10]
+new_types: true                # the problem side may define problem types of its own; false: only those in seeds/types
 
 minutes:                       # fixed shares of the round
   meta: 7
@@ -27,27 +23,23 @@ agents:                        # max_usd: spending cap per call, raised by what 
     claude-opus-5-5:   {input: 4, cache_write_5m: 5, cache_write_1h: 8, cache_read: 0.20, output: 20}
     claude-haiku-5-5:  {input: 0.10, cache_write_5m: 0.125, cache_write_1h: 0.20, cache_read: 0.01, output: 0.50}   # prompts up to 100k tokens
 
-governance:
-  max_opponents: 6             # entries per side the Meta-Agent names as opponents, per type
-  focus: 2                     # focus types a round
-  n_open: 4                    # a new type only while fewer than this are open
-  revisit_every: 10            # rounds after which a type in plateau is due a revisit (a reminder only)
+governance:                    # what a plan of the Meta-Agent must keep to (governance.py)
+  types: 2                     # a round
+  iterations: 3                # a new type only once every open type has had this many rounds with a new algorithm
   max_requests: 3              # per side and round
+  least_scale: 0.001           # of a metric: smaller differences are below what the references can tell apart
+  early_share: 0.3             # of a type's problems may at most be scored before the end of the time limit
 
-match:                         # per round: for each type played, the new entries of both sides against the Meta-Agent's
-                               # opponents, the type's strongest algorithm and a sample of older entries
-  instances: 5                 # drawn from the score pool of each problem, the same for every pair of that problem
-  holdout: 2                   # held-out instances (always the first ones) on which the round's new algorithms and the
-                               # strongest play too: the frontier and the plateau signal are measured on them, never fed back
-  sample: 2                    # older entries per type and side, drawn at random
-  max_runs: 400                # sampled pairs go first, then instances, down to 3
+match:                         # fills the blanks of the table on the pages of the round's types (table.py)
+  cores: 64
 
 trial:
   per_round: 12                # per side
   seconds: 120                 # for the runs of one trial
-  instances: 2                 # fresh ones, for a draft problem of the problem side
+  instances: 2                 # fresh ones, for a draft of the problem side
+  opponents: 3                 # the strongest algorithms of the type, which play such a draft
   max_entries: 3
-  max_runs: 60                 # of one trial; the algorithm side's trials use up to all trial instances of each problem
+  max_runs: 80                 # of one trial: what 16 cores finish in its time
   poll_s: 15
 
 bench:                         # each side's own scripts, run like entries
@@ -57,17 +49,11 @@ bench:                         # each side's own scripts, run like entries
 
 # Fixed instances and long references (references.py). A problem's instances are made once, when it is admitted.
 references:
-  pools: {score: 30, trial: 10, holdout: 10}
-  minutes: 10                  # first long runs of the problem's solver on every instance
-  seeds: 2                     # solver seeds of the first long runs
-  extend_minutes: 30           # once more for instances whose runs were still improving in their second half
-  extend_seeds: 4
-  improving: 0.002             # relative gain in the second half of a run above which it counts as still improving
-  cores: 64                    # of one reference job: about 16 core hours per problem take some 20 minutes
-  queue_hours: 12              # a reference job may wait this long in the queue; it outlives the process that submitted it
-  least_gain: 0.002            # interval check: the long runs beat a run with the algorithms' time by at least this
-  short_within: 0.10           # ... and by at most this
-  headroom: 0.05               # the strongest older algorithms must stay at least this far from the best known
+  pools: {score: 10, trial: 5}
+  minutes: 20                  # each run of the problem's solver.py
+  seeds: 4                     # runs per instance
+  cores: 64                    # of the one job a problem gets: 60 runs of 20 minutes, about 20 core hours
+  queue_hours: 12              # it may wait this long in the queue; it outlives the process that submitted it
 
 judge_at_once: 12              # new entries the Meta-Agent judges per round
 

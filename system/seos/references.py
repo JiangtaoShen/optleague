@@ -1,24 +1,19 @@
 """Fixed instances and strong references.
 
-Every problem gets, when it is admitted, a fixed set of instances in three pools: score (the matches draw from it),
-trial (the generators' trials) and holdout (never in any feedback; for the state of the type and for the evaluation).
-Their seeds stay in world/system/, which no agent can read, and feedback names an instance only by pool and index.
+Every problem gets, when it is admitted, a fixed set of instances in two pools: score (every match) and trial (the algorithm
+side's trials). Their seeds stay in world/system/, which no agent can read; feedback names an instance only by pool and
+index. No instance is held out here: those of the final evaluation are made for it.
 
-The reference of an instance is what the problem's own solver reaches in a long run, several times over with other
-solver seeds, on the cluster in the background while the rounds go on (a built-in type without a solver of the problem
-side runs its outside solver). Runs still improving in their second half are run once more for longer. The problem's
-solver is also run once with the algorithms' time (short), for the interval check:
+The reference of an instance is the best its problem's solver.py finds in several long runs with different seeds, all in one job
+on the cluster while the rounds go on. These runs also tell what the solver had at the algorithms' own time limit
+(short): how much of the gap is about time rather than method.
 
-  gain = mean over instances of (short - long) / |long|
-  least_gain <= gain        the solver gains from more time: it searches, so the reference is more than a quick answer
-  gain <= short_within      a short run comes close: the gap the algorithms leave is about method, not only about time
-
-The known best of an instance is the lowest objective seen on it: the long runs, the short one and every algorithm's
-run. Every objective is minimised inside the system. world/system/references/<problem>.json holds all of it.
+The best known of an instance is the lowest objective seen on it: the long runs and every algorithm's run. Every objective
+is minimised inside the system. world/system/references/<problem>.json holds all of it, and the metrics the league has
+set for the problem (table.py).
 """
 import json
 import logging
-import math
 import pathlib
 import secrets
 import threading
@@ -26,35 +21,27 @@ import threading
 from .files import write
 
 log = logging.getLogger("seos")
-POOLS = ("score", "trial", "holdout")
+POOLS = ("score", "trial")
 SEED_BELOW = 2**31
+SOLVER = "solver.py"      # the name under which a problem's solver runs, and the source of a best known it found
+TRIES = 3                 # a long run that gave no result this often is not asked for again
 
 
-FAILED_TRIES = 2          # a run the solver failed this often (per seed) is not asked for again
-LOST_TRIES = 3            # an instance whose runs were lost this often with their job (time out, node, memory) is given up
-
-
-def key(pool, index):
-    return f"{pool}/{index}"
-
-
-def new_pools(sizes):
-    """{pool: [seeds]}, all different."""
-    rng, seen, out = secrets.SystemRandom(), set(), {}
-    for pool in POOLS:
-        out[pool] = []
-        while len(out[pool]) < sizes[pool]:
-            s = rng.randrange(SEED_BELOW)
-            if s not in seen:
-                seen.add(s)
-                out[pool].append(s)
+def new_seeds(n):
+    """n different seeds for generate()."""
+    rng, out = secrets.SystemRandom(), []
+    while len(out) < n:
+        s = rng.randrange(SEED_BELOW)
+        if s not in out:
+            out.append(s)
     return out
 
 
-def improving(run, threshold):
-    """Whether a long run was still finding better solutions in its second half."""
-    half, end = run.get("objective50"), run["objective"]
-    return half is not None and (half - end) / max(abs(end), 1e-12) > threshold
+def regret(objective, best, status="ok"):
+    """clip((f - best) / |best|, 0, 1); a failed run, or one without a solution or a best known, counts as 1."""
+    if status != "ok" or best is None or not isinstance(objective, (int, float)):
+        return 1.0
+    return min(1.0, max(0.0, (objective - best) / max(abs(best), 1e-12)))
 
 
 class Book:
@@ -79,26 +66,24 @@ class Book:
     def problems(self):
         return sorted(f.stem for f in self.root.glob("*.json"))
 
-    def add(self, p, t, sizes):
-        """A newly admitted problem: its pools, fixed from now on."""
+    def add(self, p, t, c, seeds=None):
+        """A newly admitted problem: its instances, fixed from now on, and the long runs it is to get. c: the settings under
+        references; seeds: those of the contract test, which made them all."""
         if self.get(p) is None:
-            self._cache[p] = {"problem": p, "round": t, "pools": new_pools(sizes), "short": {}, "long": {}, "best": {},
-                              "hashes": {}, "jobs": [], "checks": {}}
+            seeds = list(seeds or new_seeds(sum(c["pools"][x] for x in POOLS)))
+            pools = {"score": seeds[:c["pools"]["score"]], "trial": seeds[c["pools"]["score"]:]}
+            self._cache[p] = {"problem": p, "round": t, "pools": pools, "short": {}, "best": {}, "found": {}, "hashes": {}, "runs": {},
+                              "tries": {}, "jobs": [], "metrics": [], "long": {"seconds": 60 * c["minutes"], "seeds": c["seeds"]}}
             self.save(p)
         return self._cache[p]
 
     def instances(self, p, pools=POOLS):
-        """[(key, seed)] of the problem's instances in these pools."""
-        b = self.get(p)
-        return [(key(pool, i), s) for pool in pools for i, s in enumerate(b["pools"][pool])]
-
-    def seed(self, p, k):
-        pool, i = k.split("/")
-        return self.get(p)["pools"][pool][int(i)]
+        """{key: seed} of the problem's instances in these pools."""
+        return {f"{pool}/{i}": s for pool in pools for i, s in enumerate(self.get(p)["pools"][pool])}
 
     # ---------- what is known ----------
     def _better(self, b, k, objective, source, t):
-        found = b.setdefault("found", {}).setdefault(k, {})        # the best of each source, so that one can be taken back
+        found = b["found"].setdefault(k, {})                       # the best of each source, so that one can be taken back
         if source not in found or objective < found[source]["objective"]:
             found[source] = {"objective": objective, "round": t}
         old = b["best"].get(k)
@@ -113,7 +98,7 @@ class Book:
         moved = set()
         for p in self.problems():
             b = self.get(p)
-            for k, found in b.get("found", {}).items():
+            for k, found in b["found"].items():
                 if any(x in found for x in sources):
                     for x in sources:
                         found.pop(x, None)
@@ -127,135 +112,60 @@ class Book:
         return moved
 
     def note_reference(self, job, rows, t):
-        """The runs of a finished reference job, once. A run the solver failed counts towards FAILED_TRIES of its stage
-        (short, long, extend); runs lost with their job count once per instance towards LOST_TRIES."""
-        touched, lost = set(), set()
+        """The rows of a finished reference job, once: each is a long run on an instance with a solver seed."""
+        touched = set()
         for r in rows:
-            b = self.get(r["problem"])
-            if b is None or job in b["jobs"] or r.get("pool_key") not in dict(self.instances(r["problem"])) \
-                    or r.get("seed", self.seed(r["problem"], r["pool_key"])) != self.seed(r["problem"], r["pool_key"]):   # a replay
+            b, k = self.get(r["problem"]), r["key"]
+            if b is None or job in b["jobs"] or k not in self.instances(r["problem"]):
                 continue
             touched.add(r["problem"])
-            k = r["pool_key"]
+            run = f"{k}#{r['seed']}"
+            b["tries"][run] = b["tries"].get(run, 0) + 1
             if r.get("status") != "ok":
-                f = b.setdefault("failed", {}).setdefault(k, {})
-                if r.get("status") == "failed":           # the solver's or the generator's fault
-                    stage = r.get("stage", r["kind"])
-                    f[stage] = f.get(stage, 0) + 1
-                elif (r["problem"], k) not in lost:
-                    lost.add((r["problem"], k))
-                    f["lost"] = f.get("lost", 0) + 1
                 continue
-            b["hashes"][k] = r["instance_hash"]
-            if r.get("bound"):                           # a lower bound: shown, never the best known
-                b.setdefault("bounds", {})[k] = r["objective"]
-                b["long"].setdefault(k, {"objective": math.inf, "runs": []})
-                b["long"][k]["runs"].append({"seconds": r["seconds"], "solver_seed": r["solver_seed"], "objective": None, "objective50": None})
-                continue
-            if r["kind"] == "short":
-                b["short"][k] = r["objective"]
-            else:
-                b["long"].setdefault(k, {"objective": math.inf, "runs": []})
-                b["long"][k]["runs"].append({x: r[x] for x in ("seconds", "solver_seed", "objective", "objective50")})
-                b["long"][k]["objective"] = min(b["long"][k]["objective"], r["objective"])
-            self._better(b, k, r["objective"], "reference" if r["kind"] == "long" else "short", t)
+            b["runs"][run], b["hashes"][k] = r["objective"], r["instance_hash"]
+            if r.get("objective_short") is not None:
+                b["short"].setdefault(k, {})[str(r["seed"])] = r["objective_short"]
+            self._better(b, k, r["objective"], SOLVER, t)
         for p in touched:
             self.get(p)["jobs"].append(job)
             self.save(p)
         return touched
 
     def note_runs(self, rows):
-        """Runs of algorithms on pool instances (rows with problem, pool_key, status, objective, algorithm, round):
-        better solutions raise the bar. Returns the problems whose best known moved."""
-        with self.lock:
-            return self._note_runs(rows)
-
-    def _note_runs(self, rows):
+        """Runs of algorithms (rows with problem, key, status, objective, algorithm, round): better solutions raise the bar.
+        Returns the problems whose best known moved."""
         moved = set()
-        for r in rows:
-            b = self.get(r["problem"]) if r.get("pool_key") else None
-            if b is not None and r.get("instance_hash") and b["hashes"].get(r["pool_key"], r["instance_hash"]) != r["instance_hash"]:
-                log.warning("%s %s: the instance differs from the reference's; not taken as best", r["problem"], r["pool_key"])
-                continue
-            if b is not None and r["status"] == "ok" and self._better(b, r["pool_key"], r["objective"], r["algorithm"], r["round"]):
-                moved.add(r["problem"])
-        for p in moved:
-            self.save(p)
+        with self.lock:
+            for r in rows:
+                b = self.get(r["problem"])
+                if b is None or r["status"] != "ok":
+                    continue
+                if b["hashes"].setdefault(r["key"], r["instance_hash"]) != r["instance_hash"]:
+                    log.warning("%s %s: the instance differs from the one known; not taken as best", r["problem"], r["key"])
+                elif self._better(b, r["key"], r["objective"], r["algorithm"], r["round"]):
+                    moved.add(r["problem"])
+            for p in moved:
+                self.save(p)
         return moved
 
     def best(self, p, k):
-        b = self.get(p)
-        x = b and b["best"].get(k)
+        x = (self.get(p) or {"best": {}})["best"].get(k)
         return x["objective"] if x else None
 
-    def best_by_hash(self):
-        """{instance_hash: best known objective} over all problems, for the dashboard."""
-        out = {}
-        for p in self.problems():
-            b = self.get(p)
-            for k, h in b["hashes"].items():
-                if k in b["best"]:
-                    out[h] = min(out.get(h, math.inf), b["best"][k]["objective"])
-        return out
+    def solver_short(self, p):
+        """The mean regret, on the score instances, of the problem's own solver at the algorithms' time limit; None until known."""
+        b = self.get(p)
+        got = [regret(x, self.best(p, k)) for k, runs in b["short"].items() if k.startswith("score/") for x in runs.values()]
+        return sum(got) / len(got) if got else None
 
     # ---------- what is still to run ----------
-    def given_up(self, p, k, cfg, stage):
-        """Whether the runs of a stage on an instance are no longer asked for."""
-        f, c = self.get(p).get("failed", {}).get(k, {}), cfg["references"]
-        most = {"short": FAILED_TRIES, "long": FAILED_TRIES * c["seeds"], "extend": FAILED_TRIES * c["extend_seeds"]}[stage]
-        return f.get("lost", 0) >= LOST_TRIES or f.get(stage, 0) >= most
-
-    def pending(self, p, cfg, has_solver):
-        """The runs a problem still needs: the short run (where it has a solver of its own), the first long runs, and
-        longer ones for instances whose runs were still improving."""
-        b, c, tasks = self.get(p), cfg["references"], []
-        for k, seed in self.instances(p):
-            base = {"key": f"{p}|{k}", "problem": p, "pool_key": k, "seed": seed}
-            if has_solver and k not in b["short"] and not self.given_up(p, k, cfg, "short"):
-                tasks.append(base | {"kind": "short", "stage": "short", "seconds": None, "solver_seed": 0})
-            runs = b["long"].get(k, {}).get("runs", [])
-            if not runs:
-                if not self.given_up(p, k, cfg, "long"):
-                    tasks += [base | {"kind": "long", "stage": "long", "seconds": 60 * c["minutes"], "solver_seed": i} for i in range(c["seeds"])]
-            elif max(r["seconds"] for r in runs) < 60 * c["extend_minutes"] and not self.given_up(p, k, cfg, "extend") \
-                    and any(r["objective"] is not None and improving(r, c["improving"]) for r in runs):
-                tasks += [base | {"kind": "long", "stage": "extend", "seconds": 60 * c["extend_minutes"], "solver_seed": 100 + i}
-                          for i in range(c["extend_seeds"])]
-        return tasks
-
-    def complete(self, p):
-        """Whether every instance has a long reference."""
+    def pending(self, p):
+        """The long runs a problem still needs."""
         b = self.get(p)
-        return all(k in b["long"] for k, _ in self.instances(p))
-
-    # ---------- checks ----------
-    def interval(self, p, cfg, has_solver=True):
-        """The interval check, once every instance has its short run and a long run or has been given up; None until then
-        and for a problem without a solver of its own. It needs both on at least half of the instances."""
-        b, c = self.get(p), cfg["references"]
-        if not has_solver:
-            return None
-        keys = [k for k, _ in self.instances(p)]
-        done = [k for k in keys if k in b["short"] and isinstance(b["long"].get(k, {}).get("objective"), (int, float))
-                and math.isfinite(b["long"][k]["objective"])]
-        if any(k not in done and not (self.given_up(p, k, cfg, "short") if k not in b["short"] else self.given_up(p, k, cfg, "long"))
-               for k in keys):
-            return None
-        if len(done) < len(keys) / 2:
-            b["checks"]["interval"] = {"gain": None, "passed": False,
-                                       "reason": f"your solver gave no result on {len(keys) - len(done)} of the {len(keys)} instances"}
-            self.save(p)
-            return b["checks"]["interval"]
-        gain = sum((b["short"][k] - b["long"][k]["objective"]) / max(abs(b["long"][k]["objective"]), 1e-12) for k in done) / len(done)
-        if gain < c["least_gain"]:
-            verdict = f"the solver gains {gain:.2%} from {c['minutes']} minutes over the algorithms' time: it must gain at least {c['least_gain']:.1%}, or the reference is no more than a quick answer"
-        elif gain > c["short_within"]:
-            verdict = f"with the algorithms' time the solver stays {gain:.1%} behind its long runs: at most {c['short_within']:.0%}, or the gap is about time rather than method"
-        else:
-            verdict = ""
-        b["checks"]["interval"] = {"gain": gain, "passed": not verdict, "reason": verdict}
-        self.save(p)
-        return b["checks"]["interval"]
+        return [{"problem": p, "algorithm": SOLVER, "key": k, "seconds": b["long"]["seconds"], "seed": i}
+                for k in self.instances(p) for i in range(b["long"]["seeds"])
+                if f"{k}#{i}" not in b["runs"] and b["tries"].get(f"{k}#{i}", 0) < TRIES]
 
 
 class Background:
@@ -273,17 +183,19 @@ class Background:
 
     def limit(self, tasks, cores):
         waves = -(-len(tasks) // cores)
-        return waves * (max(t["seconds"] or 60 for t in tasks) + 60) + 300
+        return waves * (max(t["seconds"] for t in tasks) + 60) + 300
 
-    def submit(self, p, problem_bundle, tasks, job):
-        """Starts a job for one problem unless one is running for it."""
+    def submit(self, p, problem, tasks, seeds, job):
+        """Starts a job for one problem unless one is running for it. problem: its bundle, with its solver; seeds: {key: seed}
+        of its instances."""
         with self.lock:
             if not tasks or p in self.running:
                 return False
             self.running.add(p)
         cores = min(self.cfg["references"]["cores"], len(tasks))
         limit = self.limit(tasks, cores)
-        bundle = {"mode": "reference", "problems": {p: problem_bundle}, "tasks": tasks, "deadline_s": limit}
+        bundle = {"mode": "play", "problems": {p: {k: problem[k] for k in ("code", "type")}}, "runs": tasks, "deadline_s": limit,
+                  "algorithms": {SOLVER: {"code": problem["solver"], "solver": True}}, "instances": {p: seeds}}
 
         def work():
             try:
@@ -342,45 +254,3 @@ class Background:
     def wait(self, timeout=None):
         for th in self.threads:
             th.join(timeout)
-
-
-def regret(objective, best, status="ok"):
-    """clip((f - best) / |best|, 0, 1); a failed run, or one with no best known yet, counts as 1."""
-    if status != "ok" or best is None or objective is None:
-        return 1.0
-    return min(1.0, max(0.0, (objective - best) / max(abs(best), 1e-12)))
-
-
-def with_regret(book, rows):
-    """Runs on pool instances, each with its regret against the best known of its instance."""
-    return [r | {"regret": regret(r.get("objective"), book.best(r["problem"], r["pool_key"]), r["status"])
-                 if r["status"] in ("ok", "failed") else None} for r in rows]
-
-
-def headroom(book, p, rows, cfg):
-    """The headroom check of a new problem: the strongest of the algorithms that ran on it before its admission (the older
-    algorithms of its type, or the type's simple method) must stay at least `headroom` in mean regret from the best known.
-    A necessary condition only: how hard a problem is shows in the regret of the first answer written for it. In a type
-    whose reference is a lower bound (PK.OBPP) the room is measured to the bound, the only use of it."""
-    bounds = (book.get(p) or {}).get("bounds", {})
-    if bounds:                                               # a type whose reference is a lower bound: room is measured to it
-        rows = [r | {"regret": regret(r.get("objective"), min(x for x in (book.best(p, r["pool_key"]), bounds.get(r["pool_key"]))
-                                                               if x is not None), r["status"])}
-                for r in rows if r["problem"] == p and r["status"] in ("ok", "failed") and r["pool_key"] in bounds]
-    else:
-        rows = [r for r in with_regret(book, rows) if r["problem"] == p and r["regret"] is not None]
-    by_alg = {}
-    for r in rows:
-        by_alg.setdefault(r["algorithm"], []).append(r["regret"])
-    if not by_alg:
-        return None
-    means = {a: sum(v) / len(v) for a, v in by_alg.items()}
-    strongest = min(means, key=means.get)
-    h = cfg["references"]["headroom"]
-    out = {"strongest": strongest, "headroom": means[strongest], "passed": means[strongest] >= h,
-           "reason": "" if means[strongest] >= h else
-           f"{strongest} already comes within {means[strongest]:.2%} of the best known on average: a new problem must leave at least {h:.0%}"}
-    b = book.get(p)
-    b["checks"]["headroom"] = out
-    book.save(p)
-    return out

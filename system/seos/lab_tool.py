@@ -13,11 +13,10 @@ import time
 
 TRIAL = {
     "name": "trial",
-    "description": "Test drafts on the cluster before you submit them. Each entry plays the opponents of its type in "
-                   "inbox/opponents/<type>/ (or those you name). An algorithm plays on the problems' fixed trial instances, "
-                   "the same each time; a problem is made afresh and plays with a reference from its solver, and you see the "
-                   "previews of its checks of admission; a draft that defines a new type plays its own simple.py. Returns the "
-                   "regret of each run against the best known, run times and errors. Takes about 1 to 3 minutes.",
+    "description": "Test drafts on the cluster before you submit them. An algorithm runs on the fixed trial instances of the "
+                   "problems of its type, the same each time, and gets its score under each problem's metric and its regret. A "
+                   "problem is made afresh and played by the strongest algorithms of its type and by its own solver.py; a draft "
+                   "that defines a new type is played by its simple.py. Also returns run times and errors. Takes about 1 to 3 minutes.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -25,8 +24,7 @@ TRIAL = {
                         "description": "folder names under outbox/ (card.yaml and the code must exist), or full IDs from "
                                        "your own library, e.g. to compare a draft with its parent"},
             "opponents": {"type": "array", "items": {"type": "string"},
-                          "description": "optional: full IDs of entries of the other side; default: those in inbox/opponents/<type>/, "
-                                         "or else the latest of that type"}},
+                          "description": "optional: full IDs of entries of the other side to play instead"}},
         "required": ["entries"]}}
 BENCH = {
     "name": "bench",

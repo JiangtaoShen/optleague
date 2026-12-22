@@ -9,7 +9,7 @@ from . import ids
 from .files import now, write, write_yaml
 from .modules import pack
 
-SOLVER = "solver.py"            # the problem side's own solution, in types it defined; never shown to the other side
+SOLVER = "solver.py"            # the problem's own solver, for the long references; never shown to the other side
 CODE_FILE = {"problem": "generator.py", "algorithm": "algorithm.py"}
 PREFIX = {"problem": "PRB", "algorithm": "ALG"}
 SIDES = ("problem", "algorithm")
@@ -70,8 +70,6 @@ class Library:
         entry_id = ids.make_id(PREFIX[self.side], meta["class"], n)
         card = {"id": entry_id, "name": meta["name"], "class": meta["class"], "status": "active",
                 "summary": meta["summary"]}
-        if self.side == "problem":
-            card["tier"] = meta["tier"]
         card |= {"mode": mode, "parent": parent, "round": rnd, "created": now(),
                  "hash": code_hash(pack(code, modules["code"]), pack(solver, modules["solver"]) if solver else None),
                  "checks": checks, "evidence": {}}
@@ -119,8 +117,8 @@ class Library:
                 other = [c for c in cards if c not in live]
                 shown, rest = live + other, ""
                 if len(shown) > INDEX_ROWS:
-                    played = [c for c in live if c["evidence"]]
-                    strongest = sorted(played, key=lambda c: c["evidence"]["mean_regret"], reverse=self.side == "problem")[:INDEX_ROWS // 2]
+                    played = [c for c in live if c["evidence"].get("score") is not None]
+                    strongest = sorted(played, key=lambda c: c["evidence"]["score"], reverse=self.side == "problem")[:INDEX_ROWS // 2]
                     newest = [c for c in live if c not in strongest][-(INDEX_ROWS - len(strongest)):]
                     shown = [c for c in cards if c in strongest or c in newest]
                     rest = (f"The {len(strongest)} strongest and the {len(newest)} newest active entries. "
@@ -134,9 +132,9 @@ class Library:
 
     @staticmethod
     def _table(cards):
-        rows = ["| id | status | mean regret | runs | summary |", "|---|---|---|---|---|"]
-        rows += [f"| [{c['id']}]({c['id']}/README.md) | {c['status']} | {c['evidence'].get('mean_regret', '-')} "
-                 f"| {c['evidence'].get('runs', 0)} | {c['summary']} |" for c in cards]
+        rows = ["| id | status | score | regret | summary |", "|---|---|---|---|---|"]
+        rows += [f"| [{c['id']}]({c['id']}/README.md) | {c['status']} | {c['evidence'].get('score', '-')} "
+                 f"| {c['evidence'].get('regret', '-')} | {c['summary']} |" for c in cards]
         return "\n".join(rows) + "\n"
 
     def export(self, entry_id, dest):

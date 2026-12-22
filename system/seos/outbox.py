@@ -8,8 +8,7 @@ import re
 import yaml
 
 from . import ids, lint, modules
-from .classes import REGISTRY
-from .files import read_json, write
+from .files import english, read_json, write
 from .governance import text
 from .library import CODE_FILE, SOLVER
 
@@ -22,7 +21,7 @@ def read_draft(side, d, lib=None, parent=None, readme=True):
     import from the side's kb/ as it is now."""
     card, files = lint.read_card(d / "card.yaml"), {CODE_FILE[side]: (d / CODE_FILE[side]).read_text(encoding="utf-8")}
     kb, inherited = pathlib.Path(d).parent.parent / "kb", None
-    if side == "problem" and isinstance(card, dict) and str(card.get("class")) not in REGISTRY:
+    if side == "problem" and isinstance(card, dict):
         wanted = (SOLVER, *TYPE_FILES) if "type" in card else (SOLVER,)
         files |= {f: (d / f).read_text(encoding="utf-8") for f in wanted if (d / f).exists()}
         if SOLVER not in files and "type" not in card and lib is not None:
@@ -35,38 +34,13 @@ def read_draft(side, d, lib=None, parent=None, readme=True):
         if part == "solver" and inherited:
             found["solver"] = inherited[1]
         elif files.get(f):
-            found[part], e = modules.resolve(files[f], kb, lint.ALLOWED_IMPORTS)
+            found[part], e = modules.resolve(files[f], kb, lint.ALLOWED_IMPORTS | (lint.OUTSIDE_SOLVERS if part == "solver" else set()))
             errors += [f"{f}: {x}" for x in e]
     errors += [f"kb/{m} has changed since the solver.py this entry inherits was accepted, and one entry holds one version of "
                f"a module: hand in solver.py again, or import another module" for m in found["code"]
                if m in found["solver"] and found["code"][m] != found["solver"][m]]
     return {"card": card, "files": files, "readme": (d / "README.md").read_text(encoding="utf-8") if readme else None,
             "modules": found, "module_errors": errors}
-
-
-def defined_here(drafts):
-    """{class: draft} of the drafts that define a problem type."""
-    return {x["card"]["class"]: x for x in drafts if isinstance(x["card"], dict) and "type" in x["card"]}
-
-
-def definer_of(x, defined, types):
-    """The draft that defines the type of problem x in this same round, if x is another problem of that type; else None."""
-    card = x["card"]
-    if not isinstance(card, dict) or "type" in card or str(card.get("class")) in types:
-        return None
-    return defined.get(str(card.get("class")))
-
-
-def with_type_of(x, definer):
-    """(the draft as it is entered, the draft as it is checked) for a problem of the type that `definer` defines in the same
-    round. Without a solver of its own it takes the definer's, as it would take the latest of the type in a later round. For
-    the checks it also carries the type, so that it is checked and tried as the definer is."""
-    if SOLVER not in x["files"] and SOLVER in definer["files"]:
-        x = x | {"files": x["files"] | {SOLVER: definer["files"][SOLVER]},
-                 "modules": (x.get("modules") or {}) | {"solver": (definer.get("modules") or {}).get("solver", {})}}
-    checked = x | {"card": x["card"] | {"type": definer["card"]["type"]},
-                   "files": {f: definer["files"][f] for f in TYPE_FILES if f in definer["files"]} | x["files"]}
-    return x, checked
 
 
 def read_roster(side, out, lib, limit):
@@ -114,7 +88,7 @@ def read_replies(out, requests):
 def read_message(out):
     """What a side wants the league to know."""
     p = out / "to_league.md"
-    return p.read_text(encoding="utf-8", errors="replace")[:4000] if p.is_file() else ""
+    return english(p.read_text(encoding="utf-8", errors="replace")[:4000]) if p.is_file() else ""
 
 
 def tidy(side, out, lib):

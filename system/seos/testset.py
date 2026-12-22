@@ -1,4 +1,4 @@
-"""E2 on a test set posed after the run (../paper/主张与实验.md, section 2): the problem agent of the last version poses
+"""E2 on a test set posed after the run: the problem agent of the last version poses
 problems of old types and of new ones; those that pass the checks are frozen, with the run's libraries at that version, into
 a library of their own; then the algorithm agents of several versions design for them (E2), and each version's library is
 scored on them as it stands (no agent).
@@ -16,7 +16,6 @@ import shutil
 
 from . import export, ids, lint
 from .catalogue import Catalogue
-from .classes import REGISTRY
 from .evaluation import RUN_FIELDS, Evaluation, answered, parse_agent, read_json, write_csv
 from .files import empty_dir, write
 from .library import CODE_FILE, SIDES, Library, code_hash
@@ -24,7 +23,7 @@ from .loop import draft_bundle, entry_bundle
 
 log = logging.getLogger("seos")
 FROZEN = "frozen"
-SET_FIELDS = ["tier", "problem", "class", "round", "task", "type_born", "mean_regret"]
+SET_FIELDS = ["tier", "problem", "class", "round", "task", "type_born"]
 
 
 def old_task(task, cls, title, minutes):
@@ -88,7 +87,7 @@ class TestSet(Evaluation):
         folder = self.export(agent, "problem")
         _, types = self.at(version)
         tasks = self.tasks(types)
-        existing = sorted(set(REGISTRY) | set(types.own))
+        existing = sorted(types.own)
         todo = [t for t in tasks if not answered(self.task_dir(agent, t["id"]))]
         self.calls([lambda t=t: self._pose_one(folder, self.task_dir(agent, t["id"]), t, types, existing) for t in todo])
         self._check_posed(agent, folder, tasks)
@@ -148,9 +147,9 @@ class TestSet(Evaluation):
             readme = d / "space/outbox/problem/README.md"
             ready[d] = (x | {"readme": readme.read_text(encoding="utf-8") if readme.exists() else ""}, ty)
         if ready:
-            bundles = {d: draft_bundle("problem", x, ty, self.reference_time) for d, (x, ty) in ready.items()}
-            res = self.job("posec", {"mode": "check", "seeds": self.seeds[:2],
-                                     "entries": [{"key": str(n), "side": "problem"} | b for n, b in enumerate(bundles.values())]})
+            bundles = {d: draft_bundle("problem", x, ty) for d, (x, ty) in ready.items()}
+            res = self.job("posec", {"mode": "check",
+                                     "entries": [{"key": str(n), "side": "problem", "seeds": self.seeds} | b for n, b in enumerate(bundles.values())]})
             checks = res["checks"] if res else {}
             for n, (d, (x, _)) in enumerate(ready.items()):
                 check = checks.get(str(n), {"status": "failed", "error": "the check job broke down"})
@@ -197,7 +196,7 @@ class TestSet(Evaluation):
             pid = lib["problem"].add(card, files[CODE_FILE["problem"]], x["readme"], rnd, "create", None, x["checks"],
                                      files.get("solver.py"), x.get("modules"))
             rows.append({"tier": t["group"], "problem": pid, "class": cls, "round": rnd, "task": t["id"],
-                         "type_born": born.get(cls, 0 if cls not in types.own else rnd), "mean_regret": ""})
+                         "type_born": born.get(cls, rnd)})
         for s in SIDES:
             lib[s].rebuild_index()
         write_csv(self.posed / "test_set.csv", SET_FIELDS, rows)
@@ -211,22 +210,24 @@ class TestSet(Evaluation):
         self.kind("lib")
         final, types = self.at(self.final)
         fixed = self.problem_set(None, None)
-        problems, algorithms, pairs = {}, {}, []
+        problems, algorithms, pairs, of = {}, {}, [], {}           # of: whose an algorithm is
         for p in fixed:
             pid, cls = p["problem"], p["class"]
-            problems[pid] = entry_bundle(final["problem"], types, pid, self.reference_time)
+            problems[pid] = entry_bundle(final["problem"], types, pid)
             first = self.first(final["algorithm"], cls)
-            algorithms[first] = entry_bundle(final["algorithm"], types, first, self.reference_time)
-            pairs.append(["first", pid, first])
+            algorithms[first] = entry_bundle(final["algorithm"], types, first)
+            pairs.append((pid, first))
+            of[first] = "first"
             for v in versions:
                 lib = self.at(parse_agent(v)[0])[0]["algorithm"]
                 i = self.newest(lib, cls)
                 if i:
-                    algorithms[f"{v}/{i}"] = entry_bundle(lib, types, i, self.reference_time)
-                    pairs.append([v, pid, f"{v}/{i}"])
-        rows = self.match("lib", problems, algorithms, pairs, self.seeds)
+                    algorithms[f"{v}/{i}"] = entry_bundle(lib, types, i)
+                    pairs.append((pid, f"{v}/{i}"))
+                    of[f"{v}/{i}"] = v
+        rows = self.match("lib", problems, algorithms, list(dict.fromkeys(pairs)), self.seeds)
         tier = {p["problem"]: p["tier"] for p in fixed}
         write_csv(self.dir / "library.csv", ["version", "tier", "problem", "class", "algorithm", *RUN_FIELDS],
-                  [{"version": r["evaluation"], "tier": tier[r["problem"]], "class": ids.class_of(r["problem"]),
+                  [{"version": of[r["algorithm"]], "tier": tier[r["problem"]], "class": ids.class_of(r["problem"]),
                     "algorithm": r["algorithm"].split("/")[-1]} | r for r in rows])
         log.info("library scores: %d runs", len(rows))

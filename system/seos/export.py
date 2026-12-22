@@ -2,14 +2,14 @@
 
 <folder>/
   prompt.md               its role, from the run's frozen setup/prompts/ at that version
-  library/ archive/ kb/   its side's library, append-only archive and own space at that version, its skills in kb/skills/
-  types/                  the statements of the types, as its inbox showed them in the league
+  library/ kb/            its side's library and own space at that version, its skills in kb/skills/
+  types/                  the statement and the rules of every type
   agent.yaml              where it comes from (run, version, commit, round, running hours), its model, effort and prices,
                           and the parts of its memory it was exported without
 
-Its memory has four parts (../paper/系统表述.md): library/ (L), kb/skills/ (Σ, the skills), the rest of kb/ (K, notes and
-code modules) and archive/ (H). An export can leave out any of them, for the ablations of E7; what is left out is an empty
-folder, and the context of a call does not mention it. Without its library a problem side also has no types of its own.
+Its memory has three parts: library/, kb/skills/ (the skills) and the rest of kb/ (notes and code modules). An export can
+leave out any of them, for the ablations of E7; what is left out is an empty folder, and the context of a call does not
+mention it.
 
 A call works in a workspace of its own: a copy of kb/, an inbox with the task's material, an empty outbox. It reads the
 rest where it lies, so the folder stays as it was exported and every task starts from the same agent.
@@ -30,8 +30,8 @@ from .store import Store
 from .tasks import OWN_TYPES, SOLVE
 
 ROLE = {"problem": "problem_generator", "algorithm": "algorithm_generator"}
-OWN = ("library", "archive", "kb")
-PARTS = ("library", "skills", "notes", "archive")       # L, Σ, K, H
+OWN = ("library", "kb")
+PARTS = ("library", "skills", "notes")
 
 
 def export(run, version, side, dest, without=()):
@@ -56,7 +56,7 @@ def export(run, version, side, dest, without=()):
                 if p.name != "skills":
                     shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
         shutil.copy(at / "system/setup/prompts" / f"{ROLE[side]}.md", dest / "prompt.md")
-        Catalogue(at / "problem_side/library").export(dest / "types", own=side == "algorithm")
+        Catalogue(at / "problem_side/library").export(dest / "types")
         cfg = yaml.safe_load((at / "system/setup/config.yaml").read_text(encoding="utf-8"))
         state = json.loads((at / "system/state.json").read_text(encoding="utf-8"))
     write_yaml(dest / "agent.yaml", {"run": store.path.name, "version": version, "commit": commit, "side": side, "role": ROLE[side],
@@ -86,23 +86,18 @@ def context(folder, side, new_types=True, without=()):
     folder = pathlib.Path(folder).resolve().as_posix()
     if side == "problem":
         write_out = f"""outbox/problem/ with
-  card.yaml     name (3-40 characters: a-z 0-9 -), class (the type code), summary (one line, at most 60 characters),
-                tier (fast | standard | extended = 0.1x, 1x, 10x the standard time limit; extended not in a type of your own)
+  card.yaml     name (3-40 characters: a-z 0-9 -), class (the type code), summary (one line, at most 60 characters)
   README.md     the idea, why it is hard, its limits
   generator.py  generate(seed) -> instance
-  solver.py     in a type you defined, your best solver for it; without one, your last one of the type is used
-{OWN_TYPES.replace("inbox/types.csv", "types/ and your library") if new_types else ""}"""
-        types = f"{folder}/types/: the statements of the types the league started with" + \
-            ("" if "library" in without else "; the types you defined are in your library")
+  solver.py     your best solver for it, which runs long to give the reference; without one, your last one of the type is used
+{OWN_TYPES if new_types else ""}"""
     else:
         write_out = f"""outbox/algorithm/ with
   card.yaml     name (3-40 characters: a-z 0-9 -), class (the type code), summary (one line, at most 60 characters)
   README.md     the idea, what it works well on, its weaknesses
   {CODE_FILE[side]}
 {SOLVE}"""
-        types = f"{folder}/types/: the statements of the types as they were when you left the league"
-    kept = [line for part, line in (("library", "- library/: your library (index.md by type; all.md beside each index lists every entry)"),
-                                    ("archive", "- archive/<type>.md: what you recorded after each match in that type")) if part not in without]
+    kept = [line for part, line in (("library", "- library/: your library (index.md by type; all.md beside each index lists every entry)"),) if part not in without]
     kb = {(): "kb/ here is a copy of your own space: use it, and change it if that helps this task; entries may import its modules as\n"
               "before, and your skills in kb/skills/ are there to be called up as before.",
           ("skills",): "kb/ here is a copy of your own space: use it, and change it if that helps this task; entries may import its\n"
@@ -111,8 +106,8 @@ def context(folder, side, new_types=True, without=()):
           ("notes", "skills"): "kb/ here is yours to use for this task."}[tuple(p for p in ("notes", "skills") if p in without)]
     return f"""# On your own
 You are called on your own, outside the league, for one task: there is no match, no other side and no trial tool this time.
-{"What you built up in the league is in" if len(kept) == 2 else "What is there of the league is in"} {folder}/, to read:
-{chr(10).join(kept + ["- " + types])}
+What there is of your time in the league is in {folder}/, to read:
+{chr(10).join([*kept, "- types/: the statement and the rules of every type, as they were when you left the league"])}
 {kb} inbox/ holds the material of the task. At the time limit you are stopped from outside and what is saved counts.
 
 ## What you write

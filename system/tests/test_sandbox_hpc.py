@@ -29,21 +29,21 @@ def generate(seed):
 def test_nothing_outside_is_reachable():
     code = PROBE.format(home=os.path.expanduser("~"))
     with pytest.raises(host.RunError) as e:
-        host.generate(code, "RT.TSP", 1)
+        host.generate(code, 1)
     assert "FOUND[]" in str(e.value), str(e.value)
 
 
 def test_rules_of_an_agent_are_confined_too():
     code = PROBE.format(home=os.path.expanduser("~")).replace("def generate(seed)", "def check_instance(instance)")
     with pytest.raises(host.RunError) as e:
-        host.generate("def generate(seed):\n    return {'a': 1}", "XX.TEST", 1, {"rules": code, "seconds": 5, "objective": "minimize"})
+        host.generate("def generate(seed):\n    return {'a': 1}", 1, host.Type({"rules": code, "seconds": 5, "objective": "minimize"}))
     assert "FOUND[]" in str(e.value)
 
 
 def test_memory_is_limited():
     code = "import numpy as np\ndef generate(seed):\n    return np.ones(10**9).sum()"
     with pytest.raises(host.RunError) as e:
-        host.generate(code, "RT.TSP", 1)
+        host.generate(code, 1)
     assert "MemoryError" in str(e.value) or "allocate" in str(e.value), str(e.value)
 
 
@@ -51,7 +51,7 @@ def test_numba_works_inside():
     code = ("import numba\n@numba.njit\ndef g(n):\n    s = 0\n    for i in range(n): s += i\n    return s\n"
             "def generate(seed):\n    assert g(10) == 45\n"
             "    return {'coords': [[float(i), float(i * i)] for i in range(10)]}")
-    assert len(host.generate(code, "RT.TSP", 1)["coords"]) == 10
+    assert len(host.generate(code, 1)["coords"]) == 10
 
 
 def test_one_process_on_one_core():
@@ -63,24 +63,41 @@ def test_one_process_on_one_core():
             "        try: act(); found.append(name)\n        except OSError as e: found.append(e.errno)\n"
             "    raise SystemError('FOUND' + str(found))")
     with pytest.raises(host.RunError) as e:
-        host.generate(code, "RT.TSP", 1)
+        host.generate(code, 1)
     assert "FOUND['thread', 1, 1, 1]" in str(e.value), str(e.value)
 
 
 def test_nothing_survives_a_run():
-    host.generate("def generate(seed):\n    return {'coords': [[float(i), float(i * i)] for i in range(10)]}", "RT.TSP", 1)
+    host.generate("def generate(seed):\n    return {'coords': [[float(i), float(i * i)] for i in range(10)]}", 1)
     assert not os.popen("pgrep -u $USER -f /work/entry.py").read().split()
 
 
-def test_reference_solvers_are_hidden():
-    code = ("import os\ndef generate(seed):\n"
-            "    files = [os.path.join(d, f) for d, _, names in os.walk('/env/lib') for f in names]\n"
-            "    assert len(files) > 1000\n"
-            "    raise SystemError('FOUND' + str([f for f in files if os.path.isfile(f) and os.path.getsize(f) and\n"
-            "                                     any(x in f.split('site-packages')[-1].lower() for x in ('/elkai', '/_elkai', '/pyvrp'))]))")
+LIST = ("import os\n%s\n"
+        "    files = [os.path.join(d, f) for d, _, names in os.walk('/env/lib') for f in names]\n"
+        "    assert len(files) > 1000\n"
+        "    raise SystemError('FOUND' + str(sorted({x for f in files for x in ('/elkai', '/pyvrp') if x in f.split('site-packages')[-1].lower()\n"
+        "                                            and os.path.isfile(f) and os.path.getsize(f)})))")
+
+
+def test_outside_solvers_are_there_for_a_solver_only():
+    typ = host.Type({"rules": "def check_instance(i): pass\ndef evaluate(i, s): return 1.0", "seconds": 5, "objective": "minimize"})
     with pytest.raises(host.RunError) as e:
-        host.generate(code, "RT.TSP", 1)
+        host.generate(LIST % "def generate(seed):", 1)
     assert "FOUND[]" in str(e.value), str(e.value)
+    for solver, found in ((False, "FOUND[]"), (True, "FOUND['/elkai', '/pyvrp']")):
+        with pytest.raises(host.RunError) as e:
+            host.play(LIST % "def solve(i, b, s, report):", typ, {"n": 1}, 20, 1, solver=solver)
+        assert found in str(e.value), str(e.value)
+
+
+def test_the_first_types_solve_inside():
+    import pathlib
+    import yaml
+    for d in (pathlib.Path(__file__).parents[1] / "seeds/types").iterdir():
+        f = {p.name: p.read_text() for p in d.iterdir()}
+        typ = host.Type({"rules": f["rules.py"], "seconds": 5, "objective": yaml.safe_load(f["card.yaml"])["type"]["objective"]})
+        inst = host.generate(f["generator.py"], 1, typ)
+        assert host.play(f["solver.py"], typ, inst, 5, 1, solver=True)["objective"] < host.play(f["simple.py"], typ, inst, 5, 1)["objective"]
 
 
 def test_self_test_passes_here():
@@ -94,7 +111,7 @@ def test_own_modules_are_importable_but_not_writable():
     tool = "import os\ndef probe():\n    try:\n        open(__file__, 'a').close()\n        return 'writable'\n    except OSError:\n        return 'read-only'\n"
     code = pack("from tools import probe\ndef generate(seed):\n    raise SystemError('STATE' + probe.probe())\n", {"tools/probe.py": tool})
     with pytest.raises(host.RunError) as e:
-        host.generate(code, "RT.TSP", 1)
+        host.generate(code, 1)
     assert "STATEread-only" in str(e.value), str(e.value)
 
 

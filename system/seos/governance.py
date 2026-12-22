@@ -1,13 +1,15 @@
 """What the Meta-Agent decides in outbox/plan.json, checked and brought into the form the round uses.
 
 Code does not judge the choices, only that the plan is complete and within the rules. A plan that is not is sent back once
-with what is wrong; if it is still wrong, what can be used of it is used, and the rest comes from the last plan.
+with what is wrong; if it is still wrong, what can be used of it is used, and the last plan fills in its types.
 """
 import json
 
+from .files import foreign
 from .library import SIDES
+from .table import OVER, TIMES
 
-STATES = ("open", "plateau", "closed")
+NEW = "new"                     # in "types": a type the problem side is to define
 
 
 def items(answer, key):
@@ -15,149 +17,107 @@ def items(answer, key):
 
 
 def text(value, limit):
-    return " ".join(value.split())[:limit] if isinstance(value, str) else ""
+    """One line; nothing of a text that is not in English."""
+    return " ".join(value.split())[:limit] if isinstance(value, str) and not foreign(value) else ""
 
 
 def short(x):
-    return json.dumps(x, ensure_ascii=False)[:120]
+    return json.dumps(x)[:120]
 
 
-def _states(answer, league, errors):
-    """The valid state changes, and the states after them."""
-    states, changes = dict(league["states"]), []
-    given = answer.get("states", "missing")
-    if not isinstance(given, list):
-        errors.append('"states" must be a list of {"type", "to", "evidence"}, empty if nothing changes')
-        return states, changes
+def number(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def may_open(league, cfg):
+    """Whether a new type may be defined: every open type has had enough iterations."""
+    return cfg.get("new_types", True) and all(n >= cfg["governance"]["iterations"] for n in league["types"].values())
+
+
+def _types(answer, league, cfg, last, errors):
+    """The types of the round, NEW among them if there is one, with the reasons."""
+    allowed = [*league["types"], *([NEW] if may_open(league, cfg) else [])]
+    want, given = min(cfg["governance"]["types"], len(allowed)), answer.get("types")
+    if not isinstance(given, list) or not all(isinstance(x, dict) and isinstance(x.get("type"), str) for x in given):
+        errors.append('"types" must be a list of {"type", "reason"}')
+        given = []
+    named = [x["type"] for x in given]
+    if len(set(named)) != want or len(named) != want:
+        errors.append(f'"types" must name {want} different types, it names {", ".join(named) or "none"}')
     for x in given:
-        if not (isinstance(x, dict) and isinstance(x.get("type"), str) and x["type"] in states and x.get("to") in STATES):
-            errors.append(f'"states": {short(x)} needs a known type and "to" among {", ".join(STATES)}')
-        elif not text(x.get("evidence"), 800):
-            errors.append(f'"states": the change of {x["type"]} to {x["to"]} needs evidence from the dashboard')
-        elif league["states"][x["type"]] == "closed":
-            errors.append(f'"states": {x["type"]} is closed; a closed type does not open again')
-        elif x["to"] != states[x["type"]]:
-            states[x["type"]] = x["to"]
-            changes.append({"type": x["type"], "from": league["states"][x["type"]], "to": x["to"], "evidence": text(x["evidence"], 800)})
-    return states, changes
+        if x["type"] == NEW and NEW not in allowed:
+            errors.append(f'"types": no new type yet: {behind(league, cfg)}')
+        elif x["type"] not in allowed:
+            errors.append(f'"types": {x["type"][:40]} is not an open type')
+        elif not text(x.get("reason"), 600):
+            errors.append(f'"types": give a reason for {x["type"]}')
+    chosen = list(dict.fromkeys(c for c in named if c in allowed))[:want]
+    chosen += [c for c in [*(last or {}).get("types", []), *league["types"]] if c in league["types"] and c not in chosen][:want - len(chosen)]
+    return list(dict.fromkeys(chosen)), {x["type"]: text(x.get("reason"), 600) for x in given if x["type"] in chosen}
 
 
-def _opponents(answer, league, types, g, errors):
-    """{type: {side: [ids]}} for these types, keeping only what may play."""
-    given = answer.get("opponents")
-    if not isinstance(given, dict):
-        errors.append('"opponents" must be an object with an entry for each focus type and the revisit type')
-        given = {}
-    out = {}
-    for c in types:
-        x = given.get(c)
-        if not isinstance(x, dict):
-            errors.append(f'"opponents": {c} is missing; give {{"problem": [...], "algorithm": [...]}}')
-            x = {}
-        out[c] = {}
-        for side in SIDES:
-            allowed, newest = league["entries"][side].get(c, []), league["newest"][side].get(c)
-            named = x.get(side) if isinstance(x.get(side), list) else []
-            good = list(dict.fromkeys(i for i in named if i in allowed))
-            if not allowed:                                  # nothing there yet, such as algorithms of a type just defined
-                out[c][side] = []
-                continue
-            if not named:
-                errors.append(f'"opponents" of {c}: the {side} side needs at least one entry')
-            bad = [str(i)[:60] for i in named if i not in allowed]
-            if bad:
-                errors.append(f'"opponents" of {c}, {side} side: {", ".join(bad)} are not playable entries of {c}')
-            if len(named) > g["max_opponents"]:
-                errors.append(f'"opponents" of {c}, {side} side: at most {g["max_opponents"]}, it names {len(named)}')
-            if named and set(allowed) - {newest} and all(i == newest for i in named):
-                errors.append(f'"opponents" of {c}, {side} side: name at least one older entry besides the newest, {newest}')
-            out[c][side] = good[:g["max_opponents"]]
-    return out
+def behind(league, cfg):
+    if not cfg.get("new_types", True):
+        return "this league has none"
+    need = cfg["governance"]["iterations"]
+    return f"every open type needs {need} iterations first; " + ", ".join(f"{c} has {n}" for c, n in league["types"].items() if n < need)
+
+
+def _metrics(answer, league, cfg, chosen, errors):
+    """The metrics set in this plan: [{"problem", "time", "scale", "over", "reason"}]."""
+    g, given = cfg["governance"], answer.get("metrics", [])
+    if not isinstance(given, list):
+        errors.append('"metrics" must be a list of {"problem", "time", "scale", "over", "reason"}')
+        given = []
+    now, out = {p: (c, m) for c, ps in league["problems"].items() for p, m in ps.items()}, {}
+    for x in given:
+        p = x.get("problem") if isinstance(x, dict) else None
+        if not isinstance(p, str) or p not in now:
+            errors.append(f'"metrics": {short(x)} names no problem that may play')
+        elif not number(x.get("time")) or x["time"] not in TIMES or not number(x.get("scale")) or not g["least_scale"] <= x["scale"] <= 1 \
+                or x.get("over") not in OVER:
+            errors.append(f'"metrics" of {p}: time must be one of {", ".join(f"{t:g}" for t in TIMES)}, scale a number from {g["least_scale"]} to 1, '
+                          f'over one of {", ".join(OVER)}')
+        elif not text(x.get("reason"), 600):
+            errors.append(f'"metrics" of {p}: give a reason from the data')
+        else:
+            out[p] = {"problem": p, "time": x["time"], "scale": x["scale"], "over": x["over"], "reason": text(x["reason"], 600)}
+    errors += [f'"metrics": {p} has none yet, and {c} is one of this round\'s types: set one' for c in chosen
+               for p, m in league["problems"].get(c, {}).items() if m is None and p not in out]
+    for c, ps in league["problems"].items():                 # early scoring is one way to raise the difficulty, never the only one
+        early = [p for p, m in ps.items() if (out.get(p) or m or {"time": 1})["time"] < 1]
+        most = int(g["early_share"] * len(ps))
+        if len(early) > most and any(p in out for p in early):
+            errors.append(f'"metrics": {len(early)} of the {len(ps)} problems of {c} would be scored before the end of the time; at most '
+                          f'{g["early_share"]:.0%} may be, here {most}')
+            for p in [p for p in early if p in out][-(len(early) - most):]:
+                out[p]["time"] = 1
+    return list(out.values())
 
 
 def check_plan(answer, league, cfg, last=None):
     """(errors, plan). errors: what is missing or not allowed, [] if nothing. plan: what the round uses.
 
-    league: {"states": {type: state} of every type there is, "entries": {side: {type: [ids that may play]}},
-             "newest": {side: {type: id}}}
-    last: the plan of the last round, for whatever this one leaves unusable.
+    league: {"types": {open type: its iterations}, "problems": {type: {id of a problem that may play: its metric or None}}}
+    last: the plan of the last round, for the types if this one names too few.
     The plan.json:
-      focus      [{"type", "reason"}]: `focus` different types, open once the state changes below are made
-      opponents  {type: {"problem": [ids], "algorithm": [ids]}} for each focus type and the revisit type: entries of that type and side that may
-                 play, at most max_opponents a side, at least one a side besides that side's newest of the type
-      revisit    {"type", "reason"} for a type in plateau, played this round besides the focus types; or null
-      new_type   {"open": true or false, "reason"}: whether the problem side defines a new type; only while fewer than
-                 n_open types are open
-      states     [{"type", "to", "evidence"}]: changes of state, each with the numbers it rests on
+      types      [{"type", "reason"}]: the types of the round, one of them possibly "new"
+      metrics    [{"problem", "time", "scale", "over", "reason"}]: for every problem of these types that has none, and any change
       requests   {"problem": [text], "algorithm": [text]}, at most max_requests a side
       verdicts   [{"id", "legitimate", "reason"}], read by the round itself
-      reasons    text
     """
     g, errors = cfg["governance"], []
     if not isinstance(answer, dict):
         answer, errors = {}, ["outbox/plan.json is missing or is not a JSON object"]
-    states, changes = _states(answer, league, errors)
-    reopened = [x for x in changes if x["to"] == "open"]
-    while reopened and sum(v == "open" for v in states.values()) > g["n_open"]:      # a plateau type opens only where there is room
-        x = reopened.pop()
-        states[x["type"]] = x["from"]
-        changes.remove(x)
-        errors.append(f'"states": {x["type"]} cannot open again: at most {g["n_open"]} types may be open')
-    open_types = [c for c, s in states.items() if s == "open"]
-
-    focus, reasons = answer.get("focus"), {}
-    want = min(g["focus"], len(open_types))
-    if not isinstance(focus, list) or not all(isinstance(x, dict) for x in focus):
-        errors.append('"focus" must be a list of {"type", "reason"}')
-        focus = []
-    named = [x.get("type") for x in focus]
-    if len(named) != want and not (errors and errors[0].startswith("outbox")):
-        errors.append(f'"focus" must name {want} types, it names {len(named)}')
-    if len(set(map(str, named))) != len(named):
-        errors.append('"focus" names a type twice')
-    errors += [f'"focus": {str(c)[:40]} is not an open type' for c in named if c not in open_types]
-    errors += [f'"focus": give a reason for {x.get("type")}' for x in focus if not text(x.get("reason"), 600)]
-    chosen = list(dict.fromkeys(c for c in named if c in open_types))[:want]
-    reasons = {x["type"]: text(x.get("reason"), 600) for x in focus if x.get("type") in chosen}
-    if len(chosen) < want:                                   # what the last plan had, then the open types in their order
-        chosen += [c for c in [*(last or {}).get("focus", []), *open_types] if c in open_types and c not in chosen][:want - len(chosen)]
-
-    revisit = answer.get("revisit", "missing")
-    if revisit == "missing":
-        errors.append('"revisit" is missing: {"type", "reason"}, or null')
-        revisit = None
-    elif revisit is not None:
-        if isinstance(revisit, dict) and isinstance(revisit.get("type"), str) and states.get(revisit["type"]) == "plateau" \
-                and text(revisit.get("reason"), 600):
-            revisit = revisit["type"] if revisit["type"] not in chosen else None
-        else:
-            errors.append('"revisit" must be null or {"type", "reason"} naming a type in plateau (after the state changes of this plan)')
-            revisit = None
-    played = chosen + ([revisit] if revisit else [])
-    opponents = _opponents(answer, league, played, g, errors)
-
-    new_type = answer.get("new_type")
-    if not (isinstance(new_type, dict) and isinstance(new_type.get("open"), bool)):
-        errors.append('"new_type" must be {"open": true or false, "reason": "..."}')
-        new_type = False
-    elif new_type["open"] and not cfg.get("new_types", True):
-        errors.append('"new_type": this league has no new types; set it to false')
-        new_type = False
-    elif new_type["open"] and len(open_types) >= g["n_open"]:
-        errors.append(f'"new_type": {len(open_types)} types are open; a new one may come only while fewer than {g["n_open"]} are')
-        new_type = False
-    else:
-        new_type = new_type["open"]
-
+    if foreign(json.dumps(answer, ensure_ascii=False)):
+        errors.append("write the plan in English: texts with letters of another script are dropped")
+    chosen, reasons = _types(answer, league, cfg, last, errors)
+    metrics = _metrics(answer, league, cfg, chosen, errors)
     requests = answer.get("requests")
     if not isinstance(requests, dict) or any(not isinstance(requests.get(s, []), list) for s in SIDES):
         errors.append('"requests" must be {"problem": [...], "algorithm": [...]}')
         requests = {}
     errors += [f'"requests": at most {g["max_requests"]} for the {s} side' for s in SIDES if len(items(requests, s)) > g["max_requests"]]
     requests = {s: [r for r in (text(x, 600) for x in items(requests, s)) if r][:g["max_requests"]] for s in SIDES}
-
-    if not text(answer.get("reasons"), 10) and answer:
-        errors.append('"reasons" is missing')
-    plan = {"focus": chosen, "focus_reasons": reasons, "revisit": revisit, "opponents": opponents, "new_type": new_type,
-            "states": changes, "requests": requests, "reasons": text(answer.get("reasons"), 2000)}
-    return errors, plan
+    return errors, {"types": [c for c in chosen if c != NEW], "new_type": NEW in chosen, "reasons": reasons, "metrics": metrics,
+                    "requests": requests}

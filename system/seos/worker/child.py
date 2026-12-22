@@ -57,7 +57,7 @@ def main():
             sys.stdout.flush()
             sys.stdout.reconfigure(line_buffering=True)  # what it printed must be there even if it is stopped
             send({"type": "value", "value": mod.main()})
-        elif kind == "rules":                  # of a problem type an agent defined
+        elif kind == "rules":                  # of a problem type
             mod.check_instance(job["instance"])
             send({"type": "checked"})
             while True:
@@ -66,22 +66,6 @@ def main():
                     send({"type": "value", "value": mod.evaluate(job["instance"], solution)})
                 except Exception as e:
                     send({"type": "invalid", "value": f"{type(e).__name__}: {e}"[:500]})
-        elif kind == "online":
-            packer, residuals, n = mod.Packer(job["capacity"], job["seed"]), np.zeros(1024), 0
-            while True:
-                item = recv()["item"]
-                if item is None:
-                    break
-                view = residuals[:n].copy()
-                b = int(packer.place(item, view))
-                if b < 0:
-                    if n == len(residuals):
-                        residuals = np.concatenate([residuals, np.zeros(n)])
-                    residuals[n] = job["capacity"] - item
-                    n += 1
-                elif b < n:
-                    residuals[b] -= item
-                send({"type": "bin", "value": b})
         send({"type": "done"})
     except SystemExit:
         pass

@@ -1,23 +1,30 @@
 """Worker tests with trusted code and no sandbox (the sandbox itself is tested on the HPC)."""
+import json
 import pathlib
 import threading
 import time
 
 import pytest
+import yaml
 
 from own_type import OWN
 from seos import ids
-from seos.classes import TIERS
 from seos.modules import pack
 from seos.worker import host, main
 
-ROOT = pathlib.Path(__file__).parents[1] / "seeds"
+SEEDS = pathlib.Path(__file__).parents[1] / "seeds/types"
+OWN_TYPE = {"rules": OWN["rules.py"], "seconds": 5, "objective": "minimize"}
 
 
-def run(code, class_code, inst, tier, seed, spec=None):
-    return host.play(code, host.type_of(class_code, spec), inst, TIERS[tier], seed)
-PAIRS = [("PK.OBPP", "obpp_weibull", "obpp_bestfit"), ("RT.TSP", "tsp_uniform", "tsp_nn2opt"),
-         ("RT.CVRP", "cvrp_uniform", "cvrp_savings")]
+def seed(name, seconds=1):
+    """(type, {file: text}) of one of the league's first types, with a short time limit."""
+    files = {p.name: p.read_text() for p in (SEEDS / name).iterdir()}
+    card = yaml.safe_load(files["card.yaml"])
+    return host.Type({"rules": files["rules.py"], "seconds": seconds, "objective": card["type"]["objective"]}), files
+
+
+def own(**about):
+    return host.Type(OWN_TYPE | about)
 
 
 class Pool:
@@ -28,117 +35,116 @@ class Pool:
         return type("Job", (), {"get": lambda self, timeout: answer})()
 
 
+@pytest.fixture(autouse=True)
+def time_left(monkeypatch):
+    monkeypatch.setattr(main, "END", time.time() + 999)
+
+
 def test_ids():
     assert ids.make_id("PRB", "RT.TSP", 45) == "PRB-RT-TSP-000045-H"
     assert ids.make_id("ALG", "RT.TSP", 123) == "ALG-RT-TSP-000123-8" and ids.make_id("PRB", "RT.TSP", 54) != "PRB-RT-TSP-000054-H"
 
 
-@pytest.mark.parametrize("cls,prob,alg", PAIRS)
-def test_seed_pair(cls, prob, alg):
-    gen = (ROOT / "problems" / prob / "generator.py").read_text()
-    inst = host.generate(gen, cls, 7)
-    ref = host.reference(cls, inst, "fast")
-    r = run((ROOT / "algorithms" / alg / "algorithm.py").read_text(), cls, inst, "fast", 1)
-    r |= host.gaps(r, ref)
-    print(cls, r)
-    assert -0.02 < r["gap"] < 1.0
+@pytest.mark.parametrize("name", ["tsp", "cvrp"])
+def test_the_first_types(name):
+    """Their solver beats their simple method, reports early, and gets better with time and another seed is another run."""
+    typ, f = seed(name)
+    inst = host.generate(f["generator.py"], 7, typ)
+    simple = host.play(f["simple.py"], typ, inst, 5, 1)
+    solver = host.play(f["solver.py"], typ, inst, 3, 1, solver=True)
+    assert 0 < solver["objective"] < 0.99 * simple["objective"]
+    assert solver["objective10"] >= solver["objective50"] >= solver["objective"] and solver["objective_short"] >= solver["objective"]
+    assert "objective_short" not in simple or simple["time_s"] <= 5
+
+
+def test_the_first_rules_refuse_what_the_statement_forbids():
+    typ, _ = seed("cvrp")
+    good = {"coords": [[0, 0], [1, 0], [0, 1], [1, 1], [2, 2.0]], "demands": [0, 1, 2, 3, 4], "capacity": 5}
+    assert typ.validate(good)
+    for bad in ({"demands": ["0", "1", "2", "3", "4"]}, {"demands": [0, True, 2, 3, None]}, {"capacity": "5"}, {"coords": [["0", "0"]] * 5},
+                {"demands": [0, 10**30, 1, 1, 1]}, {"demands": [1, 1, 1, 1, 1]}, {"more": 1}, {"coords": [[0, 0]] * 5}):
+        with pytest.raises((ValueError, host.RunError)):
+            typ.validate(good | bad)
+    with typ.referee(good, 60) as evaluate:
+        assert evaluate([[1, 4], [2, 3]]) > 0
+        for wrong in ([[1, 2, 3], [4]], [[1, 4], [2]], [[1, 4], [2, 3, 3]], [1, 2, 3, 4], None, [[1.0, 4], [2, 3]]):
+            with pytest.raises((ValueError, host.RunError)):
+                evaluate(wrong)
+    typ, _ = seed("tsp")
+    square = {"coords": [[0, 0], [2, 0], [2, 1], [0, 1], [1, 0]]}
+    with typ.referee(square, 60) as evaluate:
+        assert evaluate([0, 4, 1, 2, 3]) == 6
+        for wrong in ([0, 1, 2, 3], [0, 0, 1, 2, 3], [0, 1, 2, 3, 4.0], "01234"):
+            with pytest.raises((ValueError, host.RunError)):
+                evaluate(wrong)
 
 
 def test_entries_run_with_their_own_modules():
-    gen = (ROOT / "problems/tsp_uniform/generator.py").read_text()
-    code = pack("from shapes import uniform\ndef generate(seed):\n    return uniform.generate(seed)\n", {"shapes/uniform.py": gen})
-    assert host.generate(code, "RT.TSP", 3) == host.generate(gen, "RT.TSP", 3)
+    typ, f = seed("tsp")
+    code = pack("from shapes import uniform\ndef generate(seed):\n    return uniform.generate(seed)\n", {"shapes/uniform.py": f["generator.py"]})
+    assert host.generate(code, 3, typ) == host.generate(f["generator.py"], 3, typ)
     assert host.unpack(pack("x = 1", {"../up.py": "y", "a/b.py": "z"})) == ("x = 1", {"a/b.py": "z"})
 
 
 def test_bad_solution_and_crash():
-    inst = host.generate((ROOT / "problems/tsp_uniform/generator.py").read_text(), "RT.TSP", 1)
+    typ, f = seed("tsp")
+    inst = host.generate(f["generator.py"], 1, typ)
     for code in ("def solve(i, b, s, r): return [0] * 200", "def solve(i, b, s, r): 1 / 0"):
         with pytest.raises(host.RunError):
-            run(code, "RT.TSP", inst, "fast", 1)
+            host.play(code, typ, inst, 1, 1)
 
 
 def test_timeout_keeps_reported_solution():
-    inst = host.generate((ROOT / "problems/tsp_uniform/generator.py").read_text(), "RT.TSP", 1)
-    code = "def solve(i, b, s, report):\n    report(list(range(200)))\n    while True: pass"
-    r = run(code, "RT.TSP", inst, "fast", 1)
-    assert r["note"] == "stopped at time limit" and r["time_s"] < 1.0
+    typ, f = seed("tsp")
+    inst = host.generate(f["generator.py"], 1, typ)
+    r = host.play("def solve(i, b, s, report):\n    report(list(range(200)))\n    while True: pass", typ, inst, 1, 1)
+    assert r["note"] == "stopped at time limit" and r["time_s"] == 1
 
 
-def test_online_cannot_overfill():
-    inst = {"capacity": 10, "items": [6, 6]}
-    code = "class Packer:\n    def __init__(s, c, seed): pass\n    def place(s, i, r): return 0 if len(r) else -1"
-    with pytest.raises(host.RunError):
-        run(code, "PK.OBPP", inst, "fast", 1)
-
-
-def test_runs_better_than_the_reference_have_gaps_below_zero(monkeypatch):
-    monkeypatch.setattr(main, "END", 1e12)
-    monkeypatch.setattr(main.host, "reference", lambda *a: 10.0**9)
-    gen = (ROOT / "problems/tsp_uniform/generator.py").read_text()
-    algs = {"A": {"code": (ROOT / "algorithms/tsp_nn2opt/algorithm.py").read_text()},
-            "B": {"code": "def solve(i, b, s, r): return list(range(200))"}}
-    rows, busy = main.match(Pool(), {"problems": {"P": {"class": "RT.TSP", "tier": "fast", "code": gen}}, "algorithms": algs,
-                               "seeds": [1], "pairs": [["1", "P", "A"], ["1", "P", "B"]]})
-    assert rows[0]["reference"] == 10.0**9 and rows[0]["gap"] < -0.99 and rows[1]["gap"] < -0.99
-
-
-def test_late_messages_do_not_prolong_a_run(monkeypatch):
+def test_late_messages_do_not_prolong_a_run():
     """A flood of reports must neither extend the time limit nor leave a thread behind."""
-    inst = host.generate((ROOT / "problems/tsp_uniform/generator.py").read_text(), "RT.TSP", 1)
-    evaluate = host.REGISTRY["RT.TSP"].evaluate
-    monkeypatch.setattr(host.REGISTRY["RT.TSP"], "evaluate", lambda i, s: time.sleep(0.01) or evaluate(i, s))
+    typ, f = seed("tsp")
+    inst = host.generate(f["generator.py"], 1, typ)
     before, start = threading.active_count(), time.time()
-    r = run("def solve(i, b, s, report):\n    while True: report(list(range(200)))", "RT.TSP", inst, "fast", 1)
-    assert r["time_s"] <= 0.5 and time.time() - start < 5 and threading.active_count() == before
+    r = host.play("def solve(i, b, s, report):\n    while True: report(list(range(200)))", typ, inst, 1, 1)
+    assert r["time_s"] <= 1 and time.time() - start < 8 and threading.active_count() == before
 
 
 def test_frequent_reports_are_no_disadvantage():
     """Thousands of small improvements: the run goes on, and the last one counts even if it never returns."""
-    inst = host.generate((ROOT / "problems/tsp_uniform/generator.py").read_text(), "RT.TSP", 1)
+    typ, f = seed("tsp")
+    inst = host.generate(f["generator.py"], 1, typ)
     code = ("def solve(i, b, s, report):\n    t = list(range(200))\n    c = i['coords']\n    best = sorted(t, key=lambda k: c[k])\n"
             "    for k in range(5000): report(t)\n    report(best)\n    while True: pass")
-    r = run(code, "RT.TSP", inst, "standard", 1)
-    tour = sorted(range(200), key=lambda k: inst["coords"][k])
-    assert r["objective"] == host.REGISTRY["RT.TSP"].evaluate(inst, tour) and r["time_s"] == 5.0
+    r = host.play(code, typ, inst, 5, 1)
+    with typ.referee(inst, 60) as evaluate:
+        assert r["objective"] == evaluate(sorted(range(200), key=lambda k: inst["coords"][k])) and r["time_s"] == 5
     code = "def solve(i, b, s, report):\n    report(list(range(200)))\n    return None"
-    assert run(code, "RT.TSP", inst, "fast", 1)["objective"] > 0     # a bad last answer does not undo a report
+    assert host.play(code, typ, inst, 1, 1)["objective"] > 0             # a bad last answer does not undo a report
 
 
-def test_instances_have_proper_types():
-    """An instance written with text instead of numbers would break every algorithm."""
-    good = {"coords": [[0, 0], [1, 0], [0, 1], [1, 1], [2, 2.0]], "demands": [0, 1.0, 2, 3, 4], "capacity": 5.0}
-    validate = host.REGISTRY["RT.CVRP"].validate
-    clean = validate(good)
-    assert all(type(q) is int for q in [*clean["demands"], clean["capacity"]]) and type(clean["coords"][0][0]) is float
-    for bad in ({"demands": ["0", "1", "2", "3", "4"]}, {"demands": [0, "1", 2, 3, 4]}, {"demands": [0, True, 2, 3, None]},
-                {"capacity": "5"}, {"coords": [["0", "0"]] * 5}, {"demands": [0, 10**30, 1, 1, 1]}):
-        with pytest.raises(ValueError):
-            validate(good | bad)
+def bundle(runs, **x):
+    return {"problems": {"P": {"code": OWN["generator.py"], "type": OWN_TYPE}}, "instances": {"P": {"score/0": 5, "score/1": 6}},
+            "algorithms": {"A": {"code": OWN["simple.py"]}, "S": {"code": OWN["solver.py"], "solver": True}},
+            "runs": [{"problem": "P", "algorithm": a, "key": k} | r for a, k, r in runs]} | x
 
 
-def test_no_score_without_a_reference(monkeypatch):
-    runs = {"status": "ok", "objective": 5.0, "objective10": None, "objective50": 5.0}
-
-    class Pool:
-        def apply_async(self, f, args):
-            return type("Job", (), {"get": lambda self, timeout: {"wall_s": 0.0} | {
-                main.make_instance: {"status": "ok", "instance": {}}, main.make_reference: {"status": "failed", "error": "slow"},
-                main.run_match: dict(runs)}[args[0]]})()
-    monkeypatch.setattr(main, "END", 1e12)
-    rows, _ = main.match(Pool(), {"problems": {"P": {"class": "RT.TSP", "tier": "fast", "code": ""}}, "algorithms": {"A": {"code": ""}},
-                                  "seeds": [1], "pairs": [["1", "P", "A"]]})
-    assert [r["status"] for r in rows] == ["no_reference"] and "gap" not in rows[0]
+def test_one_kind_of_run_for_matches_and_references(monkeypatch):
+    rows, busy = main.play(Pool(), bundle([("A", "score/0", {}), ("S", "score/0", {"seconds": 6, "seed": 1}), ("S", "score/1", {"seed": 0})]))
+    assert [r["status"] for r in rows] == ["ok"] * 3 and busy > 0
+    assert rows[0]["instance_hash"] == rows[1]["instance_hash"] != rows[2]["instance_hash"]
+    assert rows[0]["objective"] > rows[1]["objective"] == rows[1]["objective_short"] and "objective_short" not in rows[0]
+    monkeypatch.setattr(main, "END", time.time() + 20)
+    late = main.play(Pool(), bundle([("S", "score/0", {"seconds": 500}), ("A", "score/0", {})]))[0]
+    assert [r["status"] for r in late] == ["not_run", "ok"]              # a run that does not fit is not started
 
 
-def test_a_short_reference_is_refused():
-    inst = host.generate((ROOT / "problems/cvrp_uniform/generator.py").read_text(), "RT.CVRP", 1)
-    with pytest.raises(host.RunError):
-        host.reference("RT.CVRP", inst, "standard", time_left=3)
+def test_a_problem_that_fails_is_nobodys_failure():
+    rows, _ = main.play(Pool(), bundle([("A", "score/0", {})], problems={"P": {"code": "def generate(seed): return {}", "type": OWN_TYPE}}))
+    assert [r["status"] for r in rows] == ["problem_failed"]
 
 
 def test_a_lost_worker_does_not_take_the_job_along(monkeypatch):
-
     class Lost:
         def get(self, timeout): raise main.mp.TimeoutError
     monkeypatch.setattr(main, "END", 0)
@@ -150,28 +156,30 @@ def test_algorithm_seed_says_nothing_about_the_instance():
     assert len(seeds) == 2 and 5 not in seeds and all(0 <= s < 2**31 for s in seeds)
 
 
-def test_slow_reference_solver(monkeypatch):
-    tsp = host.REGISTRY["RT.TSP"]
-    monkeypatch.setattr(tsp, "LKH", "import time; time.sleep(60)")
-    with pytest.raises(TimeoutError, match="LKH did not finish within 1 s"):
-        tsp.reference({"coords": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]}, 1)
-
-
-OWN_TYPE = {"rules": OWN["rules.py"], "seconds": 5, "objective": "minimize"}
-
-
-def test_own_type():
-    inst = host.generate(OWN["generator.py"], "SC.WCT", 1, OWN_TYPE)
-    r = run(OWN["solver.py"], "SC.WCT", inst, "fast", 1, OWN_TYPE)
-    simple = run(OWN["simple.py"], "SC.WCT", inst, "fast", 1, OWN_TYPE)
-    assert 0 < r["objective"] < simple["objective"] and r["objective"] == host.reference("SC.WCT", inst, "fast", 99, OWN_TYPE, OWN["solver.py"])
-    largest = OWN_TYPE | {"objective": "maximize"}                       # then the larger value is the better one
-    r = run(OWN["solver.py"], "SC.WCT", inst, "fast", 1, largest)
-    assert r["objective"] < 0 and host.gaps(r, -simple["objective"])["gap"] > 0
+def test_objectives_to_be_maximised_change_their_sign():
+    inst = host.generate(OWN["generator.py"], 1, own())
+    solver, simple = (host.play(OWN[f], own(), inst, 1, 1)["objective"] for f in ("solver.py", "simple.py"))
+    assert 0 < solver < simple
+    assert host.play(OWN["solver.py"], own(objective="maximize"), inst, 1, 1)["objective"] == -solver
     with pytest.raises(host.RunError, match="not an order of all jobs"):
-        run("def solve(i, b, s, report):\n    return [0]", "SC.WCT", inst, "fast", 1, OWN_TYPE)
+        host.play("def solve(i, b, s, report):\n    return [0]", own(), inst, 1, 1)
     with pytest.raises(host.RunError, match="must be positive"):
-        host.generate("def generate(seed):\n    return {'jobs': [[0, 1]]}", "SC.WCT", 1, OWN_TYPE)
+        host.generate("def generate(seed):\n    return {'jobs': [[0, 1]]}", 1, own())
+
+
+def entry(**x):
+    return {"side": "problem", "code": OWN["generator.py"], "type": OWN_TYPE, "solver": OWN["solver.py"], "simple": OWN["simple.py"], "seeds": [1, 2, 3]} | x
+
+
+def test_the_contract_test_makes_every_instance_the_problem_will_have():
+    assert set(main.check_entry(entry())["info"]) == {"size", "solver_objectives", "simple_gaps"}
+    third = OWN["generator.py"].replace("    return", "    if seed == 3: raise ValueError('no such instance')\n    return")
+    with pytest.raises(host.RunError, match="no such instance"):
+        main.check_entry(entry(code=third))
+    with pytest.raises(host.RunError, match="identical"):
+        main.check_entry(entry(code="def generate(seed):\n    return {'jobs': [[1 + seed // 2, 2], [3, 1]]}"))
+    alg = {"side": "algorithm", "type": OWN_TYPE, "sample": OWN["generator.py"], "code": OWN["simple.py"], "seeds": [1, 2]}
+    assert len(main.check_entry(alg)["info"]["sample_objectives"]) == 2
 
 
 @pytest.mark.parametrize("rules,word", [
@@ -181,20 +189,8 @@ def test_own_type():
     (OWN["rules.py"].replace("return cost", "return 0"), "objective of your solver is 0"),
     (OWN["rules.py"].replace("def check_instance(instance):", "def check_instance(instance):\n    raise ValueError('never')"), "never")])
 def test_rules_are_tested_before_they_count(rules, word):
-    e = {"side": "problem", "class": "SC.WCT", "code": OWN["generator.py"], "type": OWN_TYPE | {"rules": rules}, "solver": OWN["solver.py"],
-         "simple": OWN["simple.py"]}
     with pytest.raises((host.RunError, ValueError), match=word):
-        main.check_entry(e, [1, 2])
-
-
-def test_no_score_where_the_problem_side_fails_itself(monkeypatch):
-    """An instance without a known solution says nothing about the algorithms."""
-    monkeypatch.setattr(main, "END", time.time() + 99)
-    bad = "def solve(i, b, s, report):\n    return []"
-    prob = {"class": "SC.WCT", "tier": "fast", "code": OWN["generator.py"], "type": OWN_TYPE, "solver": bad}
-    rows, _ = main.match(Pool(), {"problems": {"P": prob}, "algorithms": {"A": {"code": bad}, "B": {"code": OWN["simple.py"]}},
-                                  "pairs": [["1", "P", "A"], ["1", "P", "B"]], "seeds": [1]})
-    assert [r["status"] for r in rows] == ["no_reference"] * 2 and not any("gap" in r for r in rows)
+        main.check_entry(entry(type=OWN_TYPE | {"rules": rules}))
 
 
 def test_bench_returns_value_and_print():
@@ -205,17 +201,17 @@ def test_bench_returns_value_and_print():
     stuck = host.bench("def main():\n    while True:\n        pass\n", 1)
     assert stuck["value"] is None and "time limit" in stuck["note"]
     broken = host.bench("def main():\n    return 1 / 0\n", 5)
-    assert "ZeroDivisionError" in broken["note"]
+    assert "ZeroDivisionError" in broken["note"] and json.dumps(broken)
 
 
 def test_rules_that_fail_do_not_undo_a_report(monkeypatch):
     """The rules time out on the second report: the first, valid one stands, and the run is not the algorithm's failure."""
     monkeypatch.setattr(host, "RULES_S", 1.0)
-    slow = OWN_TYPE | {"rules": OWN["rules.py"].replace("def evaluate(instance, solution):\n",
-                                                        "def evaluate(instance, solution):\n    if solution[0] != 0:\n        import time; time.sleep(5)\n")}
-    inst = host.generate(OWN["generator.py"], "SC.WCT", 1, slow)
+    slow = own(rules=OWN["rules.py"].replace("def evaluate(instance, solution):\n",
+                                             "def evaluate(instance, solution):\n    if solution[0] != 0:\n        import time; time.sleep(5)\n"))
+    inst = host.generate(OWN["generator.py"], 1, slow)
     code = ("import time\ndef solve(i, b, s, report):\n    n = len(i['jobs'])\n    report(list(range(n)))\n    time.sleep(1)\n"
             "    report(list(range(n))[::-1])\n    return list(range(n))[::-1]")             # only the latest report is scored
-    r = run(code, "SC.WCT", inst, "standard", 1, slow)
-    assert r["objective"] == run(OWN["simple.py"], "SC.WCT", inst, "standard", 1, OWN_TYPE)["objective"]
+    r = host.play(code, slow, inst, 5, 1)
+    assert r["objective"] == host.play(OWN["simple.py"], own(), inst, 5, 1)["objective"]
     assert "the rules could not score a report" in r["note"]

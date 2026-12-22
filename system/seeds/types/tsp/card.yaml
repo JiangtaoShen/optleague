@@ -1,0 +1,8 @@
+name: uniform-200
+class: RT.TSP
+summary: "200 uniform random cities in a square"
+type:
+  title: Euclidean TSP
+  structure: "one cyclic sequence, cost of neighbouring pairs, no side constraint"
+  objective: minimize
+  seconds: 20

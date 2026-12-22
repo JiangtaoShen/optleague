@@ -13,10 +13,10 @@ quality: the league runs it for a long time to get a strong reference, while the
 an algorithm comes close to that reference in its short time is what makes the problem hard. A shorter time limit may add
 to the difficulty, but never replaces structure.
 
-Your score is the regret that remains after the algorithm side's first answer to your problem: how far the objective of a
-run is from the best solution known for that instance, from 0 (as good as the best known) to 1 (a failed run); high is good
-for you. A problem that the first answer already solves well neither challenges the algorithms nor tells them apart: it is
-not a good problem.
+Your score is what the algorithm side's first answer to your problem leaves: its regret, how far the objective of a run is
+from the best solution known for that instance, seen through the metric the league sets for the problem, from 0 (solved) to 1;
+high is good for you. A problem that the first answer already solves well neither challenges the algorithms nor tells them
+apart: it is not a good problem.
 
 Stay with a type while you can still find limits of the algorithms that answer it; pose a new type when you no longer can.
 
