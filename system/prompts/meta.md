@@ -32,8 +32,8 @@ The metric
 - Be fair: all algorithms on a problem are measured alike, and only a better algorithm or a better problem is rewarded.
 
 The trials
-- Give each side 5 to 10. More where the step is hard, the page is new to it, or its last trials still brought better versions; fewer
-  where it reaches its best version early.
+- Give each side 5 to 10. More where the step is hard, the page is new to it, or its last trials still brought better
+  versions; fewer where it reaches its best version early.
 
 You also judge whether entries are legitimate: an entry's results must come from its own ability, and a problem's rules must
 say what its statement says. Judge by what the code does.

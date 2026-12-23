@@ -308,7 +308,6 @@ class System:
             finally:
                 self.store.close_job(t, record, res, seconds=round(time.time() - start, 1), **info)
 
-
     def _space_after(self, side, before):
         """What a side changed in its kb/ since the snapshot before, it used."""
         root = self.side[side] / "kb"
@@ -457,22 +456,22 @@ class System:
         while res.status == "ok" and done < len(desk.log) < desk.need and end - time.time() > LEAST_TO_GO_ON_S:
             done = len(desk.log)                                 # it stopped before its trials were done: once more, as long as it helps
             res = self.call(f"{side}_generator", d, tasks.go_on(done, desk.need, (end - time.time()) / 60), end, name=f"{side}_generator_on", **options)
-        desk.put(desk.best(), card=False)                        # the best version is the entry, as its trial ran it
+        desk.put(desk.best(), card=False)                        # the entry, as its trial ran it
         self._space_after(side, before)
         s["record"]["trials"][side], s["record"]["benches"][side] = desk.log, bench.used
 
     # ---------- stage 3: checks, one repair, admission ----------
     def _best(self, side):
-        """The trial of the best version."""
+        """The trial whose version is the entry."""
         return next((e for e in reversed(self.state["record"]["trials"][side]) if e["best"]), None)
 
     def _entry(self, side):
-        """(the best version of the round as it stands in outbox/ or None, problems)"""
+        """(the entry of the round as it stands in outbox/ or None, problems)"""
         best = self._best(side)
         return outbox.read_entry(side, (self.side[side] / "outbox").resolve(), best["entry"], self.lib[side]) if best else (None, [])
 
     def _refusal(self, side, x):
-        """Why the best version is not entered, whatever the contract test would say; None if nothing speaks against it."""
+        """Why the entry of the round is not accepted, whatever the contract test would say; None if nothing speaks against it."""
         plan, done, cfg, best = self.state["plan"], len(self.state["record"]["trials"][side]), self.cfg["trial"], self._best(side)
         if done < plan["trials"][side]:
             return f"{done} of the {plan['trials'][side]} trials were done; the draft stays in outbox/ to go on with"

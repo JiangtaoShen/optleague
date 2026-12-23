@@ -40,7 +40,7 @@ problem; the overview, one line per type, shows what the last three rounds of ea
 |---|---|
 | plan | The **Meta-Agent** reads the whole table. For each side it chooses the page, the metric and the number of trials, 5 to 10; it judges new entries. It may ask the problem side for a new type instead of a page. A plan that breaks a rule is sent back once; what is still wrong is then filled in from the table |
 | write | The **Problem** and the **Algorithm Generator** work in parallel, one entry each. Each is told its page, its metric and its number of trials, and sees the code of the entries the metric names (never `solver.py`). Both iterate in the same way, below. The problem side may be asked for a new type instead |
-| admit | Code decides on the best version: all its trials made, at least half of the weight played; for an algorithm, a weighted gap lower than that of the best ones so far beyond noise (paired one-sided t test, 95 %); for a problem, a gap of 0.005 or more left to every algorithm that played. Then format, static scan and a contract test on the cluster, with one chance to repair. What is not entered stays in `outbox/` as a draft for the next round |
+| admit | Code decides on the entry of each side: all its trials made, at least half of the weight played; for an algorithm, a weighted gap lower than that of the best ones so far beyond noise (paired one-sided t test, 95 %); for a problem, a gap of 0.005 or more left to every algorithm that played. Then format, static scan and a contract test on the cluster, with one chance to repair. What is not entered stays in `outbox/` as a draft for the next round |
 | play | The new algorithm meets every problem of its page, the new problem every algorithm of its own; in the same job the solver of the new problem runs, from which its gaps are measured, so its row is complete at once. What does not fit in the time stays blank until the page is played again |
 | reflect | Each side sees its trials and what its entry did, and keeps its `kb/`: one card per type, modules, and skills with what it knows of methods |
 
@@ -48,7 +48,8 @@ problem; the overview, one line per type, shows what the last three rounds of ea
 experience they gather. A side makes exactly the trials the plan gives it. Before each it looks for the cause of its number and writes the next
 version, by a small change or a whole rewrite. Code evaluates it by the metric and keeps every version with its number. Which of them is
 the parent of the next version is the side's choice, not necessarily the best: `pick` puts it back in `outbox/`, with the modules of `kb/`
-it imports. After the last trial the best version is the entry; a side that stops early is sent back. In a trial of an algorithm it runs beside the best one of
+it imports. After the last trial the best version is the entry, for a new type the last one that is fit to be entered, since its rules may have been
+mended on the way; a side that stops early is sent back. In a trial of an algorithm it runs beside the best one of
 each problem on the same six instances and two seeds; a problem is played by the algorithms of its metric on four instances, the
 same all round, beside three minutes of its own `solver.py` with three seeds. What is N/A is left out and the others take its
 share. Scripts of its own run in the sandbox with `bench`.

@@ -3,7 +3,8 @@
 Trials: the iteration of a round, the same for both sides. A side has its draft evaluated as often as the plan says. Each trial
 gives one number, the weighted gap by the metric of its plan (metric.py), and every version is kept with it. Which of them is the
 parent of the next one, and whether the side changes a little or rewrites it all, is its choice: pick() puts a version back in
-outbox/, with the modules of kb/ it imports. After the last trial the best version is the entry.
+outbox/, with the modules of kb/ it imports. After the last trial the best version is the entry; of a new
+type it is the last one fit to be entered, because its rules may have been mended on the way.
 The algorithm side lowers the number: its draft runs on the fixed trial instances of the problems in its metric, beside the best
 algorithm of each so far. The problem side raises it: the algorithms in its metric run on the draft, and for minutes its own
 solver, on instances made for the round, the same in every trial. What is N/A is left out and the others take its share.
@@ -21,10 +22,11 @@ from scipy import stats
 from . import instances, lint, modules, outbox
 from .files import write
 from .governance import text
-from .library import CODE_FILE, SOLVER
+from .library import CODE_FILE, SOLVER, code_hash
 from .metric import DEFAULT, gap, over, weighted
 from .transport import ClusterUnavailable, JobFailed
 from .views import note
+from .worker.main import LEAST_MARGIN
 
 log = logging.getLogger("seos")
 TURNAROUND_S = 100                  # queueing, unpacking and download of one trial
@@ -100,13 +102,14 @@ def unfit(side, trial, cfg, new_type):
     """Why a version could not be entered, whatever its number is; None if it could."""
     if trial["weight"] < cfg["least_weight"] - 1e-3:             # the weights of a plan are rounded
         return f"it counted on {trial['weight']:.0%} of the weight only; the rest was N/A or did not run, and at least {cfg['least_weight']:.0%} must count"
-    if side == "problem" and not new_type and trial["least"] < cfg["least_gap"]:
-        return f"the strongest algorithm has a gap of {trial['least']:.4g}: too easy, at least {cfg['least_gap']} must be left"
+    least = LEAST_MARGIN if new_type else cfg["least_gap"]
+    if side == "problem" and trial["least"] < least:
+        return f"the strongest algorithm has a gap of {trial['least']:.4g}: too easy, at least {least} must be left"
 
 
 class TrialDesk(Desk):
     """The trials of a side in one round, one after the other. log: for each the trial its version was made from (parent), what was
-    changed, what came of it, and whether it was the best so far; the last of these is the best version. A trial that was
+    changed, what came of it, and whether it was the best so far; the last of these is the entry. A trial that was
     refused, that the cluster lost, or in which the draft never gave a solution, is none."""
 
     def __init__(self, system, side, t, end):
@@ -117,7 +120,7 @@ class TrialDesk(Desk):
         self.versions, self.at, self.seeds = [], None, instances.new_seeds(self.cfg["instances"])     # [(rank, files)] of the trials; the one in outbox/
 
     def best(self):
-        """The number of the best trial, the first of equals; None before the first."""
+        """The number of the trial whose version is the entry as it stands; None before the first."""
         return max(range(1, len(self.versions) + 1), key=lambda n: self.versions[n - 1][0], default=None)
 
     def put(self, n, card=True):
@@ -134,13 +137,13 @@ class TrialDesk(Desk):
             if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= len(self.log):
                 return f"Not done: `trial` must be the number of a trial of this round; {len(self.log)} are done."
             if len(self.log) >= self.need:
-                return "Not done: all trials are made, and outbox/ has the best version."
+                return "Not done: all trials are made, and outbox/ has your entry."
             self.put(n)
             return f"outbox/{self.log[n - 1]['entry']}/ and the modules of kb/ it imports are again as in trial {n}."
 
     def _left(self):
         done = len(self.log)
-        return f"Trials done: {done} of {self.need}." + (f" The best version, trial {self.best()}, is your entry and is in outbox/: bring its README.md up to date."
+        return f"Trials done: {done} of {self.need}." + (f" The version of trial {self.best()} is your entry and is in outbox/: bring its README.md up to date."
                                                          if done >= self.need else "")
 
     def _run(self, args, number):
@@ -158,10 +161,10 @@ class TrialDesk(Desk):
             if found:
                 value, why = found.pop("value"), unfit(self.side, found, self.cfg, self.plan["new_type"])
                 n, before = len(self.log) + 1, self.best()
-                self.versions.append(((why is None, value), files))
+                self.versions.append(((why is None, n if self.plan["new_type"] and why is None else value), files))
                 self.log.append({"trial": n, "parent": self.at, "entry": name, "change": change, "hash": code} | found | {"best": self.best() == n})
                 self.at = n
-                said += f"\n# trial {n}: " + ("the best version so far" if self.best() == n else f"not better than trial {before}, the best so far") + \
+                said += f"\n# trial {n}: " + ("your entry as it stands" if self.best() == n else f"your entry stays that of trial {before}") + \
                     (f". It could not be entered: {why}" if why else "")
                 if n == self.need:
                     self.put(self.best())
@@ -257,7 +260,7 @@ class TrialDesk(Desk):
         } if left and any(v is not None for v in own.values()) else None
 
     def _draft(self, name):
-        """(type, hash of its code, what the worker needs, {path: content or None} of all it consists of) of a draft in outbox/ that fits the plan."""
+        """(type, hash of all that runs, what the worker needs, {path: content or None} of all it consists of) of a draft in outbox/ that fits the plan."""
         lib, out = self.sys.lib[self.side], (self.sys.side[self.side] / "outbox").resolve()
         d = (out / name.replace("\0", "")).resolve()
         if d.parent != out or not d.is_dir() or name in lib.cards:
@@ -273,7 +276,8 @@ class TrialDesk(Desk):
         files = {d / f: (d / f).read_text(encoding="utf-8") if (d / f).exists() else None
                  for f in ("card.yaml", CODE_FILE[self.side], *((SOLVER, *outbox.TYPE_FILES) if self.side == "problem" else ()))}
         files |= {out.parent / "kb" / m: content for part, mods in draft["modules"].items() if part == "code" or files.get(d / SOLVER) for m, content in mods.items()}
-        return draft["card"]["class"], lint.hash_of(self.side, draft), self.sys.draft_bundle(self.side, draft), files
+        runs = self.sys.draft_bundle(self.side, draft)           # with the rules and the simple method of a new type
+        return draft["card"]["class"], code_hash(json.dumps(runs, sort_keys=True)), runs, files
 
 
 def row(*values):

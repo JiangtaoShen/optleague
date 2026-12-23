@@ -163,7 +163,7 @@ class Store:
         out = {}
         for r in read_jsonl(self.ledger):
             if r["kind"] == "agent" and t in (None, r["round"]):
-                agent = re.sub(r"^\d+_|_(repair|again)$", "", r["name"])
+                agent = re.sub(r"^\d+_|_(repair|again|on)$", "", r["name"])
                 a = out.setdefault(agent, {"calls": 0, "usd": 0.0, "estimated": 0, "price_unknown": 0} | dict.fromkeys(TOKENS, 0))
                 a["calls"] += 1
                 a["usd"] += r.get("usd") or 0

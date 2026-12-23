@@ -27,7 +27,7 @@ As in ASRO, each new strategy answers chosen strategies of the other side, step 
 3. **Iteration.** Both sides work at the same time and in the same way: write, evaluate on the cluster, choose any version evaluated so far
    as the parent of the next. The choice is the agent's, and the parent need not be the best. The algorithm side lowers the weighted gap, the
    problem side raises it. A version may be a small edit or a full rewrite.
-4. **Back to the table.** The best version of each side, if it gains something and passes the checks, becomes one new column or one new row, and the
+4. **Back to the table.** The best version of each side (of a new type the last sound one, since its rules may have been mended), if it gains something and passes the checks, becomes one new column or one new row, and the
    match fills its cells.
 5. **Experience.** After the match each side distils what worked, what did not and why into its own knowledge base. This is its own affair
    and no part of the large loop.

@@ -210,7 +210,8 @@ def generator(side, t, plan, cfg, kb, minutes, about, resumed=False, heir=False)
     problem, c, n = side == "problem", cfg["instances"], plan["trials"][side]
     if problem and plan["new_type"]:
         focus = """Define a new type of problem, with its first problem. Nothing else is asked of you this round.
-Your number is the gap that the type's simple method leaves to your solver.py: raise it."""
+Your number is the gap that the type's simple method leaves to your solver.py: raise it. This round the last version that is fit to be
+entered is your entry, not the one with the best number, so mend the rules whenever you find a fault in them."""
     else:
         title, structure, answered = about
         counts = "\n".join(f"- {i}: {in_words(rule)}" for i, rule in plan["metric"][side].items())
@@ -265,7 +266,8 @@ You make {n} trials this round, one after the other:
 3. Learn from the result. Then choose the parent of the next version among those evaluated so far; it need not be the best, the
    choice is yours. outbox/ has the version you tried last; the pick tool puts any other back. Go on with 1.
 Your first version starts from an entry of your library, from what you have in kb/, or from nothing.
-After the last trial the best version is your entry and is put back in outbox/. Bring its README.md up to date; its code stays as the trial ran it.
+After the last trial the best version is your entry{', except in a round for a new type,' if problem and cfg["new_types"] else ''} and is put back in outbox/. Bring its README.md up to date; its code stays as
+the trial ran it.
 
 {trial}
 In the results, gap10 and gap50 are the gaps at a tenth and at half of the time.
@@ -314,8 +316,8 @@ def reflect(side, t, minutes, handover=False):
 The match of this round is over. You have about {minutes:.0f} minutes.
 
 ## 1. Sum up
-inbox/trials.yaml has your trials of this round: what you changed, why, what came of it, from which trial it was made, and whether it was the best so far. For each, was
-the cause you had in mind the right one? inbox/table/<type>.csv is the page after this round. inbox/results/<type>.csv has its runs of this round, one
+inbox/trials.yaml has your trials of this round: from which trial each was made, what you changed and why, what came of it, and
+whether it was the best so far. For each, was the cause you had in mind the right one? inbox/table/<type>.csv is the page after this round. inbox/results/<type>.csv has its runs of this round, one
 line per run on an instance: the gaps at the end, at a tenth and at half of the time, the objective, that of the problem's
 solver.py, the time used, how much of it numba compiled, and the reason of a failure. inbox/opponent/ has the other side's new
 entry, if there is one, with code; yours is in library/ if it was entered.

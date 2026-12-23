@@ -277,8 +277,8 @@ def test_the_trials_of_a_round(setup):
         rec = play_round(s)
         assert rec["new_entries"]["algorithm"] == [] and why in str(s.state["reports"]["algorithm"]["errors"]), (why, s.state["reports"])
     rec = play_round(s)
-    assert "# trial 1: the best version so far" in said["first"] and "# trial 2: not better than trial 1" in said["last"], said
-    assert "Trials done: 2 of 2. The best version, trial 1, is your entry" in said["last"] and "algorithm_generator_on" in rec["agents"]
+    assert "# trial 1: your entry as it stands" in said["first"] and "# trial 2: your entry stays that of trial 1" in said["last"], said
+    assert "Trials done: 2 of 2. The version of trial 1 is your entry" in said["last"] and "algorithm_generator_on" in rec["agents"]
     (new,) = rec["new_entries"]["algorithm"]
     assert stands[0] == stands[1] and "lib.moves.MOVES" in str(s.lib["algorithm"].code(new)) and "MOVES = 5" in str(s.lib["algorithm"].code(new))
     assert [(x["best"], x["parent"]) for x in rec["trials"]["algorithm"]] == [(True, None), (False, 1)]
@@ -396,7 +396,7 @@ def test_trials_accounts_archive(setup):
     rec = play_round(s)
     first, last = agents.trials["first"], agents.trials["last"]
     assert "good,PRB-RT-TSP" in first and ",trial/1,1,ok," in first and "\nALG-RT-TSP" in first and "Trials done: 1 of 2" in first
-    assert "\nALG-RT-TSP" not in last and "ALG-RT-TSP" in last and "Trials done: 2 of 2. The best version, trial " in last         # the baseline runs once
+    assert "\nALG-RT-TSP" not in last and "ALG-RT-TSP" in last and "Trials done: 2 of 2. The version of trial " in last         # the baseline runs once
     assert "time_s,compile_s,note" in first and "numba compiled" not in first
     assert "Not run: trial 1 ran the same code" in agents.trials["same"]
     assert all("Not run: " in agents.trials[k] and "Trials done: 1 of 2" in agents.trials[k] for k in ("same", "outside", "junk"))
@@ -667,7 +667,9 @@ def test_the_problem_side_defines_a_type(setup):
             draft(out, "small", "RT.TSP", TSP % 30, "problem")
             results["old type"] = desk({"entry": "small", "change": "x"})
             define(out, "jobs", "SC.WCT")
-            results["trial"] = iterate(desk, out, "jobs")[0]
+            results["trial"] = desk({"entry": "jobs", "change": "first"})
+            write(out / "jobs/rules.py", OWN["rules.py"] + "# sounder\n")
+            results["rules"] = desk({"entry": "jobs", "change": "only the rules"})
         elif side == "algorithm" and t == 2:
             results["algorithm side"] = task, "\n".join(agents.seen[role][-1])
             draft(out, "wspt", "SC.WCT", OWN["solver.py"] + "# mine\n", "algorithm")
@@ -680,6 +682,8 @@ def test_the_problem_side_defines_a_type(setup):
     assert "Define a new type of problem" in results["asked"] and "asks you to define a new type" in results["old type"]
     assert "# simple.py (weight 1): gap " in results["trial"] and "algorithm,instance,status,gap,gap10,gap50," in results["trial"]
     assert "; solver.py, with 10 s, is beaten on 0 of 2 instances" in results["trial"], results["trial"]
+    assert "The version of trial 2 is your entry" in results["rules"], results["rules"]   # other rules are another draft, and the last one counts
+    assert "# sounder" in (s.types.dir("SC.WCT") / "rules.py").read_text()
     assert rec["new_types"] == ["SC.WCT"] and s.types.open() == ["RT.CVRP", "RT.TSP", "SC.WCT"] and rec["plan"]["pages"] == {"algorithm": "RT.TSP", "problem": None}, rec
     assert rec["new_entries"]["algorithm"] and weights(rec["plan"])["problem"] == {}
     prb = next(i for i in s.lib["problem"].cards if ids.class_of(i) == "SC.WCT")
@@ -709,6 +713,25 @@ def test_the_problem_side_defines_a_type(setup):
     assert "it was closed: the Meta-Agent found the rules wrong" in str(errors)
 
 
+def test_the_last_fit_version_defines_a_type(setup):
+    """Neither the one with the best number, nor a later one that could not be entered."""
+    make, agents = setup
+    s, said = make(), []
+    agents.new, agents.plan = True, {"problem": {"trials": 3}}
+
+    def act(out, trial, task):
+        define(out, "jobs", "SC.WCT")
+        for change, files in (("first", {}), ("sounder", {"rules.py": OWN["rules.py"] + "# sounder\n"}), ("too easy", {"simple.py": OWN["solver.py"]})):
+            for f, text in files.items():
+                write(out / "jobs" / f, text)
+            said.append(trial({"entry": "jobs", "change": change}))
+    one_side(agents, "problem", act)
+    rec = play_round(s)
+    assert "your entry stays that of trial 2. It could not be entered: the strongest algorithm has a gap of 0: too easy" in said[2], said
+    assert [x["best"] for x in rec["trials"]["problem"]] == [True, True, False] and rec["new_types"] == ["SC.WCT"], rec
+    assert "# sounder" in (s.types.dir("SC.WCT") / "rules.py").read_text()
+
+
 def test_a_type_too_easy_or_too_loose_is_refused(setup):
     """A type whose simple method is as good as its solver shows nothing; rules that let a wrong solution through are found."""
     make, agents = setup
@@ -724,7 +747,7 @@ def test_a_type_too_easy_or_too_loose_is_refused(setup):
     one_side(agents, "problem", act)
     agents.new = True
     rec = play_round(s)
-    assert "otherwise nothing shows" in str(rec["first_check_failures"]["problem"]["easy"])
+    assert "too easy, at least 0.01 must be left" in str(s.state["reports"]["problem"]["errors"])
     rec = play_round(s)
     assert "as a solution better than" in str(rec["first_check_failures"]["problem"]["loose"])
     assert sorted(s.types.own) == ["RT.CVRP", "RT.TSP"]
