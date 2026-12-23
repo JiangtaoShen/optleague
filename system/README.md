@@ -8,47 +8,61 @@ system is in English: prompts, tasks, tables, entries and notes. Code refuses en
 ## The table
 
 Everything the league knows of its results is one table (`seos/table.py`): one page per problem type, a row per problem, a
-column per algorithm. Every algorithm runs once on the ten fixed score instances of every problem of its type. A match
-fills the blank cells on the pages of the round's types, and what has run is never run again.
+column per algorithm. Every algorithm runs once on the ten fixed score instances of every problem of its type. In a round
+each side works on one page, the same or another, and adds at most one row or one column to it; the match fills the blank cells,
+and what has run is never run again.
+As in PSRO, a new strategy is made against chosen ones of the other side; here the Meta-Agent, not a solver of the matrix, is
+the meta-strategy, there are many pages, and both sides carry what they learn from one page to the next. Its task is to keep
+the contest fair and fierce where nobody knows the true optimum.
+
+The table holds raw results only: mean objectives, which nothing ever changes. Beside them stands what each problem's own solver
+reached. There are no reference solutions: that solver is the one yardstick (`seos/metric.py`).
 
 | Term | Meaning |
 |---|---|
-| regret | How far a run stays from the best known objective of its instance: `(f - best) / abs(best)`, cut to 0..1; a failed run has 1. The fixed yardstick, by which growth over the whole league is measured |
-| metric | How the runs on one problem are scored, set by the Meta-Agent for that problem: `time` (1, 0.5 or 0.1: the share of the time limit at which the solution counts), `scale` (the regret that scores 1, from 0.001) and `over` (`mean` of all instances, or `worst`: the mean of the worst three) |
-| score | `min(1, regret at time / scale)`: 0 is best, 1 is worst |
-| cell | The score of an algorithm on a problem; blank until all its instances have run |
-| score of an algorithm | The mean of its column |
-| score of a problem | The lowest cell of the first algorithms written after it, under the metric of that round |
+| cell | The mean objective of an algorithm over the score instances of a problem; blank until all have run; N/A where the algorithm's own `applies(instance)` said, before it ran, that it is not made for such an instance |
+| gap | How far a run stays behind what the problem's `solver.py` reached on the same instance in minutes: `(f - s) / abs(s)`, cut to -1..1; below 0 it is better than the solver; without a solution it is 1. The solver runs once, so a gap never changes. The gap of a problem is that of its best algorithm |
+| metric | What the Meta-Agent sets for a side in a round: one to five entries of the other side, and for each its `weight`, `at` which share of the time limit solutions count (1, 0.5, 0.1), and `over` what: the `mean` of all instances, or the `worst` three |
+| weighted gap | The one number a side improves in its trials: the algorithm side lowers it, the problem side raises it |
+| opened | The gap a problem had when it came: what it brought |
+| gain | By how much an algorithm lowered the gap the best one before it had left: what it brought |
 
-The Meta-Agent decides how to set a metric. A good one keeps the best algorithm of a problem well away from both 0 and 1. Once algorithms get close to the best
-known, the Meta-Agent makes the scale smaller, or counts the worst instances or an earlier time, so there is always something left to
-win. This stays fair by construction: a metric holds for the whole row, so it favours no algorithm; it is read from stored runs,
-so nothing is run again; it is announced to both sides with its reason; the problem side earns nothing by a later
-tightening; and the regret beside every score does not move. At most 30 % of a type's problems may be scored before the end
-of the time limit: less time is one means of making a problem hard, never the only one.
+The weights are the mixed strategy of PSRO, set by the Meta-Agent from the raw results. It sets the metric and code computes with
+it, for drafts and for the algorithms they are compared with alike; admission goes by the same number. What must compare across
+rounds (gap, gain, evaluations) depends on no metric. A page shows the raw results, those of the solver and the gap of each
+problem; the overview, one line per type, shows what the last three rounds of each side brought there.
 
 `runs/<name>/table.xlsx` is the table for people, written after every round; the agents read it as CSV files.
 
-## One round: five stages, at most 60 minutes
+## One round: five stages, at most 125 minutes
 
 | Stage | What happens |
 |---|---|
-| plan | The **Meta-Agent** reads the table and chooses the two types of the round (one of them may be `new`, once every open type has had three rounds with a new algorithm), sets metrics, asks each side for up to three results, and judges new entries. A plan that breaks a rule is sent back once; what is still wrong is then left out |
-| write | The **Problem** and the **Algorithm Generator** work in parallel, one entry per type each. They know the Meta-Agent only as "the league": code replaces any name of it in what reaches them. Each sees the table and the other side's strongest and newest entries with code (never `solver.py`). Each may test drafts (`trial`; a draft problem is also solved by its own `solver.py` for 4 minutes with 3 seeds, so that its side sees nearly the gap the long reference will show) and run scripts of its own in the sandbox (`bench`) |
-| admit | Format and static scan locally; reproducibility, feasibility and a contract test on the cluster. One chance to repair. What `outbox/report.json` names and passes enters the library; the same file answers the league's requests |
-| play | The match fills the blank cells of the round's types, the newest entries first. What does not fit in the time stays blank until the type is played again |
-| reflect | Each side sees what its entries did and keeps its `kb/`: one card per type, modules, and skills with what it knows of methods |
+| plan | The **Meta-Agent** reads the whole table. For each side it chooses the page, the metric and the number of trials, 5 to 10; it judges new entries. It may ask the problem side for a new type instead of a page. A plan that breaks a rule is sent back once; what is still wrong is then filled in from the table |
+| write | The **Problem** and the **Algorithm Generator** work in parallel, one entry each. Each is told its page, its metric and its number of trials, and sees the code of the entries the metric names (never `solver.py`). Both iterate in the same way, below. The problem side may be asked for a new type instead |
+| admit | Code decides on the best version: all its trials made, at least half of the weight played; for an algorithm, a weighted gap lower than that of the best ones so far beyond noise (paired one-sided t test, 95 %); for a problem, a gap of 0.005 or more left to every algorithm that played. Then format, static scan and a contract test on the cluster, with one chance to repair. What is not entered stays in `outbox/` as a draft for the next round |
+| play | The new algorithm meets every problem of its page, the new problem every algorithm of its own; in the same job the solver of the new problem runs, from which its gaps are measured, so its row is complete at once. What does not fit in the time stays blank until the page is played again |
+| reflect | Each side sees its trials and what its entry did, and keeps its `kb/`: one card per type, modules, and skills with what it knows of methods |
+
+**The iteration** (`seos/trial.py`) is one framework for both sides; they differ in their role, in what a trial runs, and in the
+experience they gather. A side makes exactly the trials the plan gives it. Before each it looks for the cause of its number and writes the next
+version, by a small change or a whole rewrite. Code evaluates it by the metric and keeps every version with its number. Which of them is
+the parent of the next version is the side's choice, not necessarily the best: `pick` puts it back in `outbox/`, with the modules of `kb/`
+it imports. After the last trial the best version is the entry; a side that stops early is sent back. In a trial of an algorithm it runs beside the best one of
+each problem on the same six instances and two seeds; a problem is played by the algorithms of its metric on four instances, the
+same all round, beside three minutes of its own `solver.py` with three seeds. What is N/A is left out and the others take its
+share. Scripts of its own run in the sandbox with `bench`.
 
 Round 0 has only the match: the first problems and the simple methods of their types.
 Each agent is one Claude Code conversation over many rounds: the whole task comes once, then only what is new. Once an
-agent's context reaches its `agents.<role>.handover_tokens` (500k of a 1M window), it writes `kb/handover.md` in its next
-plan or reflection, and its next round starts a new conversation from that and its other files. Claude Code's own
-compaction is off. Each commit keeps a copy of the three conversations in the run's `sessions/`, so a restore brings them
+agent's context reaches its `agents.<role>.handover_tokens` (500k of a 1M window), a new conversation takes over. A side writes
+`kb/handover.md` for it in its next reflection; the Meta-Agent keeps no notes, so its new one starts from the table, the last
+plan and the libraries. Claude Code's own compaction is off. Each commit keeps a copy of the three conversations in the run's `sessions/`, so a restore brings them
 back with `world/`.
 
-Each agent may keep skills, `kb/skills/<name>/SKILL.md`: their descriptions are before it in every call, and it calls one up
+Each side may keep skills, `kb/skills/<name>/SKILL.md`: their descriptions are before it in every call, and it calls one up
 with the Skill tool when it applies. Before each call code checks them (`seos/skills.py`) and loads them as a plugin built
-afresh. Claude Code runs with hooks off, commands in skills off, and its built-in skills and plugins off, so an agent
+afresh. Claude Code runs with hooks off, commands in skills off, and its built-in skills and plugins off, so a side
 sees its own skills and nothing else, and nothing in a skill runs on this machine.
 
 ## Problem types
@@ -72,10 +86,10 @@ nonsense, the solver solves its own instances, and it beats `simple.py` by at le
 whether rules and statement agree and whether the type is really new; it can close a faulty type for good. An accepted
 type never changes. `new_types: false` in the settings gives a closed league with the types of `seeds/types/` only.
 
-**References.** When a problem is admitted, its instances are fixed: 10 for scores, 5 for trials. One job then runs its
-`solver.py` on each with 4 seeds of 20 minutes, in the background (`seos/references.py`). The best known of an instance is
-the best of these runs and of every legitimate algorithm since, so an algorithm that beats the reference raises the bar
-for all. The column `solver_short` shows what the same solver reaches in the algorithms' own time.
+**Instances and solver.** When a problem is admitted, its instances are fixed: 10 for the table, 6 for trials
+(`seos/instances.py`). In its first match its `solver.py` runs 3 minutes with 3 seeds on each of them, on the cluster like every
+other run; the best of the three is what gaps are measured from, for good. A strong solver is the problem side's
+responsibility: where algorithms beat it, the problem opens no gap.
 
 CO-Bench and ALE-Bench are for the evaluation only; they lie outside git in `../shelf/`, and no agent may read them.
 
@@ -104,8 +118,8 @@ Waiting and undone work do not count as running time.
 | Path | Content | Undone with a stage? |
 |---|---|---|
 | `table.xlsx` | the table after the last round | written anew every round |
-| `world/meta`, `world/problem_side`, `world/algorithm_side` | the agents' directories: inbox, outbox, `kb/`, and each side's library | yes |
-| `world/system/` | `state.json`; one file per round in `results/` (every scored run) and `rounds/` (plan, verdicts, entries, failures, times, overview); the fixed instances, best known values and metrics of every problem; `setup/` (the settings, prompts and code of this run) | yes |
+| `world/meta`, `world/problem_side`, `world/algorithm_side` | the agents' directories: inbox and outbox, and each side's `kb/` and library | yes |
+| `world/system/` | `state.json`; one file per round in `results/` (every scored run) and `rounds/` (plan, verdicts, entries, failures, times, overview); the fixed instances of every problem and what its solver reached on them; `setup/` (the settings, prompts and code of this run) | yes |
 | `history.git` | every version of `world/`, one commit per stage and a tag per round, such as `round-00012` | - |
 | `ledger.jsonl` | cost of every agent call (USD, tokens, model, context) and cluster job (core hours); a call stopped from outside is priced from its tokens at `agents.prices` | no |
 | `archive/round_*.tar.gz` | per agent call: prompts, transcript, settings, result; per cluster job: code and outcome | no |
@@ -172,28 +186,25 @@ them, as a variant of `config/evaluation.yaml`; `--models` runs it on others tha
 | E2 | The algorithm agents design an algorithm for each problem of a fixed set, in several attempts of one conversation; after each they see their results on fresh instances | `attempts.csv`, `results.csv`, `problem_set.csv` |
 | pose, lib | The problem agent of one version poses a test set, which is frozen; every version's library plays it as it stands, without any agent | `T/`, `results.csv` |
 
-Evaluations score with the raw regret, never with a metric of the league, so versions compare on one yardstick. The best
-known of an instance is the best of one long run of the problem's `solver.py` (made once, kept in `evaluations/references/`)
+Evaluations measure regret, `(f - best) / abs(best)` cut to 0..1, against one best known for all, so versions compare on one
+yardstick. The best known of an instance is the best of one long run of the problem's `solver.py` (made once, kept in `evaluations/references/`)
 and of every algorithm that played it. Results never go back into a run. What is done is on disk and not done again, so a
 stopped evaluation is continued by the same command. The defaults are hundreds of real agent calls: try a small config with one or two
 versions first.
 
 ## Guaranteed by code, not by prompts
 
-- Agents write only in their own directory and read only it and the folders named for them. They cannot run code: `trial` and
+- Agents write only in their own directory and read only it and the folders named for them. They cannot run code: `trial`, `pick` and
   `bench` only pass names to `seos/trial.py`, which checks them and decides what runs, in the same sandbox as an entry.
-- Instance seeds and reference solutions never reach an agent.
+- Instance seeds and the solutions of solvers never reach an agent.
 - Rules and solvers written by the problem side are as untrusted as any entry: each runs in a sandbox of its own, apart from
   the algorithm.
-- The algorithm's sandbox gets the instance and a seed of its own that says nothing about the instance: no reference,
-  network, home directory or other processes. LKH and PyVRP are there for a `solver.py` only. A run is one process on one
+- The algorithm's sandbox gets the instance and a seed of its own that says nothing about the instance: no network, home directory or other processes. LKH and PyVRP are there for a `solver.py` only. A run is one process on one
   core; a second process or a change of core is refused by the kernel.
 - The time limit is measured outside, when a message arrives. Frequent reports neither extend a run nor end it.
-- The Meta-Agent can choose types, metrics and requests and judge entries, within the limits of `seos/governance.py`. It cannot
-  touch a stored run, the best known values, the sandbox or the spending limits.
-- A side can change only its own library, never code or a verdict. An entry judged illegitimate leaves the table, and no longer
-  counts as best known.
-- Indexes of a type show at most 60 entries (the strongest and the newest); `all.md` beside them is complete.
+- The Meta-Agent can choose pages and metrics and judge entries, within the limits of `seos/governance.py`. It cannot
+  touch a stored run, the sandbox or the spending limits.
+- A side can change only its own library, never code or a verdict. An entry judged illegitimate leaves the table.
 - All runs use one CPU type (`constraint: epyc`), one core and the same instances and limits per problem.
 - The HPC **login node never computes**: it only receives files and submits and queries jobs. Unpacking, Python and pip
   happen inside jobs. `Slurm.ssh` refuses any other command.
@@ -202,14 +213,15 @@ versions first.
 
     run.py              command line, lock, waiting and retrying
     seos/loop.py        the five stages
-    seos/table.py       the table, metrics and scores     seos/references.py   fixed instances, long references, best known
+    seos/metric.py      the gap of a run, and what the metric of a round makes of it
+    seos/table.py       the table of raw results       seos/instances.py    fixed instances, and the runs of the solvers
     seos/governance.py  limits of a plan                  seos/tasks.py        what each agent is asked
     seos/store.py       the run folder: versions, records seos/views.py        results and costs as text
     seos/library.py     entries and indexes               seos/catalogue.py    the problem types
-    seos/outbox.py      what the agents hand in           seos/lint.py         local checks
+    seos/outbox.py      the drafts of the agents           seos/lint.py         local checks
     seos/kb.py          kb/ and its health report         seos/modules.py      kb/ modules an entry imports, frozen into it
-    seos/skills.py      the agents' skills: checked, then loaded as a plugin
-    seos/trial.py       what trials and benches may run   seos/lab_tool.py     the tools the agents see
+    seos/skills.py      the sides' skills: checked, then loaded as a plugin
+    seos/trial.py       trials and benches                seos/lab_tool.py     the tools the agents see
     seos/agents.py      Claude Code calls                 seos/transport.py    Slurm jobs
     seos/children.py    agents and local jobs die with the run, however it ends
     seos/files.py       file helpers                      seos/ids.py          entry IDs
@@ -224,7 +236,7 @@ versions first.
 
 | Command | Covers |
 |---|---|
-| `python -m pytest tests` | rounds, table, metrics, records, forks; kills, crashes and outages at every stage; export and evaluations (scripted agents, trusted code) |
+| `python -m pytest tests` | rounds, trials, table, plan, records, forks; kills, crashes and outages at every stage; export and evaluations (scripted agents, trusted code) |
 | `hpc/test_sandbox.sh` as a Slurm job | escape attempts and scoring inside `bwrap` |
 | `python tests/check_agent_confinement.py` | one cheap real agent trying to leave its directory |
 | `python tests/check_skills.py` | real calls: an agent sees only its own skills, a hostile skill runs nothing |

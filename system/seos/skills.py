@@ -1,4 +1,4 @@
-"""An agent's skills: kb/skills/<name>/SKILL.md, written like any other file of its own space.
+"""A side's skills: kb/skills/<name>/SKILL.md, written like any other file of its own space.
 
 Before each call, code builds from them a plugin that Claude Code loads, so the agent sees the description of every
 skill and can call one up when it applies. Only the name, the description and the text pass. A skill must not bring

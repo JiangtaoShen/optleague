@@ -71,6 +71,10 @@ def draft_code(side, draft):
     return pack(files[CODE_FILE[side]], mods.get("code") or {}), pack(solver, mods.get("solver") or {}) if solver else None
 
 
+def hash_of(side, draft):
+    return code_hash(*draft_code(side, draft))
+
+
 def check_modules(draft):
     mods = draft.get("modules") or {}
     every = {**(mods.get("solver") or {}), **(mods.get("code") or {})}
@@ -162,7 +166,7 @@ def _check_draft(side, draft, library, types, new_types):
         errors += [f"solver.py: {e}" for e in scan_code("solver", solver, module_names(mods.get("solver") or {}))] if solver else \
             ([] if "type" in meta else ["solver.py is missing"])           # check_type has said so for a new type
     errors += check_modules(draft)
-    twin = library.find_hash(code_hash(*draft_code(side, draft)))
+    twin = library.find_hash(hash_of(side, draft))
     if twin:
         errors.append(f"code is identical to {twin}")
     kind = "generator" if side == "problem" else "solve"

@@ -137,9 +137,11 @@ def test_each_agent_gets_its_own_skills_and_hears_why_one_is_refused(tmp_path):
     skill(s.side["algorithm"] / "kb" / "skills", "loud", "name: loud\ndescription: d\nmodel: x")
     play_round(s)
     play_round(s)
-    homes = {"meta": s.meta, "problem_generator": s.side["problem"], "algorithm_generator": s.side["algorithm"]}
+    homes = {"problem_generator": s.side["problem"], "algorithm_generator": s.side["algorithm"]}
     for role, home in homes.items():
         assert {pathlib.Path(p) for p in agents.skills[role]} == {home / "kb" / "skills"}, role
+    assert set(agents.skills["meta"]) == {None} and set(agents.writable["meta"]) == {("outbox",)}     # it keeps no knowledge of its own
+    assert not (s.meta / "kb").exists() and not any("kb/" in c["task"] or "kill" in c["task"] for c in agents.seen["meta"])
     first = {role: [c["task"] for c in agents.seen[role] if c["task"].startswith("# Round")][0] for role in homes}
     assert all("kb/skills/<name>/SKILL.md" in t for t in first.values())
     later = [c["task"] for c in agents.seen["algorithm_generator"] if c["task"].startswith("# Round")][-1]

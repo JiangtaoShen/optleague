@@ -1,69 +1,56 @@
-"""The task text each agent receives. Roles and beliefs are in prompts/ and stay fixed during a run."""
+"""The task text each agent receives. The roles are in prompts/ and stay fixed during a run."""
 import json
-import re
 
 from . import skills
 from .catalogue import SECONDS
-from .governance import behind, may_open
-from .ids import class_of
 from .library import CODE_FILE, CONTEXT
 from .lint import ALLOWED_IMPORTS, OUTSIDE_SOLVERS, README_HEADINGS
-from .table import TIMES, WORST, in_words
+from .metric import TIMES, WORST, in_words
 from .worker.main import LEAST_MARGIN
 
 
-def as_league(text):
-    """The two sides know only the league: any name of the Meta-Agent in what reaches them becomes the league."""
-    return re.sub(r"\b(?:the\s+)?meta[\s_-]*agent\b", "the league", str(text), flags=re.I)
+GAP = """The gap says how far a run stays behind the problem's own solver.py, which had minutes on the same instance: 0.05 is 5 %
+worse, 0 as good, below 0 better, 1 no valid solution. Code computes it."""
 
-
-SCORE = f"""The regret of a run is how far its objective stays from the best solution known for its instance, from 0 (as good as the
-best known) to 1 (a failed run). The best known comes from the league's long runs of the problem's solver.py and from every
-solution any algorithm has found; when it improves, earlier regrets on that instance grow.
-Each problem has a metric, which the league sets and may change at the start of a round, and which turns regrets into scores:
-  time   {', '.join(f"{t:g}" for t in TIMES)}: at which share of the time limit the solution counts
-  scale  the regret that scores 1
-  over   mean: all score instances count; worst: only the {WORST} with the highest scores
-The score is the regret at that time divided by scale, at most 1: 0 is best, 1 is worst. As long as a problem has no metric
-its score is the regret itself. A new metric holds for the whole row, for old entries and new ones alike."""
+PAGE = """one page: a row per problem, a column per algorithm. A cell is the raw result, the mean objective of the algorithm
+  over the problem's instances; the first line says whether lower or higher is better. Compare within a row.
+  Blank: not run yet; N/A: the algorithm does not handle such instances; "2 failed, else 105": the mean of its other runs.
+  Behind the cells:
+  solver     the same for the problem's solver.py
+  gap        that of the best algorithm
+  The last line: on how many problems each algorithm is the best"""
 
 SKILLS = f"""## Skills
-How you work in a kind of situation, which you want to recall whenever it comes up, you may keep as a skill, one for each
-kind: kb/skills/<name>/SKILL.md. It begins with these lines, and nothing else stands between them:
+What you know of a method, or how you work in a kind of situation, you may keep as a skill: kb/skills/<name>/SKILL.md, which
+begins with exactly these lines:
 ---
 name: <the name of its folder: a-z 0-9 -, at most 40 characters>
 description: <when it applies, one line of at most {skills.DESCRIPTION} characters>
 ---
-In every call, a new conversation too, the descriptions of all your skills are before you, and you call one up with the Skill
-tool as {skills.PLUGIN}:<name>. SKILL.md has at most {skills.LINES} lines and no !` or ```!; other files in its folder you read as
-files. What you know of a method goes here too: when to use it and why, with the evidence, in which types it worked and where
-it failed; its code stays in kb/lib/, to which the skill points. Keep few and good ones: {{soft}} at most is the aim,
-{skills.MOST} the limit. In every reflection, change the skills you used according to the scores; merge two that say the same;
-delete those not used for long or shown not to work. A skill that breaks these rules is not loaded, and you are told why."""
+The descriptions of your skills are before you in every call, and you call one up with the Skill tool as {skills.PLUGIN}:<name>. A skill
+says when to use what and why, with the evidence; its code is in kb/lib/. SKILL.md has at most {skills.LINES} lines and no !` or ```!;
+other files in its folder you read as files. Aim for {{soft}} skills at most; {skills.MOST} is the limit. A skill that breaks these rules is
+not loaded, and you are told why."""
 
 
 def refusals(refused):
     return f"\nSkills not loaded: {'; '.join(refused)}." if refused else ""
 
 
-def kb_rules(side, cfg):
+def kb_rules(cfg):
     k = cfg["kb"]
-    catalogue = ". For you the most important one is a catalogue of weaknesses: which\n  kind of method fails on which structure" if side == "problem" else ""
     return f"""## Your own space
-kb/ is your expertise. It holds only your best current understanding: new experience rewrites what is there instead of
-being added below it. The league keeps every earlier version; you need not. Your conversation goes on from round to round
-until its context reaches a limit; then a new one takes over, which knows only kb/ and your library.
+kb/ is your expertise: your best current understanding, kept in order. Your conversation goes on from round to round until its
+context reaches a limit; then a new one takes over, which knows only kb/ and your library.
 The league sets the skeleton of kb/, you decide its content:
 - kb/README.md: the index, at most 150 lines. Every file must be found from here
-- kb/lib/: reusable components, each with one canonical implementation, a note on its interface and a small test
+- kb/lib/: reusable components, each with a note on its interface and a small test
 - kb/types/<type>/card.md: the type card, at most 40 lines: its structure, the components that work, the strongest entries,
   known weaknesses, and what was tried and did not work
-- kb/skills/: methods and ways of working, see below{catalogue}
+- kb/skills/: methods and ways of working, see below
 - kb/scratch/: scripts for the moment. What stays untouched for {k['scratch_rounds']} rounds, code deletes
-Rules: new code starts in scratch/; used in a type, it moves to types/<type>/; used in a second type, it is distilled into
-lib/ and the copies are deleted. One version only: a better implementation replaces the file, no v2 or v3; variants are
-parameters. Budget: kb/ at most {k['max_bytes'] / 1e6:.0f} MB, lib/ about {k['lib_modules']} modules; when over, merge before you add.
-To delete a file, write it empty.
+New code starts in scratch/, moves to types/<type>/ once it is used in a type, and to lib/ once it is used in a second one. Keep one
+version of each. Budget: kb/ at most {k['max_bytes'] / 1e6:.0f} MB, lib/ about {k['lib_modules']} modules. To delete a file, write it empty.
 Your entries may import Python modules you keep in kb/: kb/lib/ls.py is `from lib import ls`, under the same rules as entry code.
 When an entry is accepted, the modules it imports are copied into it, so later changes to kb/ do not change it; the other
 side sees them with its code.
@@ -72,10 +59,9 @@ side sees them with its code.
 
 
 def kb_line(kb, cfg):
-    (files, size), changed, refused = kb
+    (files, size), refused = kb
     over = " You are over the limit: make room first." if size > cfg["kb"]["max_bytes"] else ""
-    return (f"kb/: {files} file{'' if files == 1 else 's'}, {size / 1e6:.2f} MB of {cfg['kb']['max_bytes'] / 1e6:.0f} MB.{over} "
-            f"Since your last round: {'; '.join(changed) or 'no change'}.{refusals(refused)}")
+    return (f"kb/: {files} file{'' if files == 1 else 's'}, {size / 1e6:.2f} MB of {cfg['kb']['max_bytes'] / 1e6:.0f} MB.{over}{refusals(refused)}")
 
 
 HEIR = "\nAn earlier conversation of yours handed over to you in kb/handover.md."
@@ -84,48 +70,34 @@ HEIR = "\nAn earlier conversation of yours handed over to you in kb/handover.md.
 def handing_over():
     return """
 ## Hand over
-After this round a new conversation takes over, which knows nothing of this one. kb/ is in order; write only
+After this round a new conversation takes over, which knows nothing of this one. Write
 kb/handover.md for it: what you are pursuing and why, and what you would do next.
 """
 
 
 # ---------- the Meta-Agent ----------
 PLAN_JSON = """{{
- "types": [{{"type": "<type>", "reason": "citing the table"}}],
-     the {types} types of this round. Each side writes one entry for each. {new}
- "metrics": [{{"problem": "<id>", "time": {times}, "scale": {least:g} to 1, "over": "mean" or "worst", "reason": "citing the table"}}],
-     one for every problem of these types that has none yet, and the changes you want on any problem. {unset}
- "requests": {{"problem": [...], "algorithm": [...]}},
-     at most {requests} a side: what must be reached this round and why, as a result that can be checked,
+ "algorithm": {{"type": "<type>", "metric": {{"<problem>": {{"weight": 0.7, "at": 1, "over": "mean"}}, ...}}, "trials": 8, "reason": "citing the table"}},
+ "problem": {{"type": "<type>", "metric": {{"<algorithm>": {{"weight": 1, "at": 1, "over": "mean"}}, ...}}, "trials": 8, "reason": "citing the table"}},
  "verdicts": [{{"id": "...", "legitimate": true or false, "reason": "what the code does and why that is fair or not"}}]
-}}"""
-
-METRICS = """## The metrics
-How you set and adapt them is your decision. What you need to know:
-- best_regret and the regrets in the last line of a page do not depend on any metric. While references says running, the best
-  known is still provisional
-- solver_short is the regret of the problem's own solver.py at the algorithms' time limit. High: much of the gap is time, not
-  method
-- A metric holds for the whole row. At most {early:.0%} of a type's problems may be scored before the end of the time, and
-  scale is at least {least:g}
-"""
+}}
+"type" is the page a side works on{new}. Its metric names 1 to {targets} problems of it for the algorithm side to design for, or 1 to {targets} of
+its algorithms for the problem side to pose against, and for each:
+  weight  how much it counts, above 0 and at most 1; code scales the weights to sum to 1
+  at      the share of the time limit at which the solution of a run is taken: {times}
+  over    mean of all instances, or worst: the mean of the {worst} with the largest gaps
+The weighted gap is the number a side improves in its trials, the algorithm side downwards, the problem side upwards, and by
+which code admits its entry; "trials" is how many it makes, from {least} to {most}. A side also sees the code of the
+entries in its metric; your reasons are for the record."""
 
 
-def meta(t, cfg, libraries, to_judge, league, minutes, kb, resumed=False, handover=False, heir=False):
+def meta(t, cfg, libraries, to_judge, minutes, resumed=False):
     """The whole task when a conversation starts; while it goes on, only what is new in this round.
-    to_judge: {entry: [its files]}. league: as check_plan gets it. handover: this is the conversation's last round; heir: one
-    handed over to this one."""
+    to_judge: {entry: [its files]}."""
     g = cfg["governance"]
-    unset = [p for ps in league["problems"].values() for p, m in ps.items() if m is None]
-    if may_open(league, cfg):
-        new = 'One of them may be "new": then the problem side defines a new type, and the algorithm side answers it in a later round,'
-    else:
-        new = f"No new type this round: {behind(league, cfg)},"
-    plan = PLAN_JSON.format(types=min(g["types"], len(league["types"]) + may_open(league, cfg)), new=new, times=" or ".join(f"{x:g}" for x in TIMES),
-                            least=g["least_scale"], requests=g["max_requests"],
-                            unset=f"Without one: {', '.join(unset)}," if unset else "Every problem has one,")
+    new = '; {"type": "new", "trials": 8, "reason": "..."} asks the problem side to define a new type instead' if cfg.get("new_types", True) else ""
+    plan = PLAN_JSON.format(new=new, targets=g["targets"], times=", ".join(f"{x:g}" for x in TIMES), worst=WORST, least=g["trials"][0], most=g["trials"][1])
     judge = "\n".join(f"- {i}: {', '.join(files)}" for i, files in to_judge.items()) or "None this round."
-    last = handing_over() if handover else ""
     if resumed:
         return f"""# Round {t}: plan
 
@@ -133,76 +105,53 @@ You have {minutes:.0f} minutes. inbox/ and the libraries are updated for this ro
 limits are as before.
 
 ## Judge
-Not judged yet, each with the files to read, as before: a .diff has every change against the code of a parent you have judged.
+Not judged yet, each with the files to read, as before: a .diff has every change against the code of a parent judged before.
 Read every file to its end, then give a verdict:
 {judge}
 
 ## Write
-outbox/plan.json, outbox/to_problem_side.md and outbox/to_algorithm_side.md, as before:
+outbox/plan.json, as before:
 {plan}
-{last}
-{kb_line(kb, cfg)}
 """
     return f"""# Round {t}: plan
 
-You have {minutes:.0f} minutes.{HEIR if heir else ''}
+You have {minutes:.0f} minutes.
 
 ## Read
 - inbox/table/overview.csv: one line per type; the columns are below
-- inbox/table/<type>.csv: the page of a type, problems x algorithms, each cell the score of that algorithm on that problem.
-  Every algorithm meets every problem of its type; a blank cell has not been run yet
-- inbox/table/metrics.csv: every metric you have set, with your reasons
+- inbox/table/<type>.csv: {PAGE}
 - inbox/types.csv: every type there has been, what it is about, and why it was closed if it was
-- inbox/health/problem.md and inbox/health/algorithm.md: what code sees in each side's kb/, among it how
-  many lines it added and removed; the content is closed to you
-- inbox/reports.yaml: each side's answers to your requests, and what it wants you to know
+- inbox/reports.yaml: of each side, what it changed in every trial of the last round and what came of it, and whether its entry was
+  entered or why not
 - inbox/last_plan.json: your last plan; {libraries['problem']}/index.md and {libraries['algorithm']}/index.md: the two
-  libraries, by type; kb/: your own space
+  libraries, by type
 
-{SCORE}
+{GAP}
 
-## The table
-Overview:
-- iterations: the rounds in which the algorithm side wrote a new algorithm for the type
-- gap: for each problem the best score of any algorithm, averaged over the problems: what is left to gain; regret: the same
-  in raw regret, which can be compared over the whole league
-- last_improvement: by how much the newest algorithm lowered the best scores
-- last_problem_score: what the first answer to the newest problem left. The first answer is the first algorithm written after
-  the problem; low means the problem was too easy
-- rounds_since_chosen: rounds since the type was last one of the round's types
-On a page, besides the cells: best, first_answer and last_gain are the same numbers for one problem; best_regret, solver_short
-and references are explained below; the last lines are each algorithm's score and raw regret, averaged over its column.
+The overview:
+- algorithms: how many the algorithm side has written; unanswered: how many problems nobody has worked on since they came
+- gap: the mean over the problems
+- gains: of the last three rounds in which the algorithm side worked there, the largest gain of its new algorithm on any
+  problem; opened: of the last three in which the problem side did, the gap its new problem opened; - if nothing was entered
 
-{METRICS.format(early=g['early_share'], least=g['least_scale'])}
 ## Judge
-No one has judged these entries yet. They are listed with the files to read: read every one of them to its end, the modules
-too, then give a verdict. Where you have judged the parent of an entry, inbox/changes/<id>.diff stands for its code: every
-change of the code and its modules against the parent, with {CONTEXT} lines around each; everything else is as in the parent.
-Those you do not get to come back later.
+These entries wait for a verdict, each with the files to read; read them to the end. Where the parent of an entry was judged
+before, inbox/changes/<id>.diff stands for its code: every change of the code and its modules against the parent, with {CONTEXT}
+lines around each. Those you do not get to come back later.
 {judge}
 With new evidence you may also change the verdict on an entry that has played.
 An entry that defines a type brings the statement, the rules and the simple method of its type, which is the type's first
 algorithm: judge them too. The rules must say exactly what the statement says; it must be a real optimisation problem, close
 to a real application, whose difficulty comes from its structure; and it must differ from the other types in what is decided
-or allowed, not only in its data or its name. If the rules themselves are wrong or can be tricked, give a verdict with the
+or allowed. If the rules themselves are wrong or can be tricked, give a verdict with the
 type code as id and legitimate false: the type is closed for good, with all its entries.
 
 ## Write outbox/plan.json
-After you have read, checked and judged. What is saved at the time limit counts, so write it while a few minutes are left.
+What is saved at the time limit counts.
 {plan}
 Code checks the plan. One that fails is sent back to you with the reasons, and you have at least {cfg['minutes']['plan_again']} minutes to correct it.
 
-outbox/to_problem_side.md and outbox/to_algorithm_side.md: your reading of the results for each side, at most 40 lines each,
-with the metrics you changed and why. The table is attached by code.
-
-The whole round must end within {cfg['round_minutes']} minutes, your own time included. Write everything in English.
-{last}
-## Your own space
-kb/ is yours: keep there your judgement of each type and what it rests on, short. Your conversation goes on from round to
-round until its context reaches a limit; then a new one takes over, which knows only what is there and in inbox/.
-{kb_line(kb, cfg)}
-
-{SKILLS.format(soft=cfg['kb']['skills_soft'])}
+Write everything in English.
 """
 
 
@@ -217,201 +166,173 @@ Do what is missing, then correct outbox/plan.json: it is as you left it, and eve
 
 
 # ---------- the two sides write ----------
-REPLY = """{}
-Fulfil each request, or show with evidence why it is wrong or impossible. How you do it is your decision. Answer in outbox/report.json."""
-
 OWN_TYPES = f"""## Defining a new type
 Any combinatorial optimisation problem that can be stated on paper, best one from a real application: production
 scheduling, logistics, energy, networks, allocation of resources. What has to hold: the whole instance is known at the start,
-the solution is a JSON value, every instance has a feasible solution, and somebody can do better than the obvious method,
-which you must show.
+the solution is a JSON value, and every instance has a feasible solution.
 A folder that defines a type holds, besides README.md and generator.py with generate(seed) -> instance (a JSON object, made
 in under 30 s, the same for the same seed and different for different seeds):
   card.yaml     as above, with a new class code XX.YYYY (two letters for the family, 2 to 8 letters or digits for the type,
                 starting with a letter; the code is also in the IDs), and
                 type: {{title: "...", structure: "...", objective: minimize or maximize, seconds: {SECONDS[0]} to {SECONDS[1]}}}
                 structure, in at most 160 characters: what is decided, what constrains it and what it costs.
-                seconds is the time limit of a run, set for good, the same for every problem of the type. A simple problem
-                that is hard only because its time is short is not a new type
+                seconds is the time limit of a run, set for good, the same for every problem of the type
   statement.md  everything the algorithm side needs, at most 120 lines: instance format with all fields and limits, solution
                 format, constraints with the tolerance for real numbers, objective, a tiny example with its cost
   rules.py      check_instance(instance): raises ValueError if an instance breaks a limit of the statement;
                 evaluate(instance, solution) -> number: raises ValueError, with the reason, if the solution breaks a
                 constraint. It must check everything, give the same value every time, take under 0.5 s, and not change the instance.
-                Regret is relative to the best known, so good solutions must stay clearly away from 0: where the natural
+                Gaps are relative to the objective, so good solutions must stay clearly away from 0: where the natural
                 objective can reach 0 (a count of violations, a lateness), add a fixed constant that the statement names
   simple.py     solve(instance, budget_s, seed, report): the obvious method, written honestly. It becomes the first
                 algorithm of the type (simple-method), and solver.py must beat it by at least {LEAST_MARGIN:.0%} on average
   solver.py     solve(instance, budget_s, seed, report): the best you can do, and the longer it runs the better: it keeps
-                calling report with better solutions. The league runs it long on every instance to get the reference. The
-                algorithm side never sees it. It may use scipy.optimize.milp and, unlike any other file, the packages
-                {' and '.join(sorted(OUTSIDE_SOLVERS))} (LKH for tours, PyVRP for vehicle routing)
+                calling report with better solutions. The algorithm side never sees it. It may use scipy.optimize.milp, and it alone
+                may import {' and '.join(sorted(OUTSIDE_SOLVERS))} (LKH for tours, PyVRP for vehicle routing)
 solve() returns a solution and calls report(solution) for every better one it finds on the way: at the time limit the process is
 killed and the best reported one counts.
-Once a type is in, it does not change. More problems of it need only card.yaml (without type), README.md and generator.py; add a
-solver.py when you have a better one, otherwise the last one is used. Your types are in library/<family>/<code>/type/, beside
+Use the trials to make the rules sound and the solver strong.
+Once a type is in, it does not change. More problems of it need only card.yaml (without type), README.md and generator.py,
+and solver.py when you have a better one. Your types are in library/<family>/<code>/type/, beside
 the problems of each.
 """
 SOLVE = """## What you write
 algorithm.py with solve(instance: dict, budget_s: float, seed: int, report). It returns a solution in the format of the
 statement, and calls report(solution) whenever it has found a better one: at the time limit the process is killed and the
-best reported solution counts. Report improvements only: of several reports in quick succession just the last one is looked at.
+best reported solution counts. Code that only chooses between algorithms that exist is not a new algorithm.
+It may also have applies(instance) -> bool, quick and without solving anything: False says that the method cannot treat the
+structure of such an instance, which the README names. Its cell is then N/A and counts neither for nor against it.
 """
 
 
-def focus_list(round_types):
-    return "\n".join(f"- {c} {title}: {structure.rstrip('.')}." + ("" if answered else " NEW TO YOU.") for c, title, structure, answered in round_types)
-
-
-def generator(side, t, plan, cfg, kb, minutes, round_types, resumed=False, heir=False):
-    """round_types: [(type, title, structure, answered before)] the side writes for this round, one entry each."""
-    problem, c = side == "problem", cfg["references"]
-    new_type = "\nThe league also asks you to define a new type this round, as one more entry." if problem and plan["new_type"] else ""
-    changed = "\n".join(f"- {m['problem']}: {in_words(m)}. {as_league(m['reason'])}" for m in plan["metrics"] if class_of(m["problem"]) in {x[0] for x in round_types})
-    metrics = f"\nMetrics that hold from this round on:\n{changed}\n" if changed else ""
-    asked = "\n".join(f"{n}. {as_league(r)}" for n, r in enumerate(plan["requests"][side], 1))
-    focus = f"""Write one entry for each of these types, and only for these.{new_type}
-{focus_list(round_types)}
-In each of them your new entry plays every {'algorithm' if problem else 'problem'} of the type, the old ones too; their code is in inbox/opponents/<type>/.
-{metrics}"""
-    requests = REPLY.format(asked) if asked else "Nothing in particular this round."
+def generator(side, t, plan, cfg, kb, minutes, about, resumed=False, heir=False):
+    """about: (title, structure, whether an algorithm of this side exists) of the round's type, or None if there is none."""
+    problem, c, n = side == "problem", cfg["instances"], plan["trials"][side]
+    if problem and plan["new_type"]:
+        focus = """Define a new type of problem, with its first problem. Nothing else is asked of you this round.
+Your number is the gap that the type's simple method leaves to your solver.py: raise it."""
+    else:
+        title, structure, answered = about
+        counts = "\n".join(f"- {i}: {in_words(rule)}" for i, rule in plan["metric"][side].items())
+        focus = f"""Your type this round is {plan['pages'][side]} {title}: {structure.rstrip('.')}.{'' if answered else ' NEW TO YOU.'}
+Write one new {'problem of it against these algorithms' if problem else 'algorithm of it for these problems'}, whose code is in inbox/targets/. This is your metric:
+{counts}
+The weighted gap is your number: {'raise' if problem else 'lower'} it. Once entered, your {'problem is played by every algorithm' if problem else 'algorithm plays every problem'} of the type."""
     if resumed:
-        return f"""# Round {t}: write your entries
+        return f"""# Round {t}: write your entry
 
 {focus}
 
-## What the league asks of you
-{requests}
-
-You have {minutes:.0f} minutes, {cfg['trial']['per_round']} trials and {cfg['bench']['per_round']} benches. inbox/ is updated for this round and
-outbox/ is empty; files, formats and limits are as before.
+You have {minutes:.0f} minutes, {n} trials to make and up to {cfg['bench']['per_round']} benches. inbox/ is updated for this
+round; outbox/ still has your drafts if none was entered last round. The steps, files, formats and limits are as before.
 
 {kb_line(kb, cfg)}
 """
     if problem:
-        trial = f"""Trials
-of a draft use {cfg['trial']['instances']} fresh instances: the {cfg['trial']['opponents']} strongest algorithms of the type play them, or those
-you name, and your solver.py runs {cfg['trial']['solver_minutes']} minutes on each with {cfg['trial']['solver_seeds']} seeds. You get the regret of each run against the best found
-there, close to what the league's long runs will show: when the strongest algorithm is near 0 here, the problem is too easy.
-Such a trial takes about {cfg['trial']['solver_minutes'] + 1} minutes, less when little time is left, and then it shows less of the gap: start early."""
+        trial = f"""A trial makes {cfg['trial']['instances']} instances, the same in all trials of a round: the algorithms of your metric play them, and your solver.py runs {c['minutes']} minutes on each with
+{c['seeds']} seeds. It takes about {c['minutes'] + 1} minutes. An algorithm whose applies() says no is N/A: it is left out and the others take its
+share, but at least {cfg['trial']['least_weight']:.0%} of the weight must have played.
+Your problem is entered if every algorithm that played is left with a gap of at least {cfg['trial']['least_gap']:g}."""
         own = f"""## Your problems
-Each new problem is a family: an instance generator, with a README on why the family is hard. When the league admits it, it
-makes all its instances at once from your generator, {c['pools']['score']} for the score and {c['pools']['trial']} for trials, and they never change. Then it runs your
-solver.py for {c['minutes']} minutes with {c['seeds']} seeds on each: the best it finds is the reference.
-What makes a problem good:
-- legitimate and close to reality: the rules say what the statement says, and the difficulty comes from the structure
-- a strong reference: the longer your solver.py runs the better its solution. A weak one hides how much room there is
-- reachable in short time: the best known should be within reach of a good method in the algorithms' time, so that the gap is
-  about method, not only about time. solver_short in the table is the regret of your own solver at that time
-- room left: the strongest algorithms of the type stay clearly behind the best known
-Less time is one way to raise the difficulty, but never the only one: the structure of a problem matters as much. The league
-decides with the metric when a solution counts, early for at most {cfg['governance']['early_share']:.0%} of a type's problems. If your problem's application
-needs quick answers, or its worst instances matter most, tell the league so in your report, and why.
-Your score for a problem is first_answer in the table: the lowest score among the first algorithms written after it. It is
-known once the type has been played again, under the metric of that round, and does not change when the metric is tightened later.
+Each new problem is a family: an instance generator, with a README on why the family is hard. When it is admitted, all its
+instances are made at once, {c['pools']['score']} for the table and {c['pools']['trial']} for trials, and in its first match your solver.py runs on each as in a trial. None
+of this ever changes. Where algorithms beat your solver, improve it before you change the problem. If you leave solver.py out,
+the last one of the type is used.
+What makes a problem good, besides its gap:
+- legitimate and close to real applications
+- new in structure among the problems of the page
+- within reach: the next algorithms can close its gap step by step
 """ + (f"\n{OWN_TYPES}" if cfg["new_types"] else "")
     else:
-        trial = f"""Trials
-use the {c['pools']['trial']} fixed trial instances of each problem of the type, or of those you name, the newest problems first if
-they are too many. You get the score under each problem's metric and the regrets, empty where nothing is known of an instance
-yet. The table uses other instances you never see, so a change that only suits the trial instances is worthless.
-compile_s, here and in the results of a match, is the time numba still compiled inside the run. It must be 0: until then your search has
-less time than you think, and a faster version may only be one that compiles less. A warm-up at import that a time limit of
-its own cuts short leaves functions uncompiled."""
-        own = f"""## Your algorithms
-In each type, your entry usually improves on the type's strongest entry, its parent; it may also be a new design. The type
-card in kb/ records what was tried and did not work: do not walk that way again.
-Your score is the last line but one of a page: the mean of your algorithm's column, over all problems of the type, old ones
-too. A change that only suits the newest problem may do worse on the others.
-Look at each problem's metric: it says where the next improvement counts. Your time is short, while the best known comes from
-long runs: give a good solution early; regret10 and regret50 measure the quality at a tenth and at half of the time.
-
-{SOLVE}"""
-    return f"""# Round {t}: write your entries
+        trial = f"""A trial runs the draft on the {c['pools']['trial']} fixed trial instances of each problem of your metric with {cfg['trial']['seeds']} seeds; in the first trial
+the best algorithm of each so far runs too, on the same instances and seeds: that is your baseline. The table uses other instances.
+Your algorithm is entered if its weighted gap is lower than that of the baseline beyond noise. A problem your
+applies() says no to is N/A: it is left out of both and the others take its share, but at least {cfg['trial']['least_weight']:.0%} of the weight must have
+played.
+compile_s is the time numba still compiled inside the run, which is lost for the search: it should be 0."""
+        own = SOLVE
+    return f"""# Round {t}: write your entry
 {HEIR if heir else ''}
 {focus}
 
-{SCORE}
+{GAP}
 
-## What the league asks of you
-{requests}
+## Iterate
+You make {n} trials this round, one after the other:
+1. Look at what your metric names: where is the gap, on which instances, at what time, and why?
+2. Write the version that should gain most now, and try it: a small change, a new component, or the whole {'problem' if problem else 'algorithm'}
+   written anew. In `change` say what you started from, which cause you address and what you did.
+3. Learn from the result. Then choose the parent of the next version among those evaluated so far; it need not be the best, the
+   choice is yours. outbox/ has the version you tried last; the pick tool puts any other back. Go on with 1.
+Your first version starts from an entry of your library, from what you have in kb/, or from nothing.
+After the last trial the best version is your entry and is put back in outbox/. Bring its README.md up to date; its code stays as the trial ran it.
 
-## Time
-You have {minutes:.0f} minutes, and time you do not use is lost: once your entries are saved, test and improve them. The trial
-tool tells you how much time is left; never assume that it is running out. At the limit you are stopped from outside and
-what is saved counts, so save each entry and an updated outbox/report.json as soon as it is ready.
+{trial}
+In the results, gap10 and gap50 are the gaps at a tenth and at half of the time.
+With the bench tool you may run {cfg['bench']['per_round']} scripts from kb/ or outbox/ on the cluster, for any test of your own.
+
+You have {minutes:.0f} minutes; the trial tool tells you how much is left. If they run out before the last trial, nothing is entered and your
+best version stays in outbox/ for the next round.
 
 ## Read
-- inbox/brief.md: a letter from the league
-- inbox/table/<type>.csv: the page of a type, problems x algorithms, each cell the score of that algorithm on that problem, with
-  the metric of each problem. Its other columns: best, the best score of any algorithm; first_answer, what the first algorithm
-  written after the problem left; last_gain, by how much the newest algorithm lowered the best score; best_regret, the best in
-  raw regret; solver_short, the regret of the problem's own solver.py at the algorithms' time limit; references: while running,
-  the best known is still provisional. The last lines are each algorithm's score and regret, averaged over its column.
-  inbox/table/overview.csv has one line per type, inbox/table/metrics.csv every metric so far with its reason
+- inbox/table/{plan['pages'][side] or '<type>'}.csv: {PAGE}
 - inbox/types.csv: every type there has been{"; statement and rules of yours are in library/<family>/<code>/type/" if problem else "; inbox/types/ has the statement and the rules of each"}
 - inbox/feedback.yaml, if there is one: what could not be accepted from you last round, and the entries the league declared
   illegitimate, each with the reason
-- kb/README.md first, then follow the skills and kb/types/<type>/card.md to the files you need; there is no need to walk all
-  of kb/. library/index.md is your library
-
-## Test
-With the trial tool you may run {cfg['trial']['per_round']} trials of 1 to {cfg['trial']['max_entries']} entries each; every request counts, one that is refused too. {trial}
-After each trial, find where the gap lies and why before you change anything. Do not field a draft that did worse than what
-you already have.
-With the bench tool you may run {cfg['bench']['per_round']} scripts of your own from kb/ or outbox/ on the cluster, for any test of your own.
+- kb/README.md, and from there what you need; library/index.md is your library
 
 ## Write
-Each entry is a folder outbox/<name>/ with
+The entry is a folder outbox/<name>/ with
   card.yaml   name (3-40 characters: a-z 0-9 -), class (the type code), summary (one line, at most 60 characters),
               parent (the full id of the entry of your library it is a new version of; leave it out for something new)
   README.md   at most 80 lines, with the sections {", ".join(f'"## {h}"' for h in README_HEADINGS[side])}
   {CODE_FILE[side]}
-outbox/report.json is what you hand in:
-  {{"entries": ["<name>", ...], "requests": [{{"request": 1, "done": true or false, "note": "what you did, or the evidence
-   against it, in 1-2 sentences"}}], "message": "what else the league should know"}}
-Only the folders under entries count, one for each type; any other folder is a draft. If you have nothing better than your
-library for a type, leave it out and say why in the message.
-Write everything in English, notes and comments too; an entry with text in another script is refused.
+Write everything in English; an entry with text in another script is refused.
 Code may import only {', '.join(sorted(ALLOWED_IMPORTS - {'__future__'}))}, and your own modules in kb/{"; solver.py also " + " and ".join(sorted(OUTSIDE_SOLVERS)) if problem else ""}. Python 3.12, one core, 4 GB memory, no files,
 no network. Importing the file must take under 30 s and does not count as run time, so let numba compile there by calling
 the functions once on tiny input.
 
 {own}
-{kb_rules(side, cfg)}
+{kb_rules(cfg)}
 {kb_line(kb, cfg)}
 """
 
 
-EXPERT = {"problem": "an expert at constructing optimisation problems", "algorithm": "an expert at designing optimisation algorithms"}
+def go_on(done, need, minutes):
+    return f"""# Go on
+
+You stopped after {done} of the {need} trials of this round, and nothing is entered before all are made. You have {minutes:.0f} minutes. Go on
+until the last trial.
+"""
 
 
 def reflect(side, t, minutes, handover=False):
-    made = "problems" if side == "problem" else "algorithms"
+    made, lesson = ("problems", "which kinds of method fail on which structures, and why") if side == "problem" else \
+        ("algorithms", "which structures call for which methods, and why, within one type and across types")
     return f"""# After the match of round {t}: reflect and consolidate
 
-The match of this round is over. You have about {minutes:.0f} minutes. This is where you grow: sum up the experience of the
-round, put it in order, and internalise it, so that you become a stronger agent, {EXPERT[side]}.
+The match of this round is over. You have about {minutes:.0f} minutes.
 
 ## 1. Sum up
-inbox/table/<type>.csv is the page of each type after this round, inbox/results/<type>.csv has its runs of this round, one line
-per run on an instance: the score, the regrets at the end, at a tenth and at half of the time, the objective reached, the
-best known now and whether it improved since the run, the time used and how much of it numba compiled, and the reason of a
-failure. inbox/opponent/ has the other side's new entries, with code; yours are in library/. Hold the results against the knowledge your entries
-rest on: what worked, what did not, and why. Look beyond the type: what holds in other types too?
+inbox/trials.yaml has your trials of this round: what you changed, why, what came of it, from which trial it was made, and whether it was the best so far. For each, was
+the cause you had in mind the right one? inbox/table/<type>.csv is the page after this round. inbox/results/<type>.csv has its runs of this round, one
+line per run on an instance: the gaps at the end, at a tenth and at half of the time, the objective, that of the problem's
+solver.py, the time used, how much of it numba compiled, and the reason of a failure. inbox/opponent/ has the other side's new
+entry, if there is one, with code; yours is in library/ if it was entered.
+Hold the results against the knowledge your entries rest on: what worked, what did not, and why. What holds in other types too?
 
 ## 2. Put it in order
-Rewrite kb/ by its rules: work this round's experience into what is there instead of adding a section below it. Revise the
-skills and type cards you used according to this round's scores, with the evidence for or against them. What was tried and did not
-work goes into the type card. Merge what says the same; delete what was shown not to work.
+Work this round's experience into kb/: revise the skills and type cards you used according to the results, with the evidence.
+What was tried and did not work goes into the type card; what has held in a second type too moves from the card into a skill.
+Merge what says the same; delete what was shown not to work.
 
 ## 3. Internalise
-Turn what you learned into knowledge your next {made} are built on: a component in kb/lib/, a skill that says
-when to use which method and why. What is not there, a new conversation of yours will not know.
+Turn what you learned into knowledge your next {made} are built on, above all {lesson}: a component in
+kb/lib/, a skill that says when to use what and why.
 
 ## 4. The health report
-inbox/health.md is what code sees in your kb/: lines added and removed, files outside the skeleton, possible duplicates, files not used for long,
-files missing from README.md, skills not loaded, what code deleted from scratch/ this round. Deal with each, or say in kb/README.md
+inbox/health.md is what code sees in your kb/: files outside the skeleton, possible duplicates, files not used for long,
+files your notes name but that are not there, files missing from README.md, skills not loaded, what code deleted from scratch/ this round. Deal with each, or say in kb/README.md
 why it stays.
 {handing_over() if handover else ""}"""
 
@@ -419,10 +340,10 @@ why it stays.
 def repair(failed, minutes):
     return f"""# Repair
 
-These entries failed the automatic checks:
+Your entry failed the automatic checks:
 
 {json.dumps(failed, indent=1)}
 
 Fix the files under outbox/ in place, and kb/ where an error lies in a module of it. You have about {minutes:.0f} minutes.
-Do not change the entries in report.json, and keep each entry's class: a repair mends the entry, it does not make another one.
+Keep the name of the folder and the entry's class.
 """

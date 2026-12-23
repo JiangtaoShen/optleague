@@ -1,6 +1,6 @@
 # Claims and experiments
 
-> First draft, 2026-12-19; the test set of E2 (section 2) was added the same day. It goes through `reports/evaluation_plan_v4.md` again under the definitions of `system_statement.md`; E7 and E8 are new. The evaluation plan remains the authority on how each experiment is done; where the two differ, the newer one holds, to be merged in the next version of the evaluation plan. Written before framework v5, whose changes to references, regret and the shelf are in `reports/framework_v5.md`.
+> First draft, 2026-12-19; the test set of E2 (section 2) was added the same day. It goes through `reports/evaluation_plan_v4.md` again under the definitions of `system_statement.md`; E7 and E8 are new. The evaluation plan remains the authority on how each experiment is done; where the two differ, the newer one holds, to be merged in the next version of the evaluation plan. Written before the present framework, which is in `reports/framework_v6.md`.
 
 ## 1. Claims and evidence
 

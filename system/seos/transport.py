@@ -46,13 +46,6 @@ class Local:
     def ready(self):
         pass
 
-    def submit(self, key, bundle, limit_s, cores=None):
-        """A job to wait for later (reference jobs). Locally it runs only when waited for, and again after a restart."""
-        return {"key": key, "bundle": bundle, "limit": limit_s, "cores": cores}
-
-    def wait(self, handle, stop_at=None, poll_s=None):
-        return self.run(handle["key"], handle["bundle"], handle["limit"], cores=handle["cores"])
-
     def run(self, key, bundle, limit_s, stop_at=None, poll_s=None, cores=None):
         with tempfile.TemporaryDirectory() as d:
             src, dst = os.path.join(d, "b.json"), os.path.join(d, "r.json")
@@ -112,13 +105,21 @@ class Slurm:
 
     def run(self, key, bundle, limit_s, stop_at=None, poll_s=None, cores=None):
         """A job that starts late in the queue still gets its whole limit, but never past stop_at."""
-        handle = self.submit(key, bundle, limit_s, cores)
-        return self.wait(handle, min(time.time() + limit_s + self.cfg["queue_allowance_s"], stop_at or 1e12), poll_s,
-                         hard=stop_at)
+        job, d = self._submit(key, bundle, limit_s, cores)
+        soon = min(time.time() + limit_s + self.cfg["queue_allowance_s"], stop_at or 1e12)
+        try:
+            return self._wait(job, d, soon, poll_s or self.cfg["poll_s"], limit_s, stop_at or 1e12) | {"job": job}
+        except (ClusterUnavailable, JobFailed) as e:
+            e.job = job
+            try:
+                self.ssh(f"scancel {job}", tries=1)   # only ever the job submitted above
+            except ClusterUnavailable:
+                pass
+            raise
 
-    def submit(self, key, bundle, limit_s, cores=None):
-        """Uploads and submits a job: {"job", "dir"}, which wait() takes, also in a later process.
-        cores: for this job instead of the usual number, with memory in proportion (reference jobs)."""
+    def _submit(self, key, bundle, limit_s, cores=None):
+        """Uploads and submits a job; returns its number and its folder.
+        cores: for this job instead of the usual number, with memory in proportion."""
         key = f"{key}-{int(time.time())}"          # a replayed round must never read an old result
         c, d = self.cfg, f"{self.base}/jobs/{key}"
         n = cores or c["cores"]
@@ -163,24 +164,11 @@ find {self.base}/jobs -mindepth 1 -maxdepth 1 -type d -mtime +2 -exec rm -rf {{}
                 pass
             raise
         log.info("%s: job %s submitted", key, job)
-        return {"job": job, "dir": d, "limit": limit_s}
-
-    def wait(self, handle, stop_at, poll_s=None, hard=None):
-        """The result of a submitted job; a job that is not done by stop_at is cancelled. Once it runs it gets its whole
-        limit from then on, up to hard."""
-        job, d = handle["job"], handle["dir"]
-        try:
-            return self._wait(job, d, stop_at, poll_s or self.cfg["poll_s"], handle.get("limit"), hard or 1e12) | {"job": job}
-        except (ClusterUnavailable, JobFailed) as e:
-            e.job = job
-            try:
-                self.ssh(f"scancel {job}", tries=1)   # only ever the job submitted above
-            except ClusterUnavailable:
-                pass
-            raise
+        return job, d
 
     def _wait(self, job, d, stop, poll_s, limit=None, hard=1e12):
-        """Looks for the result file at every poll but asks the queue only once a minute. The home folder is NFS: the
+        """The result of the job; one not done by stop has failed. Once it runs it gets its whole limit from then on, up to hard.
+        Looks for the result file at every poll but asks the queue only once a minute. The home folder is NFS: the
         login node may go on missing a file a compute node has just written, for up to a minute, unless it rereads the
         folder first. So every look lists the folder, and a job that has left the queue gets result_wait_s more before it
         counts as failed, unless Slurm says it broke off."""

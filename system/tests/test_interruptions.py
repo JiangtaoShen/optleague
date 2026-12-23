@@ -1,5 +1,4 @@
 """Every way a run can be interrupted must leave it as if the interrupted stage had never started."""
-import json
 import os
 import shutil
 import subprocess
@@ -9,12 +8,13 @@ import time
 import pytest
 
 import run
-from scripted import ROOT, TSP, Scripted, draft, hand_in, open_system, small_config
+from scripted import ROOT, TSP, Scripted, draft, open_system, small_config
 from seos import loop
 from seos.agents import AgentResult
 from seos.files import read_json, read_jsonl
 from seos.store import Store
 from seos.transport import ClusterUnavailable, JobFailed, Local
+from seos.trial import BenchDesk, TrialDesk
 from test_loop import archived, play_round, seeded, setup  # noqa: F401 (fixtures)
 
 
@@ -50,7 +50,7 @@ class Flaky(Local):
         self.faults, self.count = faults, {}
 
     def run(self, key, bundle, *a, **k):
-        kind = {"c": "check", "m": "match", "t": "trial", "-": "reference"}[key[6]]
+        kind = "problem trial" if key[6:8] == "tp" else {"c": "check", "m": "match", "t": "trial"}[key[6]]
         self.count[kind] = self.count.get(kind, 0) + 1
         fault = self.faults.get((kind, self.count[kind]))
         if fault:
@@ -68,11 +68,11 @@ def test_crash_while_an_agent_works(setup, role, tmp_path):
         if r == role and left[0]:
             left[0] -= 1
             (s.store.world / "problem_side/library/index.md").write_text("half written")
-            (s.meta / "kb/junk.md").write_text("x")
+            (s.meta / "junk.md").write_text("x")
             raise OSError("disk")
     agents.trouble = trouble
     run.play(s, 1, tmp_path / "STOP")
-    assert not (s.meta / "kb/junk.md").exists()
+    assert not (s.meta / "junk.md").exists()
     check_complete(s, 2)
     assert tree(make()) == tree(s)
 
@@ -124,13 +124,13 @@ def test_cluster_away(setup, tmp_path):
     s.transport = Flaky({("trial", 1): ClusterUnavailable, ("check", 1): ClusterUnavailable, ("check", 3): ClusterUnavailable,
                          ("match", 1): ClusterUnavailable, ("match", 2): ClusterUnavailable})
     run.play(s, 1, tmp_path / "STOP")
-    assert "Not run: the cluster does not answer" in agents.trials["ran"]
+    assert "Not run: the cluster does not answer" in agents.trials["first"] and "Trials done: 2 of 2" in agents.trials["last"]
     assert agents.calls.count("problem_generator") - agents.calls.count("problem_generator_repair") >= 2
     assert sum(t["task"].startswith("# Round") for t in agents.seen["problem_generator"]) == 1
     tries = {k: v for k, v in archived(s, 1).items() if k.startswith("r00001m")}
     assert len(tries) == 3 and sum('"ClusterUnavailable"' in v for v in tries.values()) == 2
     rec = s.store.read("rounds")[-1]
-    assert list(rec["first_check_failures"]["algorithm"]) == ["broken"]
+    assert list(rec["first_check_failures"]["algorithm"]) == ["good"]
     check_complete(s, 2)
 
 
@@ -141,8 +141,8 @@ def test_broken_job(setup, tmp_path):
     s.transport = Flaky({("check", 1): JobFailed, ("match", 1): JobFailed, ("match", 2): JobFailed})
     run.play(s, 1, tmp_path / "STOP")
     assert not [r for r in s.rows if r["round"] == 1] and s.state["rounds_without_scores"] == 1
-    assert s.store.read("rounds")[-1]["match"] == {"runs": 0, "left_blank": 6, "why_blank": ["not_run: the match job broke down"]}
-    assert list(s.store.read("rounds")[-1]["first_check_failures"]["algorithm"]) == ["broken"]
+    assert s.store.read("rounds")[-1]["match"] == {"runs": 0, "left_blank": 6, "why_blank": ["not_run: the match job broke down"], "solver_runs": 0, "solver_runs_failed": 0}
+    assert list(s.store.read("rounds")[-1]["first_check_failures"]["algorithm"]) == ["good"]
     check_complete(s, 2, played=1)
     s.transport = Flaky({("match", n): JobFailed for n in range(1, 9)})
     with pytest.raises(loop.NoScores):
@@ -154,11 +154,12 @@ def test_the_second_attempt_fits_into_the_round(setup, tmp_path):
     """A match job that dies after some minutes is repeated with the time that is left."""
     make, _ = setup
     s = make()
-    s.cfg["minutes"]["match_longest"] = 99                               # only the round's end counts here
     limits = []
 
     class Dies(Local):
         def run(self, key, bundle, limit, **k):
+            if key.endswith("c2"):
+                s.cfg["minutes"]["match"] = 999                          # from here on only the round's end counts
             if key.endswith("m"):
                 limits.append((limit, bundle["deadline_s"]))
                 if len(limits) == 1:
@@ -181,8 +182,9 @@ def test_a_trial_job_that_breaks_off(setup, tmp_path, state, says):
     s = make()
     s.transport = Flaky({("trial", 1): lambda message: JobFailed("slurmstepd: node log", state)})
     run.play(s, 1, tmp_path / "STOP")
-    ran = agents.trials["ran"]
-    assert says in ran and "node log" not in ran
+    ran = agents.trials["first"]
+    assert says in ran and "Trials done: 0 of 2" in ran and "node log" not in ran
+    assert "Trials done: 2 of 2" in agents.trials["last"] and s.store.read("rounds")[-1]["new_entries"]["algorithm"]        # it cost no trial
 
 
 def test_a_failed_restore_is_waited_for(setup, tmp_path, monkeypatch):
@@ -208,28 +210,29 @@ def test_malformed_output_costs_only_itself(setup, tmp_path):
     """Everything an agent may get wrong in its files. The same output would come again, so it must never be a crash."""
     make, agents = setup
     s = make()
-    half = '"\\ud83d rocket"'                                             # JSON and YAML escape of half a character
+    said, half = [], '"\\ud83d rocket"'                                             # JSON and YAML escape of half a character
 
     def trouble(role, task):
         out = {"meta": s.meta}.get(role) or s.side[role.split("_")[0]]
         if role == "problem_generator":
-            names = []
             for i, card in enumerate(("class: [RT.TSP]", "class: RT.TSP\nname: {a: 1}", f"class: RT.TSP\nsummary: {half}",
                                       "a: &a [1]\nclass: *a", "- 1", "", "{" * 500, "class: RT.TSP\nname: 2024-01-01")):
                 draft(out / "outbox", f"d{i}", "RT.TSP", TSP % 9 + f"# {i}", "problem")
                 (out / "outbox" / f"d{i}" / "card.yaml").write_text(card)
-                names.append(f"d{i}")
-            (out / "outbox/d5/generator.py").write_text("x = " + "(" * 5000)
-            hand_in(out / "outbox", *names, "a\0b", "..", "", None, ["x"], "nope", "d1/../d2", {"dir": "d1"}, 5, requests=5, message=["x"])
+                (out / "outbox/d5/generator.py").write_text("x = " + "(" * 5000) if i == 5 else None
+                said.append(TrialDesk(s, "problem", 1, time.time() + 900)({"entry": f"d{i}", "change": "x"}))
+            for args in ({"entry": ["d1"], "change": "x"}, {"entry": "d1", "change": {}}, {"entry": "a\0b", "change": "x"}, ["d1"], None):
+                said.append(TrialDesk(s, "problem", 1, time.time() + 900)(args))
+            said.append(BenchDesk(s, "problem", 1, time.time() + 900)({"script": "kb/a\0b.py"}))
             return AgentResult("ok", 1.0)
         if role == "algorithm_generator":
-            (out / "outbox/report.json").write_text("{")
             return AgentResult("ok", 1.0)
     agents.trouble = trouble
     run.play(s, 1, tmp_path / "STOP")
     rec = s.store.read("rounds")[-1]
     assert rec["new_entries"]["problem"] == []
-    assert len(s.state["feedback"]["algorithm"]["not_accepted"]) == 3    # an unreadable report, and no entry for either type
+    assert len(said) >= 14 and all(x.startswith("Not run: ") for x in said), said
+    assert len(s.state["reports"]["algorithm"]["errors"]) == 1    # it made no trial
     check_complete(s, 2, played=1)                                       # nothing was fielded, so nothing was blank
     assert s.state["rounds_without_scores"] == 0
     assert tree(make()) == tree(s)
@@ -302,7 +305,7 @@ def test_killed_process(seeded, tmp_path, role):  # noqa: F811
     check_complete(s, 2)
     assert any('"interrupted"' in v for v in archived(s, 1).values())
     assert sum(r.get("status") == "interrupted" for r in read_jsonl(s.store.ledger)) >= 1     # the cut line costs no other
-    assert sum(r["kind"] not in ("agent", "reference") and r["round"] == 1 for r in read_jsonl(s.store.ledger)) == \
+    assert sum(r["kind"] != "agent" and r["round"] == 1 for r in read_jsonl(s.store.ledger)) == \
         sum(k.startswith("r0") for k in archived(s, 1)) > jobs
     lock.close()
 
@@ -349,11 +352,12 @@ def test_agent_cannot_touch_the_history(setup):
     """Git files an agent writes are dropped, and an ignore file hides nothing."""
     make, _ = setup
     s = make()
-    (s.meta / "kb").mkdir(parents=True, exist_ok=True)
-    (s.meta / "kb/.gitignore").write_text("*")
-    (s.meta / "kb/.git").mkdir()
-    (s.meta / "kb/.git/config").write_text("[core]\nhooksPath = x\n")
-    (s.meta / "kb/note.md").write_text("kept")
+    kb = s.side["problem"] / "kb"
+    kb.mkdir(parents=True, exist_ok=True)
+    (kb / ".gitignore").write_text("*")
+    (kb / ".git").mkdir()
+    (kb / ".git/config").write_text("[core]\nhooksPath = x\n")
+    (kb / "note.md").write_text("kept")
     s.store.commit("test")
     s.store.restore()
-    assert (s.meta / "kb/note.md").exists() and not list(s.store.world.rglob(".git*"))
+    assert (kb / "note.md").exists() and not list(s.store.world.rglob(".git*"))

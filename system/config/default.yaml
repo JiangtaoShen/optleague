@@ -1,22 +1,22 @@
-round_minutes: 60              # hard limit for a whole round; pauses do not count
+round_minutes: 125             # hard limit for a whole round; pauses do not count
 
 new_types: true                # the problem side may define problem types of its own; false: only those in seeds/types
 
 minutes:                       # fixed shares of the round
   meta: 7
   plan_again: 2                # at least, for a plan that failed the check
-  write: 20                    # both sides at once
+  write: 80                    # both sides at once, for all their trials
   repair: 4
-  match: 15                    # always kept free for the match
-  match_longest: 15            # a match never takes longer
+  match: 15                    # kept free for the match, which never takes longer
   reflect: 10                  # each side reflects and consolidates its kb/, in one call
 
 agents:                        # max_usd: spending cap per call, raised by what a call rereads of a long conversation
                                # handover_tokens: each agent goes on in one conversation over many rounds; once its context
-                               # reaches this, it writes kb/handover.md and a new conversation takes over (the model's window is 1M)
+                               # reaches this (the model's window is 1M), a new one takes over: a side writes kb/handover.md for
+                               # it, the Meta-Agent keeps no notes and reads the table afresh
   meta:                {model: claude-sonnet-5-5, effort: high, max_usd: 4, handover_tokens: 500000}
   problem_generator:   {model: claude-sonnet-5-5, effort: high, max_usd: 4, handover_tokens: 500000}
-  algorithm_generator: {model: claude-sonnet-5-5, effort: high, max_usd: 3, handover_tokens: 500000}
+  algorithm_generator: {model: claude-sonnet-5-5, effort: high, max_usd: 4, handover_tokens: 500000}
   prices:              # USD per million tokens, for calls stopped before Claude Code reports their cost
                        # (platform.claude.com/docs/en/about-claude/pricing, December 2026)
     claude-sonnet-5-5: {input: 2, cache_write_5m: 2.5, cache_write_1h: 4, cache_read: 0.10, output: 10}
@@ -24,24 +24,19 @@ agents:                        # max_usd: spending cap per call, raised by what 
     claude-haiku-5-5:  {input: 0.10, cache_write_5m: 0.125, cache_write_1h: 0.20, cache_read: 0.01, output: 0.50}   # prompts up to 100k tokens
 
 governance:                    # what a plan of the Meta-Agent must keep to (governance.py)
-  types: 2                     # a round
-  iterations: 3                # a new type only once every open type has had this many rounds with a new algorithm
-  max_requests: 3              # per side and round
-  least_scale: 0.001           # of a metric: smaller differences are below what the references can tell apart
-  early_share: 0.3             # of a type's problems may at most be scored before the end of the time limit
+  targets: 5                   # at most, for each side
+  trials: [5, 10]              # the least and the most it may give a side; only after all of them is the best version entered
 
-match:                         # fills the blanks of the table on the pages of the round's types (table.py)
+match:                         # fills the blanks of the table on the pages of the round (table.py)
   cores: 64
 
-trial:
-  per_round: 12                # per side, refused ones included
-  seconds: 120                 # for the runs of one trial of the algorithm side
-  instances: 4                 # fresh ones, for a draft of the problem side: the regret differs much between instances
-  opponents: 3                 # the strongest algorithms of the type, which play such a draft
-  solver_minutes: 4            # its own solver.py on each: near enough to the long reference to show how much room a problem
-  solver_seeds: 3              # leaves (framework_v5.md, section 6); shorter when little time is left
-  max_entries: 3
-  max_runs: 80                 # of one trial: what 16 cores finish in its time
+trial:                         # the trials of a round, the same for both sides (trial.py)
+  seconds: 180                 # for the runs of one trial of the algorithm side
+  seeds: 2                     # per trial instance, for the draft and for the best algorithm it is compared with
+  confidence: 0.95             # with which a new algorithm must be better than the best so far, in the weighted gap over its targets
+  least_weight: 0.5            # share of the targets' weight on which an entry must have been played: N/A is no way round the hard ones
+  instances: 4                 # for the drafts of the problem side, the same in all trials of a round
+  least_gap: 0.005             # that a new problem must leave to every algorithm it was aimed at
   poll_s: 15
 
 bench:                         # each side's own scripts, run like entries
@@ -49,15 +44,12 @@ bench:                         # each side's own scripts, run like entries
   seconds: 150                 # for one job, of which about 40 go to starting it
   poll_s: 15
 
-# Fixed instances and long references (references.py). A problem's instances are made once, when it is admitted.
-references:
-  pools: {score: 10, trial: 5}
-  minutes: 20                  # each run of the problem's solver.py
-  seeds: 4                     # runs per instance
-  cores: 64                    # of the one job a problem gets: 60 runs of 20 minutes, about 20 core hours
-  queue_hours: 12              # it may wait this long in the queue; it outlives the process that submitted it
-
-judge_at_once: 12              # new entries the Meta-Agent judges per round
+# Fixed instances and the runs of the problem's own solver on them (instances.py), made once, when it is admitted.
+instances:
+  pools: {score: 10, trial: 6}
+  minutes: 3                   # a run of a problem's solver.py, in a trial and in its first match. In runs/sonnet50 the gap
+                               # measured with runs of 4 minutes was that of 20 minutes (median ratio 0.97 over 53 problems)
+  seeds: 3                     # its runs per instance
 
 kb:                            # each side's kb/ (kb.py): stated in the task and checked in the health report, not enforced
   max_bytes: 2000000

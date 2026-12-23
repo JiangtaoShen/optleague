@@ -231,7 +231,6 @@ for cls, name, (title, structure, objective, *texts), hard, fair, why in TYPES:
     assert not errors, errors
     i = s._enter("problem", x, 0)
     planted[i] = (name, fair, why)
-s.state["plan"]["types"] = s.types.open()
 s.step()                                                         # round 0: everything plays everything, trusted code
 s.step()                                                         # its reflection, which round 0 does not have
 for r in {(r["problem"], r["algorithm"]): r for r in s.rows}.values():

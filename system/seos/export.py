@@ -97,7 +97,7 @@ def context(folder, side, new_types=True, without=()):
   README.md     the idea, what it works well on, its weaknesses
   {CODE_FILE[side]}
 {SOLVE}"""
-    kept = [line for part, line in (("library", "- library/: your library (index.md by type; all.md beside each index lists every entry)"),) if part not in without]
+    kept = [line for part, line in (("library", "- library/: your library (index.md)"),) if part not in without]
     kb = {(): "kb/ here is a copy of your own space: use it, and change it if that helps this task; entries may import its modules as\n"
               "before, and your skills in kb/skills/ are there to be called up as before.",
           ("skills",): "kb/ here is a copy of your own space: use it, and change it if that helps this task; entries may import its\n"

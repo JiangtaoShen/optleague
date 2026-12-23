@@ -36,13 +36,13 @@ import yaml
 
 from . import export, ids, lint, outbox, skills
 from .catalogue import Catalogue
-from .files import empty_dir, now, write
+from .files import empty_dir, now, read_jsonl, write
 from .library import SIDES, Library, code_hash
 from .loop import CLUSTER_FAULT, draft_bundle, entry_bundle
 from .store import Store
 from .transport import ClusterUnavailable, JobFailed
-from .references import SEED_BELOW, SOLVER, regret
-from .table import SCORED
+from .instances import Book, SEED_BELOW, SOLVER
+from .table import SCORED, Table
 
 def answered(d):
     """Whether the answer in d is final: an agent that was out of reach is asked again in a later command."""
@@ -51,6 +51,13 @@ def answered(d):
 
 
 RETRY_S = (60, 300, 900)          # waits before an agent call or a cluster job is tried again
+
+
+def regret(objective, best, status="ok"):
+    """clip((f - best) / |best|, 0, 1); a failed run, or one without a solution or a best known, counts as 1."""
+    if status != "ok" or best is None or not isinstance(objective, (int, float)):
+        return 1.0
+    return min(1.0, max(0.0, (objective - best) / max(abs(best), 1e-12)))
 
 
 def regrets(rows):
@@ -107,9 +114,9 @@ def spread(cards, n, key):
     return out
 
 
-def choose_problems(lib, types, tiers, seed):
+def choose_problems(lib, types, tiers, seed, gaps):
     """The fixed problem set of E2: start = the seeds; easy, medium, hard = problems the run entered in the first, middle
-    and last third of its rounds, hard ones those with the highest mean regret of the run's algorithms."""
+    and last third of its rounds, hard ones those with the largest gap that is left. gaps: {problem: that gap, or None}."""
     rng = random.Random(seed)
     cards = [c for c in lib.cards.values() if lib.playable(c["id"]) and c["class"] in types.open()]
     luck = {c["id"]: rng.random() for c in cards}
@@ -120,8 +127,8 @@ def choose_problems(lib, types, tiers, seed):
               "easy": spread([c for c in own if third(c) == 0], tiers.get("easy", 0), lambda c: luck[c["id"]]),
               "medium": spread([c for c in own if third(c) == 1], tiers.get("medium", 0), lambda c: luck[c["id"]]),
               "hard": spread([c for c in own if third(c) == 2], tiers.get("hard", 0),
-                             lambda c: (-(c["evidence"].get("regret") or 0), c["id"]))}
-    return [{"tier": tier, "problem": c["id"], "class": c["class"], "round": c["round"], "regret": c["evidence"].get("regret", "")}
+                             lambda c: (-(gaps.get(c["id"]) or 0), c["id"]))}
+    return [{"tier": tier, "problem": c["id"], "class": c["class"], "round": c["round"], "gap": "" if gaps.get(c["id"]) is None else round(gaps[c["id"]], 4)}
             for tier, cs in chosen.items() for c in cs]
 
 
@@ -228,7 +235,7 @@ class Evaluation:
             d = self.root / "versions" / version
             if not (d / "done").exists():
                 empty_dir(d)
-                self.store.extract(version, d, [f"{s}_side/library" for s in SIDES])
+                self.store.extract(version, d, [*(f"{s}_side/library" for s in SIDES), "system/instances", "system/results"])
                 (d / "done").touch()
             lib = {s: Library(d / f"{s}_side/library", s) for s in SIDES}
             self._at[version] = lib, Catalogue(lib["problem"].root)
@@ -465,7 +472,7 @@ class Evaluation:
         self.kind("e2")
         c = self.cfg["e2"]
         final, types = self.at(self.final)
-        fixed = self.problem_set(final["problem"], types)
+        fixed = self.problem_set(final, types)
         folders = {v: self.export(v, "algorithm") for v in versions}
         todo = [(p, v) for p in fixed for v in versions
                 if not (self.task_dir(v, p["problem"]) / f"attempt_{c['attempts']}.json").exists()]
@@ -480,9 +487,15 @@ class Evaluation:
         """Fixed once chosen: the file can be edited by hand before the first designs."""
         p = self.dir / "problem_set.csv"
         if not p.exists():
-            write_csv(p, ["tier", "problem", "class", "round", "regret"], choose_problems(lib, types, self.cfg["e2"]["tiers"], self.cfg["seed"]))
+            write_csv(p, ["tier", "problem", "class", "round", "gap"], choose_problems(lib["problem"], types, self.cfg["e2"]["tiers"], self.cfg["seed"], self.gaps(lib, types)))
         with open(p, encoding="utf-8") as fh:
             return list(csv.DictReader(fh))
+
+    def gaps(self, lib, types):
+        """{problem: the gap of its best algorithm}, from the table of the final version."""
+        d = self.root / "versions" / self.final / "system"
+        t = Table(lib, Book(d / "instances"), types, [r for p in sorted((d / "results").glob("round_*.jsonl")) for r in read_jsonl(p)])
+        return {p: t.best(p, t.entries("algorithm", c)) for c in types.open() for p in t.entries("problem", c)}
 
     def _design(self, batch, folders, final, types):
         c = self.cfg["e2"]

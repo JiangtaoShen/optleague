@@ -52,8 +52,7 @@ def test_the_first_types(name):
     simple = host.play(f["simple.py"], typ, inst, 5, 1)
     solver = host.play(f["solver.py"], typ, inst, 3, 1, solver=True)
     assert 0 < solver["objective"] < 0.99 * simple["objective"]
-    assert solver["objective10"] >= solver["objective50"] >= solver["objective"] and solver["objective_short"] >= solver["objective"]
-    assert "objective_short" not in simple or simple["time_s"] <= 5
+    assert solver["objective10"] >= solver["objective50"] >= solver["objective"]
 
 
 def test_the_first_rules_refuse_what_the_statement_forbids():
@@ -138,14 +137,23 @@ def bundle(runs, **x):
             "runs": [{"problem": "P", "algorithm": a, "key": k} | r for a, k, r in runs]} | x
 
 
-def test_one_kind_of_run_for_matches_and_references(monkeypatch):
+def test_one_kind_of_run_for_algorithms_and_solvers(monkeypatch):
     rows, busy = main.play(Pool(), bundle([("A", "score/0", {}), ("S", "score/0", {"seconds": 6, "seed": 1}), ("S", "score/1", {"seed": 0})]))
     assert [r["status"] for r in rows] == ["ok"] * 3 and busy > 0
     assert rows[0]["instance_hash"] == rows[1]["instance_hash"] != rows[2]["instance_hash"]
-    assert rows[0]["objective"] > rows[1]["objective"] == rows[1]["objective_short"] and "objective_short" not in rows[0]
+    assert rows[0]["objective"] > rows[1]["objective"]
     monkeypatch.setattr(main, "END", time.time() + 20)
     late = main.play(Pool(), bundle([("S", "score/0", {"seconds": 500}), ("A", "score/0", {})]))[0]
     assert [r["status"] for r in late] == ["not_run", "ok"]              # a run that does not fit is not started
+
+
+def test_an_algorithm_may_say_beforehand_that_an_instance_is_not_for_it():
+    code = "def applies(instance):\n    return %s\ndef solve(i, b, s, r):\n    return list(range(len(i['jobs'])))"
+    algorithms = {"no": {"code": code % "len(instance['jobs']) > 99"}, "yes": {"code": code % "True"}, "odd": {"code": code % "'maybe'"},
+                  "slow": {"code": code.replace("return %s", "\n    while True: pass")}}
+    rows, _ = main.play(Pool(), bundle([(a, "score/0", {}) for a in algorithms], algorithms=algorithms))
+    assert [r["status"] for r in rows] == ["na", "ok", "failed", "failed"] and "objective" not in rows[0]
+    assert all("applies() must return True or False" in r["error"] for r in rows[2:])
 
 
 def test_a_problem_that_fails_is_nobodys_failure():

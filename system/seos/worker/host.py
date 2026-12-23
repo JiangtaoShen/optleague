@@ -23,6 +23,7 @@ LOOKS = 200                                            # reports scored per run 
 MAX_INSTANCE = 2 * 1024**2                             # characters
 RULES_S = 10.0                                         # for one evaluation, while the algorithm uses the same core
 RULES_ALONE_S = 0.5                                    # the same in the contract test
+APPLIES_S = 2.0                                        # for applies(): it looks at the instance, it does not try to solve it
 NONSENSE = ([], {}, 0, "", [0], [[]], [-1], [[0]])
 SANDBOX = os.environ.get("SEOS_SANDBOX", "bwrap")      # "none" only for trusted code in local tests
 PACKED = "#seos-packed-v1\n"                           # code with modules of its own: this line, then JSON {entry, modules}
@@ -31,6 +32,10 @@ MODULE_PATH = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*){0,3}\
 
 class RunError(Exception):
     pass
+
+
+class NotApplicable(RunError):
+    """The algorithm says, before it runs, that it does not handle the instance."""
 
 
 def unpack(code):
@@ -259,17 +264,21 @@ def open_session(code, life_s, solver=False):
         raise
 
 
-def generate(code, seed, typ=None):
-    """The instance of a seed, checked by the rules of its type."""
+def ask_generator(code, kind, seed):
     _, s = open_session(code, 30)
     try:
-        s.send({"kind": "generate", "seed": seed})
+        s.send({"kind": kind, "seed": seed})
         m = s.recv(time.perf_counter() + 30)
         if m is None:
-            raise RunError("generate() did not finish within 30 s")
-        inst = m.get("value")
+            raise RunError(f"{'generate' if kind == 'generate' else kind}() did not finish within 30 s")
+        return m.get("value")
     finally:
         s.__exit__()
+
+
+def generate(code, seed, typ=None):
+    """The instance of a seed, checked by the rules of its type."""
+    inst = ask_generator(code, "generate", seed)
     return typ.validate(inst) if typ else inst
 
 
@@ -295,21 +304,32 @@ def bench(code, seconds):
 
 
 def play(code, typ, inst, seconds, seed, solver=False):
-    """One run: the objective after 10, 50 and 100 % of the time, the time used, and how much of it numba compiled; in a run
-    longer than the type's own time limit also the objective at that limit (objective_short). solver: whether the code is a problem's solver.py."""
+    """One run: the objective after 10, 50 and 100 % of the time, the time used, and how much of it numba compiled.
+    solver: whether the code is a problem's solver.py."""
     with typ.referee(inst, seconds + 2 * STARTUP_S) as evaluate:
         _, s = open_session(code, seconds, solver)
         try:
+            if not solver:
+                _ask(s, inst)
             return _solve(s, evaluate, typ, inst, seconds, seed)
         finally:
             s.__exit__()
+
+
+def _ask(s, inst):
+    s.send({"kind": "applies", "instance": inst})
+    m = s.recv(time.perf_counter() + APPLIES_S)
+    if m is None or not isinstance(m.get("value"), bool):
+        raise RunError(f"applies() must return True or False within {APPLIES_S:.0f} s")
+    if not m["value"]:
+        raise NotApplicable("applies() says no to this instance")
 
 
 def _solve(s, evaluate, typ, inst, limit, seed):
     s.send({"kind": "solve", "instance": inst, "budget_s": limit, "seed": seed})
     start = time.perf_counter()
     end = start + limit
-    s.marks = tuple(sorted({start + 0.1 * limit, start + 0.5 * limit, start + min(typ.seconds, limit), end}))
+    s.marks = tuple(sorted({start + 0.1 * limit, start + 0.5 * limit, end}))
     best, trace, bad, note, used, compiled = math.inf, [], None, None, limit, 0.0
     while True:
         try:
@@ -345,5 +365,4 @@ def _solve(s, evaluate, typ, inst, limit, seed):
     def at(when):
         v = [o for t, o in trace if t <= when]
         return v[-1] if v else None
-    return {"objective": best, "objective10": at(0.1 * limit), "objective50": at(0.5 * limit), "time_s": used, "compile_s": compiled, "note": note} \
-        | ({"objective_short": at(typ.seconds)} if limit > typ.seconds else {})
+    return {"objective": best, "objective10": at(0.1 * limit), "objective50": at(0.5 * limit), "time_s": used, "compile_s": compiled, "note": note}

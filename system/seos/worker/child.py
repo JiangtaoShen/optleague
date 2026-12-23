@@ -57,6 +57,9 @@ def main():
         spec.loader.exec_module(mod)
         send({"type": "ready"})
         job = recv()
+        if job["kind"] == "applies":           # asked before an algorithm runs; without applies() it takes every instance
+            send({"type": "applies", "value": mod.applies(job["instance"]) if hasattr(mod, "applies") else True})
+            job = recv()
         kind = job["kind"]
         if kind == "generate":
             send({"type": "instance", "value": mod.generate(job["seed"])})

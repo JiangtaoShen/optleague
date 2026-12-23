@@ -1,6 +1,6 @@
 # Formal statement of the system
 
-> First draft, 2026-12-19, for the code at main `cd1cb32`. Symbols map one to one to objects in the code; see "In the code" at the end of each section. The framework has since moved to v5 (`reports/framework_v5.md`): regret and one table of problems × algorithms replace the gap, the reference multiple and the sampled matches described here. This text is still to be brought up to date.
+> First draft, 2026-12-19, for the code at main `cd1cb32`. Symbols map one to one to objects in the code; see "In the code" at the end of each section. The framework has since moved to v6 (`reports/framework_v6.md`): one table of raw results, a metric per side and round, and a fixed number of evaluations replace the reference multiple and the sampled matches described here. This text is still to be brought up to date.
 
 **In one sentence:** OptLeague is a two-player zero-sum game over an open, growing space of combinatorial optimization problems and algorithms. One LLM with frozen weights serves as the best-response oracle of both players and as the meta-solver, and all learning happens in the persistent external memory of each side. The object of study is not the equilibrium of the game but how the level of the expert "model + role + memory" on fixed held-out tasks changes over time.
 

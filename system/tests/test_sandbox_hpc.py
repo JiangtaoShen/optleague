@@ -69,7 +69,13 @@ def test_one_process_on_one_core():
 
 def test_nothing_survives_a_run():
     host.generate("def generate(seed):\n    return {'coords': [[float(i), float(i * i)] for i in range(10)]}", 1)
-    assert not os.popen("pgrep -u $USER -f /work/entry.py").read().split()
+    left, here = [], open("/proc/self/cgroup").read()
+    for pid in os.popen("pgrep -u $USER -f /work/entry.py").read().split():
+        try:
+            left += [pid] if open(f"/proc/{pid}/cgroup").read() == here else []      # another job on this node may be playing
+        except OSError:
+            pass                                                         # gone meanwhile
+    assert not left
 
 
 LIST = ("import os\n%s\n"

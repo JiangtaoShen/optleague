@@ -1,5 +1,5 @@
 """The agents' only tools besides file access: an MCP server that passes requests to the round loop. Generators get
-`trial` and `bench`; the Meta-Agent gets none.
+`trial`, `pick` and `bench`; the Meta-Agent gets none.
 
 It holds no rights of its own: it writes the request into a spool folder the agent cannot see and waits for the
 answer. What may run is decided in trial.py. Standard library only.
@@ -13,20 +13,28 @@ import time
 
 TRIAL = {
     "name": "trial",
-    "description": "Test drafts on the cluster before you submit them. An algorithm runs on the fixed trial instances of the "
-                   "problems of its type, the same each time, and gets its score under each problem's metric and its regret. A "
-                   "problem is made afresh and played by the strongest algorithms of its type and, for minutes, by its own solver.py; "
-                   "a draft that defines a new type is played by its simple.py. Also returns run times and errors. Takes 1 to 3 minutes "
-                   "for algorithms, about 5 for problems.",
+    "description": "Evaluates a draft on the cluster and compares its number with that of your best version. The version is kept, "
+                   "so that you can pick it as a parent later. An algorithm runs on the "
+                   "trial instances of the problems in your metric, beside the best algorithm of each so far. A problem is played by the "
+                   "algorithms in your metric and, for minutes, by its own solver.py; a draft that defines a new type by its simple.py. "
+                   "A round has the number of trials your task names, one after the other. One that is refused or lost does not count. Takes 1 to 3 "
+                   "minutes for algorithms, about 4 for problems.",
     "inputSchema": {
         "type": "object",
         "properties": {
-            "entries": {"type": "array", "items": {"type": "string"}, "minItems": 1,
-                        "description": "folder names under outbox/ (card.yaml and the code must exist), or full IDs from "
-                                       "your own library, e.g. to compare a draft with its parent"},
-            "opponents": {"type": "array", "items": {"type": "string"},
-                          "description": "optional: full IDs of entries of the other side to play instead"}},
-        "required": ["entries"]}}
+            "entry": {"type": "string", "description": "folder name under outbox/ (card.yaml and the code must exist)"},
+            "change": {"type": "string",
+                       "description": "in English, 1-3 sentences: what the draft starts from, the cause of the gap you address, and "
+                                      "what you did for it"}},
+        "required": ["entry", "change"]}}
+PICK = {
+    "name": "pick",
+    "description": "Puts the version of an earlier trial of this round back in outbox/, with the modules of kb/ it imports, so that you "
+                   "can make the next version from it. Without it you go on from the version you tried last.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"trial": {"type": "integer", "description": "the number of the trial"}},
+        "required": ["trial"]}}
 BENCH = {
     "name": "bench",
     "description": "Run a script of yours on the cluster, in the sandbox the entries run in: one core, the same imports, and your "
@@ -37,7 +45,7 @@ BENCH = {
         "properties": {
             "script": {"type": "string", "description": "path of a .py file under kb/ or outbox/, e.g. kb/lib/test_moves.py"}},
         "required": ["script"]}}
-TOOLS = {t["name"]: t for t in (TRIAL, BENCH)}
+TOOLS = {t["name"]: t for t in (TRIAL, PICK, BENCH)}
 OUT = threading.Lock()
 
 

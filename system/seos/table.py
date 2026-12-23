@@ -1,55 +1,23 @@
 """The table of the league: one page per type, problems x algorithms, and an overview. Every other number is read from it.
 
-Stored are only the raw objectives of the runs, on the fixed score instances of each problem, each run once. From them:
+A cell is the mean objective of an algorithm over the fixed score instances of a problem, each run once, as the statement of the
+type defines it. Nothing ever changes it. Blank: not all runs are there; N/A: the algorithm said, before it ran, that it does
+not handle an instance of the problem. Beside the cells stands what the problem's own solver reached, from which gaps are
+measured (metric.py), and what follows from it:
 
-  regret    how far a run stays from the best known of its instance, 0 to 1 (references.py). The fixed yardstick, by which
-            growth over the whole league is measured
-  metric    how the runs on one problem are scored, set by the Meta-Agent for that problem:
-              time   1, 0.5 or 0.1: the share of the time limit at which the solution counts
-              scale  the regret that scores 1
-              over   mean of all score instances, or worst: the mean of the WORST ones only
-  score     min(1, regret at `time` / scale), 0 is best and 1 is worst; a failed run scores 1
-  cell      the score of an algorithm on a problem; blank until it has run on every score instance
-
-The same metric holds for a whole row, so a change of it needs no new runs and favours nobody. An algorithm's score is the mean
-of its column. A problem's score is the lowest cell of its first answer, the first algorithms written after it, under the
-metric that held in that round: tightening it later earns the problem side nothing.
+  gap       of an algorithm on a problem: the mean over its instances; of a problem: that of its best algorithm
+  opened    the gap a problem had with the algorithms there were when it came: what it brought
+  gain      by how much an algorithm lowered the gap the best one before it had left on a problem: what it brought
 """
 import csv
 import io
 import statistics
 
-from .references import regret
+from .metric import gap
 
-TIMES = {1: "objective", 0.5: "objective50", 0.1: "objective10"}
-OVER = ("mean", "worst")
-WORST = 3                       # instances that count under "worst"
-UNSET = {"time": 1, "scale": 1, "over": "mean"}      # until the Meta-Agent sets one: the score is the regret
-SCORED = ("ok", "failed")
-OVERVIEW = ["type", "title", "problems", "iterations", "gap", "regret", "last_improvement", "last_problem_score", "rounds_since_chosen"]
-METRICS = ["problem", "round", "time", "scale", "over", "reason"]
-
-
-def metric_of(book, p, t=None):
-    """The metric of a problem that held in round t, by default now; None while it has none."""
-    return next((m for m in reversed((book.get(p) or {"metrics": []})["metrics"]) if t is None or m["round"] <= t), None)
-
-
-def set_metric(book, p, t, metric):
-    """From round t on; one set earlier in the same round is replaced."""
-    b = book.get(p)
-    b["metrics"] = [m for m in b["metrics"] if m["round"] != t] + [{"round": t} | {k: metric[k] for k in ("time", "scale", "over", "reason")}]
-    book.save(p)
-
-
-def score(regrets, metric):
-    """The score of one algorithm on one problem from its regrets at the metric's time, one per instance."""
-    worst = sorted(regrets, reverse=True)[:WORST] if metric["over"] == "worst" else regrets
-    return statistics.mean(min(1.0, r / metric["scale"]) for r in worst)
-
-
-def in_words(metric):
-    return f"time {metric['time']:g}, scale {metric['scale']:g}, {metric['over']}" if metric else "not set"
+SCORED = ("ok", "failed", "na")
+NA = "N/A"
+OVERVIEW = ["type", "title", "problems", "algorithms", "gap", "unanswered", "gains", "opened"]
 
 
 def mean(values):
@@ -58,9 +26,9 @@ def mean(values):
 
 
 class Table:
-    def __init__(self, lib, book, types, rows, chosen=None, t=0):
-        """lib: {side: Library}, rows: the runs of all matches, chosen: {type: last round it was chosen}, t: this round."""
-        self.lib, self.book, self.types, self.chosen, self.t, self.runs = lib, book, types, chosen or {}, t, {}
+    def __init__(self, lib, book, types, rows, chosen=None):
+        """lib: {side: Library}, rows: the runs of all matches, chosen: {side: {type: the rounds in which it worked there}}."""
+        self.lib, self.book, self.types, self.chosen, self.runs = lib, book, types, chosen or {}, {}
         for r in rows:
             if r["status"] in SCORED:
                 self.runs.setdefault((r["problem"], r["algorithm"]), {})[r["key"]] = r
@@ -83,109 +51,121 @@ class Table:
         out = [(p, a, m) for c in classes for p in self.entries("problem", c) for a in self.entries("algorithm", c) if (m := self.missing(p, a))]
         return sorted(out, key=lambda x: -max(self.card(x[0])["round"], self.card(x[1])["round"]))
 
-    def regrets(self, p, a, time=1):
-        return [regret(r.get(TIMES[time]), self.book.best(p, k), r["status"]) for k, r in self.runs.get((p, a), {}).items()]
+    def scored(self, p, a):
+        """Whether the pair has a gap: all its runs and those of the solver are there, and the algorithm took the instances."""
+        return not self.missing(p, a) and self.handles(p, a) and not self.book.pending(p)
 
-    def cell(self, p, a, t=None):
-        """The score, under the metric of round t (default: now); None while the cell is blank."""
-        if self.missing(p, a):
-            return None
-        m = metric_of(self.book, p, t) or UNSET
-        return score(self.regrets(p, a, m["time"]), m)
+    def handles(self, p, a):
+        """Whether the algorithm took every instance of the problem that it has met."""
+        return all(r["status"] != "na" for r in self.runs.get((p, a), {}).values())
 
-    def regret(self, p, a):
-        """The mean regret at the full time, whatever the metric; None while the cell is blank."""
-        return None if self.missing(p, a) else statistics.mean(self.regrets(p, a))
+    def gap(self, p, a):
+        """The gap of an algorithm on a problem; None while it is not known or if the cell is N/A."""
+        return mean([gap(r, self.book.solver(p, k)) for k, r in self.runs[p, a].items()]) if self.scored(p, a) else None
+
+    def shown(self, p, a, sign=1):
+        """The mean objective, as the table shows it. A mean over fewer instances does not compare with the others of its row,
+        so it says how many runs failed."""
+        if self.missing(p, a) or not self.handles(p, a):
+            return None if self.missing(p, a) else NA
+        runs = list(self.runs[p, a].values())
+        done = [r["objective"] for r in runs if r["status"] == "ok"]
+        value = sign * statistics.mean(done) if done else None
+        return value if len(done) == len(runs) else f"{len(runs) - len(done)} failed" + (f", else {value:.7g}" if done else "")
 
     # ---------- what a page tells ----------
     def written(self, cls):
-        """{round: [algorithms written in it]} without the type's simple method: the iterations of the type."""
-        out = {}
-        for a in self.entries("algorithm", cls):
-            if self.card(a)["mode"] != "seed":
-                out.setdefault(self.card(a)["round"], []).append(a)
-        return out
+        """The algorithms of a type without its simple method, oldest first."""
+        return [a for a in self.entries("algorithm", cls) if self.card(a)["mode"] != "seed"]
 
-    def best(self, p, algorithms, of=None):
-        return min((v for a in algorithms if (v := (of or self.cell)(p, a)) is not None), default=None)
+    def best(self, p, algorithms):
+        return min((v for a in algorithms if (v := self.gap(p, a)) is not None), default=None)
 
-    def first_answer(self, p):
-        """The score of a problem of the problem side; None while it is unanswered. The league's own first problems have none."""
+    def champion(self, p):
+        """The algorithm with the lowest gap on a problem, the oldest of equals; None while there is none."""
+        scored = [a for a in self.entries("algorithm", self.card(p)["class"]) if self.gap(p, a) is not None]
+        return min(scored, key=lambda a: self.gap(p, a), default=None)
+
+    def opened(self, p):
+        """The gap a problem had when it came. The league's own first problems have none."""
         if self.card(p)["mode"] == "seed":
             return None
-        later = {t: v for t, v in self.written(self.card(p)["class"]).items() if t > self.card(p)["round"]}
-        return self.best(p, later[min(later)], lambda p, a: self.cell(p, a, min(later))) if later else None
+        return self.best(p, [a for a in self.entries("algorithm", self.card(p)["class"])
+                             if self.card(a)["round"] < self.card(p)["round"] + (self.card(a)["mode"] == "seed")])
 
-    def last_gain(self, p):
-        """By how much the newest algorithms lowered the best score on a problem."""
-        cls = self.card(p)["class"]
-        rounds, every = self.written(cls), self.entries("algorithm", cls)
-        if not rounds:
-            return None
-        new = rounds[max(rounds)]
-        before, now = self.best(p, [a for a in every if a not in new]), self.best(p, every)
-        return before - now if before is not None and self.best(p, new) is not None else None
+    def answers(self, p):
+        """How many algorithms have been written since the problem came."""
+        return sum(self.card(a)["round"] > self.card(p)["round"] for a in self.written(self.card(p)["class"]))
 
-    def column(self, a, of=None):
-        """An algorithm's score: the mean of its cells."""
-        return mean([(of or self.cell)(p, a) for p in self.entries("problem", self.card(a)["class"])])
+    def gains(self, a):
+        """{problem: the gain of the algorithm there}, over all older than it, on the problems where it can be told; 0 is none."""
+        cls, out = self.card(a)["class"], {}
+        every = self.entries("algorithm", cls)
+        for p in self.entries("problem", cls):
+            before, now = self.best(p, every[:every.index(a)]), self.gap(p, a)
+            if before is not None and now is not None:
+                out[p] = max(0.0, before - now)
+        return out
 
-    def strongest(self, cls, n):
-        """The n algorithms of a type with the lowest scores; one without a score comes last."""
-        return sorted(self.entries("algorithm", cls), key=lambda a: (self.column(a) is None, self.column(a) or 0))[:n]
+    def progress(self, side, cls):
+        """[(round, what the entry a side made in it brought)] of every round in which it worked on a page: the largest gain of
+        the algorithm on a problem, or what the problem opened; None if no entry came of it."""
+        out = []
+        for t in filter(None, self.chosen.get(side, {}).get(cls, [])):         # round 0 played the league's own first entries
+            new = [i for i in self.entries(side, cls) if self.card(i)["round"] == t and self.card(i)["mode"] != "seed"]
+            values = [self.opened(i) for i in new] if side == "problem" else [g for i in new for g in self.gains(i).values()]
+            out.append((t, max((v for v in values if v is not None), default=None)))
+        return out
 
-    def iterations(self, cls):
-        return len(self.written(cls))
+    def column(self, a):
+        """The mean gap of an algorithm, over the problems it handles."""
+        return mean([self.gap(p, a) for p in self.entries("problem", self.card(a)["class"])])
+
+    def best_on(self, a):
+        """On how many problems no other algorithm is better."""
+        cls = self.card(a)["class"]
+        return sum(self.gap(p, a) is not None and self.gap(p, a) <= self.best(p, self.entries("algorithm", cls)) for p in self.entries("problem", cls))
+
+    def strongest(self, cls):
+        """The algorithms of a type, those that are best on the most problems first, among equals those with the lowest gaps."""
+        return sorted(self.entries("algorithm", cls), key=lambda a: (-self.best_on(a), self.column(a) is None, self.column(a) or 0))
+
+    def hardest(self, cls):
+        """The problems of a type in the order in which to work on them: first those no algorithm has been written for since they came, then the
+        others, each time those with the largest gap first."""
+        ps, every = self.entries("problem", cls), self.entries("algorithm", cls)
+        return sorted(ps, key=lambda p: (self.answers(p) > 0, -(1 if (b := self.best(p, every)) is None else b)))
 
     def overview(self):
         """One line per open type: OVERVIEW."""
         out = []
+        said = lambda side, cls: "; ".join(f"round {t}: {'-' if v is None else f'{v:.2g}'}" for t, v in self.progress(side, cls)[-3:])
         for cls in sorted(self.types.open()):
             ps, every = self.entries("problem", cls), self.entries("algorithm", cls)
-            answered = [s for p in ps if (s := self.first_answer(p)) is not None]
-            out.append({"type": cls, "title": self.types.title(cls), "problems": len(ps), "iterations": self.iterations(cls),
-                        "gap": mean([self.best(p, every) for p in ps]), "regret": mean([self.best(p, every, self.regret) for p in ps]),
-                        "last_improvement": mean([self.last_gain(p) for p in ps]), "last_problem_score": answered[-1] if answered else None,
-                        "rounds_since_chosen": self.t - self.chosen.get(cls, 0)})
+            out.append(dict(zip(OVERVIEW, [
+                cls, self.types.title(cls), len(ps), len(self.written(cls)), mean([self.best(p, every) for p in ps]), sum(self.answers(p) == 0 for p in ps),
+                said("algorithm", cls), said("problem", cls)])))
         return out
 
     def page(self, cls):
         """The page of a type as lines of cells, the first the head. Lines in brackets are not problems."""
-        ps, algs = self.entries("problem", cls), self.entries("algorithm", cls)
-        lines = [["problem", "name", "round", "metric", *algs, "best", "first_answer", "last_gain", "best_regret", "solver_short", "references"],
-                 ["(name)", "", "", "", *(self.card(a)["name"] for a in algs), *[""] * 6],
-                 ["(round)", "", "", "", *(self.card(a)["round"] for a in algs), *[""] * 6]]
-        for p in ps:
-            first = "a first problem" if self.card(p)["mode"] == "seed" else self.first_answer(p)
-            lines.append([p, self.card(p)["name"], self.card(p)["round"], in_words(metric_of(self.book, p)), *(self.cell(p, a) for a in algs),
-                          self.best(p, algs), "unanswered" if first is None else first, self.last_gain(p), self.best(p, algs, self.regret),
-                          self.book.solver_short(p), "running" if self.book.pending(p) else "complete"])
-        lines.append(["(score)", "", "", "", *(self.column(a) for a in algs), *[""] * 6])
-        lines.append(["(regret)", "", "", "", *(self.column(a, self.regret) for a in algs), *[""] * 6])
-        return lines
-
-    def metrics(self):
-        """Every metric ever set: METRICS."""
-        return [{"problem": p, **m} for p in self.book.problems() for m in self.book.get(p)["metrics"]]
-
-    def evidence(self, side):
-        """{id: what its card says of its results}."""
-        out = {}
-        for cls in self.types.open():
-            for i in self.entries(side, cls):
-                pairs = [(i, a) for a in self.entries("algorithm", cls)] if side == "problem" else [(p, i) for p in self.entries("problem", cls)]
-                runs = [r for pair in pairs for r in self.runs.get(pair, {}).values()]
-                values = {"score": self.first_answer(i) if side == "problem" else self.column(i), "regret": mean([self.regret(*x) for x in pairs])}
-                if runs:
-                    out[i] = {k: None if v is None else round(v, 4) for k, v in values.items()} | {"runs": len(runs), "failed": sum(r["status"] == "failed" for r in runs)}
-        return out
+        algs, sign = self.entries("algorithm", cls), self.types.sign(cls)
+        more = ["solver", "gap"]
+        rest = [""] * len(more)
+        lines = [["problem (higher is better)" if sign < 0 else "problem (lower is better)", "name", "round", *algs, *more],
+                 ["(name)", "", "", *(self.card(a)["name"] for a in algs), *rest], ["(round)", "", "", *(self.card(a)["round"] for a in algs), *rest]]
+        for p in self.entries("problem", cls):
+            solver = [self.book.solver(p, k) for k in self.book.instances(p, ("score",))]
+            lines.append([p, self.card(p)["name"], self.card(p)["round"], *(self.shown(p, a, sign) for a in algs),
+                          None if None in solver else sign * statistics.mean(solver), self.best(p, algs)])
+        return lines + [["(best on)", "", "", *(self.best_on(a) for a in algs), *rest]]
 
 
 # ---------- the two forms it is written in ----------
-def text(lines):
-    """CSV, for the agents."""
+def text(lines, digits=7):
+    """CSV, for the agents: objectives differ in the last of many digits."""
     buf = io.StringIO()
-    csv.writer(buf, lineterminator="\n").writerows([["" if v is None else f"{v:.4g}" if isinstance(v, float) else v for v in line] for line in lines])
+    csv.writer(buf, lineterminator="\n").writerows([["" if v is None else f"{v:.{digits}g}" if isinstance(v, float) else v for v in line] for line in lines])
     return buf.getvalue()
 
 
@@ -194,13 +174,13 @@ def lines_of(fields, records):
 
 
 def files(table, classes=None):
-    """{name.csv: text}: the overview, the metrics and the pages of these types (default: all open ones)."""
-    return {"overview.csv": text(lines_of(OVERVIEW, table.overview())), "metrics.csv": text(lines_of(METRICS, table.metrics()))} | \
-        {f"{c}.csv": text(table.page(c)) for c in (classes if classes is not None else sorted(table.types.open()))}
+    """{name.csv: text}: the pages of these types; by default those of all open ones, and the overview."""
+    whole = {"overview.csv": text(lines_of(OVERVIEW, table.overview()), 4)} if classes is None else {}
+    return whole | {f"{c}.csv": text(table.page(c)) for c in (sorted(table.types.open()) if classes is None else classes)}
 
 
 def workbook(table, path):
-    """The same table for people: one sheet per type, after the overview; the last sheet has the metrics."""
+    """The same table for people: one sheet per type after the overview, each row shaded from its best cell to its worst."""
     from openpyxl import Workbook
     from openpyxl.formatting.rule import ColorScaleRule
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -225,17 +205,16 @@ def workbook(table, path):
 
     ws = wb.active
     ws.title = "Overview"
-    sheet(ws, lines_of(OVERVIEW, table.overview()), {2: 34})
+    sheet(ws, lines_of(OVERVIEW, table.overview()), {2: 34, 7: 44, 8: 44})
     ws.freeze_panes = "B2"
     for cls in sorted(table.types.open()):
         ws, lines, n, m = wb.create_sheet(cls), table.page(cls), len(table.entries("problem", cls)), len(table.entries("algorithm", cls))
-        rows, cols = range(4, 4 + n), range(5, 5 + m)
-        sheet(ws, lines, {1: 24, 2: 28, 3: 8, 4: 26}, (rows, cols))
-        ws.freeze_panes = "E4"
-        if n and m:
-            ws.conditional_formatting.add(f"E4:{get_column_letter(4 + m)}{3 + n}", ColorScaleRule(
-                start_type="num", start_value=0, start_color="FFFFFF", end_type="num", end_value=1, end_color="F4B183"))
-    sheet(wb.create_sheet("Metrics"), lines_of(METRICS, table.metrics()), {1: 24, 6: 90})
+        rows, cols = range(4, 4 + n), range(4, 4 + m)
+        sheet(ws, lines, {1: 26, 2: 28, 3: 8}, (rows, cols))
+        ws.freeze_panes = "D4"
+        best, worst = ("FFFFFF", "F4B183")[::table.types.sign(cls)]
+        for r in rows if m else ():
+            ws.conditional_formatting.add(f"D{r}:{get_column_letter(3 + m)}{r}", ColorScaleRule(start_type="min", start_color=best, end_type="max", end_color=worst))
     tmp = path.with_name(path.name + ".tmp")
     wb.save(tmp)
     tmp.replace(path)

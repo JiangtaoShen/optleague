@@ -1,11 +1,9 @@
-"""Each agent's own space, kb/: notes, code, data and tools. The league sets the skeleton of a side's kb/ (see health);
+"""Each side's own space, kb/: notes, code, data and tools. The league sets the skeleton of a side's kb/ (see health);
 the content is the side's.
 
 Code does not rewrite kb/. It deletes emptied files (agents cannot remove files), scripts left in scratch/, and e-mail
 addresses in text. Nothing is lost: history.git has kb/ as it was after every stage.
 """
-import collections
-import hashlib
 import pathlib
 import re
 
@@ -42,34 +40,10 @@ def snapshot(root):
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()} if root.is_dir() else {}
 
 
-def line_changes(before, after):
-    """(lines added, lines removed) between two snapshots, scratch/ and empty lines left out. A line that only moved, also to
-    another file, is neither."""
-    was, now = (collections.Counter(line for f, data in files.items() if not f.startswith("scratch/")
-                                    for line in data.decode("utf-8", errors="replace").splitlines() if line.strip()) for files in (before, after))
-    return (now - was).total(), (was - now).total()
-
-
-def kilo(n):
-    return f"{n / 1000:.1f} KB"
-
-
-def digests(files):
-    """{path: [bytes, digest]} of a snapshot."""
-    return {p: [len(v), hashlib.sha1(v).hexdigest()[:12]] for p, v in files.items()}
-
-
-def changes(before, now, limit=15):
-    """What changed in kb/ between two digests, one phrase each."""
-    out = [f"new {p} ({kilo(n[0])})" for p, n in now.items() if p not in before] + \
-          [f"{p} {kilo(before[p][0])} -> {kilo(n[0])}" for p, n in now.items() if p in before and n != before[p]] + \
-          [f"deleted {p}" for p in before if p not in now]
-    return out[:limit] + ([f"and {len(out) - limit} more"] if len(out) > limit else [])
-
-
 # ---------- the skeleton of a side's kb/ and the health report ----------
 SKELETON = ("README.md", "lib", "types", "scratch", "skills", "handover.md")
 LIMITS = {"README.md": 150, "card.md": 40}     # lines
+NAMED = re.compile(r"(?<![\w/])(?:kb/)?((?:lib|scratch|types|skills)/[\w./-]+\.(?:py|md))\b")      # a file of kb/ in a text
 VERSIONED = re.compile(r"(.+?)(?:[_-]?v\d+|[_-](?:old|new|copy|backup|final|\d))(\.\w+)?$", re.I)
 
 
@@ -99,9 +73,9 @@ def clean_scratch(root, usage, t, rounds):
     return deleted
 
 
-def health(root, usage, t, cfg, deleted=(), skill_problems=(), lines=()):
+def health(root, usage, t, cfg, deleted=(), skill_problems=()):
     """What code sees in a side's kb/, as facts in markdown: the side decides what to do about them. usage {path: round
-    last used} gains the files it has not seen yet, as used now. lines [[round, added, removed]]: line_changes of each round."""
+    last used} gains the files it has not seen yet, as used now."""
     root, k = pathlib.Path(root), cfg["kb"]
     files = {p.relative_to(root).as_posix(): p for p in sorted(root.rglob("*")) if p.is_file()} if root.is_dir() else {}
     size = sum(p.stat().st_size for p in files.values())
@@ -113,9 +87,6 @@ def health(root, usage, t, cfg, deleted=(), skill_problems=(), lines=()):
            f"- {len(files)} files, {size / 1e6:.2f} MB of {k['max_bytes'] / 1e6:.0f} MB",
            f"- lib/: {len(lib)} modules of about {k['lib_modules']}",
            f"- skills: {len(skills)}; at most {k['skills_soft']} is the aim, {MOST} the limit"]
-    if lines:
-        out.append(f"- lines without scratch/: {lines[-1][1]} added and {lines[-1][2]} removed in round {lines[-1][0]}; "
-                   f"{sum(x[1] for x in lines)} added and {sum(x[2] for x in lines)} removed since the start")
 
     def section(title, lines):
         if lines:
@@ -127,6 +98,12 @@ def health(root, usage, t, cfg, deleted=(), skill_problems=(), lines=()):
             [f for f in files if f != "README.md" and not f.startswith(("scratch/", "skills/")) and f not in index and f.split("/")[-1] not in index])
     if not readme:
         section("Missing", ["README.md, the index of kb/"])
+    named = {}
+    for f, p in files.items():
+        for x in NAMED.findall(p.read_text(encoding="utf-8", errors="replace")) if f.endswith(".md") else []:
+            if x not in files:
+                named.setdefault(x, set()).add(f)
+    section("Named in notes but not there", [f"{x}, in {', '.join(sorted(fs))}" for x, fs in sorted(named.items())])
     long = []
     for f, p in files.items():
         limit = LIMITS["README.md"] if f == "README.md" \

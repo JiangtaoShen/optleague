@@ -2,7 +2,7 @@
 
 > 2026-12-14. Replaces v3. Changed on 2026-12-19: the problem set of E2 is written after the run (4.1, 4.3, section 10); the new E7 and E8 and the mapping to claims are in `paper/claims_and_experiments.md`; the shelf is closed during runs, and CO-Bench and ALE-Bench are kept for evaluation only (section 2, 5.1, ablations of tier B). Written to the standard of ICML: every claim has an experiment, baselines and budgets are fair, there are several independent runs with confidence intervals, contamination and licences are accounted for, and everything can be reproduced.
 > Each item is marked **decided** (confirmed) or **proposed** (awaiting confirmation). [to verify] marks a reference written from memory, to be checked against the original before it goes into the paper.
-> Written before framework v5 (`reports/framework_v5.md`), which starts from TSP and CVRP without online bin packing and measures by regret; the plan is still to be brought in line with it.
+> Written before framework v6 (`reports/framework_v6.md`), which starts from TSP and CVRP without online bin packing; the plan is still to be brought in line with it.
 
 ---
 

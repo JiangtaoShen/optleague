@@ -1,7 +1,7 @@
 # paper/
 
 The paper on OptLeague, from the formal statement of the system to the submitted text. Everything about the paper lives
-here; the design of the software stays in `reports/framework_v5.md`, the evaluation plan in `reports/evaluation_plan_v4.md`.
+here; the design of the software stays in `reports/framework_v6.md`, the evaluation plan in `reports/evaluation_plan_v4.md`.
 
 | File | Content |
 |---|---|

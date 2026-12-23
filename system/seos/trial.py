@@ -1,20 +1,28 @@
-"""Runs the agents ask for themselves. Never counted as scores.
+"""Runs the agents ask for themselves. Never counted in the table.
 
-Trials: a generator tests drafts against the other side's entries while it writes. An algorithm runs on the fixed trial
-instances of the problems and gets its regrets and scores as the table would give them. A problem that is still a draft has
-no instances yet: fresh ones are made, on which the strongest algorithms run and, for minutes, its own solver; the regrets
-there are against the best found among them.
+Trials: the iteration of a round, the same for both sides. A side has its draft evaluated as often as the plan says. Each trial
+gives one number, the weighted gap by the metric of its plan (metric.py), and every version is kept with it. Which of them is the
+parent of the next one, and whether the side changes a little or rewrites it all, is its choice: pick() puts a version back in
+outbox/, with the modules of kb/ it imports. After the last trial the best version is the entry.
+The algorithm side lowers the number: its draft runs on the fixed trial instances of the problems in its metric, beside the best
+algorithm of each so far. The problem side raises it: the algorithms in its metric run on the draft, and for minutes its own
+solver, on instances made for the round, the same in every trial. What is N/A is left out and the others take its share.
 Benches: a generator runs a script of its own, e.g. to test a tool or to measure on instances.
 """
 import json
 import logging
+import statistics
 import threading
 import time
 
 import yaml
+from scipy import stats
 
-from . import ids, lint, modules, outbox, references, table
-from .library import CODE_FILE, OTHER
+from . import instances, lint, modules, outbox
+from .files import write
+from .governance import text
+from .library import CODE_FILE, SOLVER
+from .metric import DEFAULT, gap, over, weighted
 from .transport import ClusterUnavailable, JobFailed
 from .views import note
 
@@ -46,20 +54,23 @@ class Desk:
         try:
             if number > self.allowed:
                 raise Refused(f"no {PLURAL[self.kind]} left")
-            text = self._run(args if isinstance(args, dict) else {}, number)
+            said = self._run(args if isinstance(args, dict) else {}, number)
         except Refused as e:
-            text = f"Not run: {e}."
+            said = f"Not run: {e}."
         except ClusterUnavailable as e:
             log.warning("%s did not run: %s", self.kind, e)
-            text = "Not run: the cluster does not answer."
+            said = "Not run: the cluster does not answer."
         except JobFailed as e:
             log.warning("%s failed: %s", self.kind, e)
             if e.state in BROKE_OFF:
-                text = f"The {self.kind} job broke off without a result: {BROKE_OFF[e.state]}."
+                said = f"The {self.kind} job broke off without a result: {BROKE_OFF[e.state]}."
             else:                                       # the cluster's fault, not the code's
-                text = f"Not run to the end: the cluster lost the {self.kind} job."
+                said = f"Not run to the end: the cluster lost the {self.kind} job."
         left = max(0.0, self.end - time.time()) / 60
-        return f"{text}\n{PLURAL[self.kind].capitalize()} left: {max(0, self.allowed - self.used)}. Time left: {left:.1f} minutes."
+        return f"{said}\n{self._left()} Time left: {left:.1f} minutes."
+
+    def _left(self):
+        return f"{PLURAL[self.kind].capitalize()} left: {max(0, self.allowed - self.used)}."
 
     def _time_left(self):
         """For the runs of a job that is to return in time."""
@@ -73,125 +84,196 @@ class Desk:
         return seconds
 
 
+def beyond_noise(groups, confidence):
+    """Whether the weighted mean of paired differences is above 0 by a one-sided t test. groups: [(weight, differences, one per
+    instance)]; the degrees of freedom are Welch's, so with one group it is the paired t test."""
+    if not groups or any(len(d) < 2 for _, d in groups):
+        return False
+    total = sum(w for w, _ in groups)
+    parts = [((w / total) ** 2 * statistics.variance(d) / len(d), len(d) - 1) for w, d in groups]
+    var = sum(v for v, _ in parts)
+    freedom = var ** 2 / sum(v ** 2 / n for v, n in parts) if var > 1e-30 else 1
+    return weighted([(w, statistics.mean(d)) for w, d in groups]) > (max(0.0, stats.t.ppf(confidence, freedom)) * var ** 0.5 if var > 1e-30 else 0.0)
+
+
+def unfit(side, trial, cfg, new_type):
+    """Why a version could not be entered, whatever its number is; None if it could."""
+    if trial["weight"] < cfg["least_weight"] - 1e-3:             # the weights of a plan are rounded
+        return f"it counted on {trial['weight']:.0%} of the weight only; the rest was N/A or did not run, and at least {cfg['least_weight']:.0%} must count"
+    if side == "problem" and not new_type and trial["least"] < cfg["least_gap"]:
+        return f"the strongest algorithm has a gap of {trial['least']:.4g}: too easy, at least {cfg['least_gap']} must be left"
+
+
 class TrialDesk(Desk):
-    def __init__(self, system, side, t, allowed, end):
-        super().__init__(system, "trial", t, allowed, end)
-        self.side, self.page = side, system.table()
+    """The trials of a side in one round, one after the other. log: for each the trial its version was made from (parent), what was
+    changed, what came of it, and whether it was the best so far; the last of these is the best version. A trial that was
+    refused, that the cluster lost, or in which the draft never gave a solution, is none."""
+
+    def __init__(self, system, side, t, end):
+        self.need = system.state["plan"]["trials"][side]
+        super().__init__(system, "trial", t, 3 * self.need, end)          # requests: a safeguard only
+        self.side, self.plan, self.page, self.metric = side, system.state["plan"], system.table(), system.state["plan"]["metric"][side]
+        self.log, self.base, self.turn = [], None, threading.Lock()
+        self.versions, self.at, self.seeds = [], None, instances.new_seeds(self.cfg["instances"])     # [(rank, files)] of the trials; the one in outbox/
+
+    def best(self):
+        """The number of the best trial, the first of equals; None before the first."""
+        return max(range(1, len(self.versions) + 1), key=lambda n: self.versions[n - 1][0], default=None)
+
+    def put(self, n, card=True):
+        """Puts the version of trial n back, with the modules it imports. card: its card.yaml too."""
+        for f, content in self.versions[n - 1][1].items() if n else ():
+            if (content is not None or f.exists()) and (card or f.name != "card.yaml"):
+                write(f, content) if content is not None else f.unlink()
+        self.at = n
+
+    def pick(self, args):
+        """The agent's choice of the version its next one is made from."""
+        n = args.get("trial") if isinstance(args, dict) else None
+        with self.turn:
+            if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= len(self.log):
+                return f"Not done: `trial` must be the number of a trial of this round; {len(self.log)} are done."
+            if len(self.log) >= self.need:
+                return "Not done: all trials are made, and outbox/ has the best version."
+            self.put(n)
+            return f"outbox/{self.log[n - 1]['entry']}/ and the modules of kb/ it imports are again as in trial {n}."
+
+    def _left(self):
+        done = len(self.log)
+        return f"Trials done: {done} of {self.need}." + (f" The best version, trial {self.best()}, is your entry and is in outbox/: bring its README.md up to date."
+                                                         if done >= self.need else "")
 
     def _run(self, args, number):
-        names, asked, other = args.get("entries"), args.get("opponents") or [], OTHER[self.side]
-        if not isinstance(names, list) or not 1 <= len(names) <= self.cfg["max_entries"] or len(set(map(str, names))) < len(names):
-            raise Refused(f"give 1 to {self.cfg['max_entries']} different entries")
-        if not isinstance(asked, list) or not all(isinstance(i, str) and self.sys.lib[other].playable(i) for i in asked):
-            raise Refused("opponents must be full IDs of entries of the other side")
-        mine = {n: self._entry(n) for n in map(str, names)}
-        return (self._problems if self.side == "problem" else self._algorithms)(number, mine, asked)
-
-    def _runs(self, number, runs, most, cores=None, **bundle):
-        """The rows of a trial job, in the order asked for."""
-        if len(runs) > self.cfg["max_runs"]:
-            raise Refused(f"{len(runs)} runs are more than the {self.cfg['max_runs']} of one trial; name fewer entries or opponents")
-        seconds = self._seconds(most)
-        return self.sys.job("trial", f"r{self.t:05d}t{self.side[0]}{number}", {"mode": "play", "runs": runs} | bundle, seconds, stop_at=self.end,
-                            poll_s=self.cfg["poll_s"], cores=cores)["runs"]
-
-    def _algorithms(self, number, mine, asked):
-        """On the fixed trial instances, by default of the newest problems of the type, as many as fit."""
-        book, keys = self.sys.book, {}
-        for n, (cls, _) in mine.items():
-            keys[n] = [i for i in asked if ids.class_of(i) == cls] or self.page.entries("problem", cls)[::-1]
-        if not any(keys.values()):
-            raise Refused("there is no problem of this type")
-        per, left_out = self.sys.cfg["references"]["pools"]["trial"], []
-        while not asked and sum(map(len, keys.values())) * per > self.cfg["max_runs"]:
-            longest = max(keys, key=lambda n: len(keys[n]))
-            left_out.append(keys[longest].pop())
-        problems = list(dict.fromkeys(p for ps in keys.values() for p in ps))
-        runs = self._runs(number, [{"problem": p, "algorithm": n, "key": k} for n, ps in keys.items() for p in ps for k in book.instances(p, ("trial",))],
-                          self.cfg["seconds"], problems={p: {k: v for k, v in self.sys.bundle("problem", p).items() if k != "solver"} for p in problems},
-                          algorithms={n: b for n, (_, b) in mine.items()}, instances={p: book.instances(p, ("trial",)) for p in problems})
-        compiled = {}
-        book.note_runs([r | {"round": self.t} for r in runs if r["algorithm"] in self.sys.lib["algorithm"].cards])   # drafts do not raise the bar
-        lines, per_pair = ["algorithm,problem,instance,status,score,regret,regret10,regret50,time_s,compile_s,note"], {}
-        for r in runs:
-            best, m = book.best(r["problem"], r["key"]), table.metric_of(book, r["problem"]) or table.UNSET
-            known = r["status"] == "failed" or r["status"] == "ok" and best is not None
-            at = {x: references.regret(r.get(f), best, r["status"]) if known else None for x, f in table.TIMES.items()}
-            if known:
-                per_pair.setdefault((r["algorithm"], r["problem"]), []).append(at)
-            compiled[r["algorithm"]] = max(compiled.get(r["algorithm"], 0.0), r.get("compile_s") or 0.0)
-            lines.append(row(r["algorithm"], r["problem"], r["key"], r["status"], table.score([at[m["time"]]], m) if known else None,
-                             at[1], at[0.1], at[0.5], r.get("time_s"), r.get("compile_s"), note(r)))
-        for (n, p), at in per_pair.items():
-            m = table.metric_of(book, p) or table.UNSET
-            before = [v for a in self.page.strongest(ids.class_of(p), 99) if a != n and (v := self.page.cell(p, a)) is not None]
-            lines.append(f"# {n} on {p}: score {table.score([x[m['time']] for x in at], m):.4g}, regret {table.mean([x[1] for x in at]):.4g} over {len(at)} "
-                         f"instances (metric: {table.in_words(m)}); best score in the table, on other instances: {f'{min(before):.4g}' if before else 'none yet'}")
-        lines += [f"# {n}: numba compiled for up to {s:.1f} s inside a run, which is time lost for the search; compile at import what solve() calls"
-                  for n, s in compiled.items() if s >= 0.05]
-        if any(r["status"] == "ok" and book.best(r["problem"], r["key"]) is None for r in runs):
-            lines.append("# empty: the long references of the problem are still running and nothing is known of the instance yet")
-        if left_out:
-            lines.append(f"# older problems left out, name them to play them: {', '.join(dict.fromkeys(left_out))}")
-        return "\n".join(lines)
-
-    def _problems(self, number, mine, asked):
-        """Against the strongest algorithms of the type, or in a new type its simple method, and long runs of the problem's own
-        solver, each run on a core of its own."""
-        algorithms, runs, solver = {}, [], {n: f"solver.py of {n}" for n in mine}
-        most = min(60 * self.cfg["solver_minutes"], self._time_left() - RUNS_START_S)
-        long = {n: max(2 * b["type"]["seconds"], most) for n, (_, b) in mine.items()}                   # at least as in the contract test
-        keys = {str(i): seed for i, seed in enumerate(references.new_seeds(self.cfg["instances"]))}
-        for n, (cls, b) in mine.items():
-            if "simple" in b:
-                them = {f"simple.py of {n}": {"code": b["simple"]}}
+        name, change = str(args.get("entry") or ""), text(args.get("change"), 600)
+        with self.turn:                                          # what one shows decides the next
+            if len(self.log) >= self.need:
+                raise Refused(f"all {self.need} trials of this round are done")
+            if not change:
+                raise Refused("say in `change`, in English, which cause of the gap you address and what you changed or wrote anew for it")
+            cls, code, b, files = self._draft(name)
+            twin = next((x for x in self.log if x["hash"] == code), None)
+            if twin:
+                raise Refused(f"trial {twin['trial']} ran the same code")
+            said, found = (self._problem if self.side == "problem" else self._algorithm)(number, cls, name, b)
+            if found:
+                value, why = found.pop("value"), unfit(self.side, found, self.cfg, self.plan["new_type"])
+                n, before = len(self.log) + 1, self.best()
+                self.versions.append(((why is None, value), files))
+                self.log.append({"trial": n, "parent": self.at, "entry": name, "change": change, "hash": code} | found | {"best": self.best() == n})
+                self.at = n
+                said += f"\n# trial {n}: " + ("the best version so far" if self.best() == n else f"not better than trial {before}, the best so far") + \
+                    (f". It could not be entered: {why}" if why else "")
+                if n == self.need:
+                    self.put(self.best())
             else:
-                them = {i: self.sys.bundle("algorithm", i) for i in [i for i in asked if ids.class_of(i) == cls] or self.page.strongest(cls, self.cfg["opponents"])}
-            algorithms |= them | {solver[n]: {"code": b["solver"], "solver": True}}
-            runs += [{"problem": n, "algorithm": a, "key": k} for a in them for k in keys]
-            runs += [{"problem": n, "algorithm": solver[n], "key": k, "seconds": long[n], "seed": i} for k in keys for i in range(self.cfg["solver_seeds"])]
-        rows = self._runs(number, runs, max(long.values()) + RUNS_START_S, min(len(runs), self.sys.cfg["match"]["cores"]),
-                          problems={n: {k: b[k] for k in ("code", "type")} for n, (_, b) in mine.items()}, algorithms=algorithms,
-                          instances={n: keys for n in mine})
-        best = {}
-        for r in rows:
-            if r["status"] == "ok":
-                best[r["problem"], r["key"]] = min(r["objective"], best.get((r["problem"], r["key"]), r["objective"]))
-        lines, means = ["problem,algorithm,instance,status,regret,regret10,regret50,time_s,note"], {}
-        for r in rows:
-            known = r["status"] in table.SCORED
-            at = {x: references.regret(r.get(f), best.get((r["problem"], r["key"])), r["status"]) if known else None for x, f in table.TIMES.items()}
-            if known:
-                means.setdefault(r["problem"], {}).setdefault(r["algorithm"], []).append(at[1])
-                if "objective_short" in r:
-                    means[r["problem"]].setdefault("short", []).append(references.regret(r["objective_short"], best.get((r["problem"], r["key"]))))
-            lines.append(row(r["problem"], r["algorithm"], r["key"], r["status"], at[1], at[0.1], at[0.5], r.get("time_s"), note(r)))
-        for n, by in means.items():
-            short, own = by.pop("short", None), by.pop(solver[n], None)
-            lowest = min(by, key=lambda a: table.mean(by[a]), default=None)
-            lines.append(f"# {n}: " + "; ".join([
-                *([f"the strongest algorithm here, {lowest}, leaves a mean regret of {table.mean(by[lowest]):.4g}"] if lowest else []),
-                *([f"your solver.py, after {long[n]:.0f} s, {table.mean(own):.4g}, and {table.mean(short):.4g} after the algorithms' time"] if own and short else [])]))
-        lines.append("# regret against the best found here on the instance. The league's long runs find solutions at least as good, so there it is at least as large")
-        return "\n".join(lines)
+                said += "\n# the draft gave no solution at all, so this does not count as a trial"
+            return said
 
-    def _entry(self, name):
-        """(type, what the worker needs) of an entry of the library or a draft in outbox/."""
-        lib = self.sys.lib[self.side]
-        if lib.playable(name):
-            return ids.class_of(name), self.sys.bundle(self.side, name)
-        out = (self.sys.side[self.side] / "outbox").resolve()
-        d = (out / name).resolve()
-        if d.parent != out or not d.is_dir():
-            raise Refused(f"{name[:60]!r} is neither a folder in outbox/ nor an ID from your library")
+    def _jobs(self, number, runs, most, **bundle):
+        """The rows of a trial job, in the order asked for, each run on a core of its own as far as they go."""
+        return self.sys.job("trial", f"r{self.t:05d}t{self.side[0]}{number}", {"mode": "play", "runs": runs} | bundle, self._seconds(most),
+                            stop_at=self.end, poll_s=self.cfg["poll_s"], cores=min(len(runs), self.sys.cfg["match"]["cores"]))["runs"]
+
+    def _algorithm(self, number, cls, name, b):
+        """On the fixed trial instances of the target problems, beside the best algorithm of each target so far, with the same
+        instances and seeds."""
+        book, metric = self.sys.book, self.metric
+        best_of = {p: self.page.champion(p) or next(iter(self.page.entries("algorithm", cls)), None) for p in metric}
+
+        def runs_of(who):
+            return [{"problem": p, "algorithm": who[p], "key": k, "seed": i} for p in metric if who[p]
+                    for k in book.instances(p, ("trial",)) for i in range(self.cfg["seeds"])]
+        runs = runs_of(dict.fromkeys(metric, name)) + (runs_of(best_of) if self.base is None else [])
+        rows = self._jobs(number, runs, self.cfg["seconds"], instances={p: book.instances(p, ("trial",)) for p in metric},
+                          problems={p: {k: v for k, v in self.sys.bundle("problem", p).items() if k != "solver"} for p in metric},
+                          algorithms={name: b} | ({a: {"code": self.sys.lib["algorithm"].code(a)} for a in best_of.values() if a} if self.base is None else {}))
+        mine = [r for r in rows if r["algorithm"] == name]
+        if self.base is None and any(r["status"] == "ok" for r in rows if r["algorithm"] != name):
+            self.base = [r for r in rows if r["algorithm"] != name]
+        lines, at = ["algorithm,problem,instance,seed,status,gap,gap10,gap50,time_s,compile_s,note"], {}       # at: {(draft or not, problem): {instance: [gap]}}
+        for r in rows if len(rows) > len(mine) else [*mine, *(self.base or [])]:
+            p, k, solver = r["problem"], r["key"], book.solver(r["problem"], r["key"])
+            g = gap(r, solver, metric[p]["at"])
+            if g is not None:
+                at.setdefault((r["algorithm"] == name, p), {}).setdefault(k, []).append(g)
+            if r in rows:
+                lines.append(row(r["algorithm"], p, k, r["seed"], r["status"], *(gap(r, solver, x) for x in (1, 0.1, 0.5)), r.get("time_s"), r.get("compile_s"), note(r)))
+        results, ours, theirs, gains = [], [], [], []           # the last three: [(weight, gap or differences)]
+        for p, rule in metric.items():
+            w = rule["weight"]
+            us, them = at.get((True, p), {}), at.get((False, p), {})
+            if not best_of[p]:                                   # there is nothing to beat yet
+                them = {k: [1.0] for k in us}
+            us, common = {k: statistics.mean(v) for k, v in us.items()}, [k for k in us if k in them]
+            no = any(r["status"] == "na" for r in mine if r["problem"] == p)
+            if no or not common:
+                results.append(f"{p} (weight {w:g}): {'N/A, applies() says no' if no else 'not run in time'}, so it does not count here")
+                continue
+            them = {k: statistics.mean(them[k]) for k in common}
+            ours.append((w, over([us[k] for k in common], rule)))
+            theirs.append((w, over([them[k] for k in common], rule)))
+            gains.append((w, [them[k] - us[k] for k in common]))
+            results.append(f"{p} (weight {w:g}): gap {ours[-1][1]:.4g}; "
+                           + (f"{best_of[p]}, the best so far, has {theirs[-1][1]:.4g}; the draft is better on {sum(us[k] < them[k] for k in common)} of "
+                              f"{len(common)} instances" if best_of[p] else "no algorithm yet"))
+        number, bar, better = weighted(ours), weighted(theirs), False
+        if ours:
+            better = number < bar and beyond_noise(gains, self.cfg["confidence"])
+            noise = "beyond" if better or number > bar and beyond_noise([(w, [-x for x in d]) for w, d in gains], self.cfg["confidence"]) else "within"
+            results.append(f"weighted gap {number:.4g}, against {bar:.4g} of the best so far: {'better' if number < bar else 'not better'}, {noise} noise")
+        lines += [f"# {x}" for x in results]
+        compiled = max((r.get("compile_s") or 0.0 for r in mine), default=0.0)
+        if compiled >= 0.05:
+            lines.append(f"# numba compiled for up to {compiled:.1f} s inside a run, which is time lost for the search; compile at import what solve() calls")
+        return "\n".join(lines), {"result": "; ".join(results), "gap": number, "value": bar - number if ours else -9.0, "better": better, "played": [p for p in metric if any(
+            r["problem"] == p and r["status"] == "ok" for r in mine)], "weight": sum(w for w, _ in ours)} if any(r["status"] == "ok" for r in mine) else None
+
+    def _problem(self, number, cls, name, b):
+        """The target algorithms, or for a new type its simple method, on the instances of the round, beside longer runs of its own solver."""
+        c, solver, keys = self.sys.cfg["instances"], instances.SOLVER, {str(i): x for i, x in enumerate(self.seeds)}
+        long = max(2 * b["type"]["seconds"], min(60 * c["minutes"], self._time_left() - RUNS_START_S))      # at least as in the contract test
+        metric = {"simple.py": {"weight": 1} | DEFAULT} if "simple" in b else self.metric
+        them = {"simple.py": {"code": b["simple"]}} if "simple" in b else {a: {"code": self.sys.lib["algorithm"].code(a)} for a in metric}
+        runs = [{"problem": name, "algorithm": a, "key": k} for a in them for k in keys]
+        runs += [{"problem": name, "algorithm": solver, "key": k, "seconds": long, "seed": i} for k in keys for i in range(c["seeds"])]
+        rows = self._jobs(number, runs, long + RUNS_START_S, problems={name: {k: b[k] for k in ("code", "type")}},
+                          algorithms=them | {solver: {"code": b["solver"], "solver": True}}, instances={name: keys})
+        own = {k: min((r["objective"] for r in rows if (r["algorithm"], r["key"], r["status"]) == (solver, k, "ok")), default=None) for k in keys}
+        lines, found, beaten = ["algorithm,instance,status,gap,gap10,gap50,time_s,note"], {}, set()
+        for r in rows:
+            k, a = r["key"], r["algorithm"]
+            lines.append(row(a, k, r["status"], *(gap(r, own[k], x) for x in (1, 0.1, 0.5)), r.get("time_s"), note(r)))
+            if a != solver and r["status"] in ("ok", "failed"):         # a solver without a solution is beaten by anything
+                found.setdefault(a, []).append(-1.0 if own[k] is None else gap(r, own[k], metric[a]["at"]))
+                beaten |= {k} if r["status"] == "ok" and (own[k] is None or r["objective"] < own[k]) else set()
+        for a in {r["algorithm"] for r in rows if r["status"] == "na"}:                         # it must take them all, as in the table
+            found.pop(a, None)
+        left = {a: over(v, metric[a]) for a, v in found.items()}
+        number = weighted([(metric[a]["weight"], v) for a, v in left.items()])
+        results = [f"{a} (weight {rule['weight']:g}): " + (f"gap {left[a]:.4g}" if a in left else "N/A or not run, so it does not count here") for a, rule in metric.items()]
+        results += [f"weighted gap {number:.4g}; solver.py, with {long:.0f} s, is beaten on {len(beaten)} of {len(keys)} instances"] if left else []
+        return "\n".join(lines + [f"# {x}" for x in results]), {
+            "result": "; ".join(results), "gap": number, "value": number, "least": min(left.values()), "weight": sum(metric[a]["weight"] for a in left)
+        } if left and any(v is not None for v in own.values()) else None
+
+    def _draft(self, name):
+        """(type, hash of its code, what the worker needs, {path: content or None} of all it consists of) of a draft in outbox/ that fits the plan."""
+        lib, out = self.sys.lib[self.side], (self.sys.side[self.side] / "outbox").resolve()
+        d = (out / name.replace("\0", "")).resolve()
+        if d.parent != out or not d.is_dir() or name in lib.cards:
+            raise Refused(f"{name[:60]!r} is not a draft, a folder in outbox/")
         try:
             draft = outbox.read_draft(self.side, d, lib, readme=False)
         except (OSError, ValueError, yaml.YAMLError) as e:
             raise Refused(f"{name}: cannot read card.yaml or {CODE_FILE[self.side]} ({type(e).__name__})")
-        errors = lint.check_draft(self.side, draft, lib, self.sys.types, self.sys.cfg["new_types"])
+        errors = [x for x in [outbox.off_plan(self.side, draft, self.plan)] if x] or \
+            lint.check_draft(self.side, draft, lib, self.sys.types, self.sys.cfg["new_types"])
         if errors:
             raise Refused(f"{name}: " + "; ".join(errors))
-        return draft["card"]["class"], self.sys.draft_bundle(self.side, draft)
+        files = {d / f: (d / f).read_text(encoding="utf-8") if (d / f).exists() else None
+                 for f in ("card.yaml", CODE_FILE[self.side], *((SOLVER, *outbox.TYPE_FILES) if self.side == "problem" else ()))}
+        files |= {out.parent / "kb" / m: content for part, mods in draft["modules"].items() if part == "code" or files.get(d / SOLVER) for m, content in mods.items()}
+        return draft["card"]["class"], lint.hash_of(self.side, draft), self.sys.draft_bundle(self.side, draft), files
 
 
 def row(*values):
@@ -204,7 +286,7 @@ class BenchDesk(Desk):
         self.side = side
 
     def _run(self, args, number):
-        home, rel = self.sys.side[self.side].resolve(), str(args.get("script") or "")
+        home, rel = self.sys.side[self.side].resolve(), str(args.get("script") or "").replace("\0", "")
         p = (home / rel).resolve()
         if not (p.suffix == ".py" and p.is_file() and any(p.is_relative_to(home / d) for d in ("kb", "outbox"))):
             raise Refused(f"{rel[:80]!r} is not a .py file under kb/ or outbox/")

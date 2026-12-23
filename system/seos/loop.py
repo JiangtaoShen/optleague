@@ -1,15 +1,17 @@
 """The round: plan -> write -> admit -> play -> reflect.
 
-The league is a table (table.py): one page per problem type, problems x algorithms. A round adds entries and fills blanks.
+The league is a table (table.py): one page per problem type, problems x algorithms. In a round each side works on one page, the
+same or another, and adds at most one entry to it.
 
-plan     The Meta-Agent reads the table and plans: the types of the round, a metric for each problem that needs one or
-         another one, requests to the sides, verdicts. Code checks the plan and sends it back once with what is wrong or missing.
-write    Both sides write, at once, one entry for each type of the round; if one of them is to be new, the problem side
-         defines it. Each side sees the pages of these types, all entries of the other side there.
-admit    Checks and one repair; the entries are entered, and each new problem gets its fixed instances. The long references
-         of its instances are computed on the cluster in the background, while the rounds go on.
-play     On the pages of the round's types, every blank is filled: each algorithm runs once on every score instance of each
-         problem.
+plan     The Meta-Agent reads the table and decides, as the strategy of the game, for each side the page and the metric: which
+         entries of the other side count, how much and how measured. It judges new entries. Code checks the plan and sends it back
+         once with what is wrong or missing.
+write    Both sides write, at once, one entry each, improving it by their metric in the trials the plan gives them (trial.py). The problem side
+         may be asked to define a new type instead.
+admit    An entry is entered if its trials are done and show that it gains something, and if it passes the contract test, with
+         one repair. A new problem gets its fixed instances.
+play     On the pages of the round every blank is filled: the new algorithm meets every problem, the new problem every algorithm.
+         The solver of a new problem runs beside them, longer and with several seeds: gaps are measured from it.
 reflect  Each side reflects on the results and consolidates its kb/, in one call.
 
 Each stage reads the state and the files, changes them, and ends with a commit. If a stage is interrupted, or the cluster or
@@ -17,31 +19,31 @@ the model service is away, the run returns to the last commit and repeats that s
 """
 import concurrent.futures as cf
 import dataclasses
-import itertools
 import json
 import logging
 import pathlib
 import time
 import uuid
 
-from . import export, governance, ids, kb, lint, outbox, references, skills, table, tasks, views
+from . import export, governance, ids, instances, kb, lint, outbox, skills, table, tasks, views
 from .agents import AgentsUnavailable
 from .catalogue import Catalogue
-from .files import empty_dir, english, now, read_json, write, write_yaml
+from .files import empty_dir, now, read_json, write, write_yaml
 from .governance import items
-from .library import CODE_FILE, OTHER, SIDES, SOLVER, Library, code_hash
+from .library import CODE_FILE, OTHER, SIDES, SOLVER, Library
 from .transport import ClusterUnavailable, JobFailed
-from .trial import BenchDesk, TrialDesk
+from .trial import BenchDesk, TrialDesk, unfit
 
 log = logging.getLogger("seos")
-FORMAT = 9                      # of the state; a run of another format cannot be continued
+FORMAT = 11                     # of the state; a run of another format cannot be continued
 STAGES = ("plan", "write", "admit", "play", "reflect")
 AGENTS = ("meta", *SIDES)       # each in its own folder, with its own conversation
 SESSIONS = "sessions"           # in the run's folder: the conversations as of the last commit
 TABLE = "table.xlsx"            # in the run's folder: the table as of the last round, for people
-REFERENCE_RESULTS = "references"  # in the run's folder: the rows of finished reference jobs, taken into world/ by collect
+
 RETRY_AGENT_S = 30
 LEAST_JOB_S = 100
+LEAST_TO_GO_ON_S = 240          # below this no side is sent back to finish its trials
 CLUSTER_FAULT = {"NODE_FAIL", "PREEMPTED", "BOOT_FAIL"}   # a job ending so is the node's fault, never its entries': the stage
                                                          # waits and runs again. Any other end counts towards NoScores
 
@@ -68,48 +70,11 @@ class NoScores(Exception):
     """Several rounds in a row without a single score: something is broken, so stop spending."""
 
 
-def newest(cards_by_side, limit):
-    """IDs of the latest entries, taken from both sides in turn."""
-    sides = [sorted(cards, key=lambda c: c["id"].split("-")[3], reverse=True) for cards in cards_by_side]
-    mixed = [c["id"] for pair in itertools.zip_longest(*sides) for c in pair if c]
-    return mixed[:limit]
-
-
-class ReferenceJobs:
-    """Reference jobs on the cluster, with their core hours in the ledger. They are not hurried: one may wait in the queue
-    for references.queue_hours."""
-
-    def __init__(self, system):
-        self.sys = system
-
-    def submit(self, job, bundle, limit, cores):
-        s = self.sys
-        handle = s.transport.submit(job, bundle, limit, cores)
-        return {"name": job, "transport": handle, "round": s.state["round"] if s.state else 0, "start": time.time(),
-                "stop": time.time() + limit + 3600 * s.cfg["references"]["queue_hours"]}
-
-    def wait(self, h):
-        info = {"status": "crashed", "cost_complete": False}
-        try:
-            res = self.sys.transport.wait(h["transport"], h["stop"])
-            info = {"status": "ok", "job": res.get("job"), "node": res["node"], "cores": res["cores"],
-                    "core_hours": res["cores"] * res["job_s"] / 3600, "busy_core_hours": res["busy_core_s"] / 3600}
-            return res
-        except (ClusterUnavailable, JobFailed) as e:
-            info = {"status": type(e).__name__, "job": e.job, "error": str(e)[-500:], "cost_complete": e.job is None}
-            raise
-        finally:
-            self.sys.store.charge(round=h["round"], kind="reference", name=h["name"],
-                                  seconds=round(time.time() - h["start"], 1), **info)
-
-
 class System:
     def __init__(self, store, agents, transport):
         self.store, self.agents, self.transport = store, agents, transport
         self.cfg = store.settings()
-        self.background = references.Background(ReferenceJobs(self), store.path / REFERENCE_RESULTS, self.cfg)
         self.load()
-        self.background.resume()
 
     def load(self):
         """Everything in memory comes from world/, so this also follows a restore."""
@@ -118,7 +83,7 @@ class System:
         self.side = {s: w / f"{s}_side" for s in SIDES}
         self.lib = {s: Library(self.side[s] / "library", s) for s in SIDES}
         self.types = Catalogue(self.lib["problem"].root)
-        self.book = references.Book(self.store.system / "references")
+        self.book = instances.Book(self.store.system / "instances")
         self.state, self.rows = self.store.load_state(), self.store.read("results")
         self._ended = []                                          # conversations to remove once the stage is committed
         if self.state and self.agents.label_of(self.store.path / SESSIONS) == self._label():
@@ -135,15 +100,13 @@ class System:
             self._enter("problem", draft | {"checks": {}}, 0, "seed")
         for side in SIDES:
             self.lib[side].rebuild_index()
-        plan = {"types": self.types.open(), "new_type": False, "reasons": {}, "metrics": [], "requests": {s: [] for s in SIDES}}
+        plan = {"pages": dict.fromkeys(SIDES), "new_type": False, "metric": {s: {} for s in SIDES}, "trials": dict.fromkeys(SIDES, 0), "reasons": dict.fromkeys(SIDES, "")}
         self.state = self._new_round(0) | {
             "format": FORMAT, "stage": "play", "plan": plan,
-            "chosen": {c: 0 for c in self.types.open()},         # {type: the last round it was one of the round's types}
-            "reports": {s: {"requests": [], "message": ""} for s in SIDES},   # from each side to the Meta-Agent
-            "feedback": {s: {"not_accepted": []} for s in SIDES}, "rounds_without_scores": 0,
-            "kb_seen": {},                                       # per agent, its kb/ {path: [bytes, digest]} when its last round began
+            "chosen": {s: {c: [0] for c in self.types.open()} for s in SIDES},    # {side: {type: the rounds in which it worked there}}
+            "reports": {s: {"entered": None, "errors": [], "trials": []} for s in SIDES},      # what came of the last round
+            "rounds_without_scores": 0,
             "kb_used": {s: {} for s in SIDES},                   # per side, {path in kb/: last round it was read, imported, called up or changed}
-            "kb_lines": {s: [] for s in SIDES},                  # per side, [round, lines added to kb/, lines removed] of each round
             "elapsed_s": 0.0,
             "conversations": {who: self._conversation() for who in AGENTS},
             "judged": [i for s in SIDES for i in self.lib[s].cards]}             # seeds are ours
@@ -162,7 +125,6 @@ class System:
         self.deadline = start - s["used_s"] + self.cfg["round_minutes"] * 60       # pauses between stages do not count
         if stage != "reflect":
             self.deadline -= self.cfg["minutes"]["reflect"] * 60
-        self._references()
         {"plan": self._plan, "write": self._write, "admit": self._admit, "play": self._play, "reflect": self._reflect}[stage]()
         took = time.time() - start
         s["record"]["seconds"][stage] = round(took, 1)
@@ -190,12 +152,9 @@ class System:
                      self.store.spent()["usd"], s["elapsed_s"] / 3600)
 
     def _close_round(self):
-        """Evidence, indexes, the table and the record of a finished round; returns the tag for its commit."""
+        """The table and the record of a finished round; returns the tag for its commit."""
         s, t, page = self.state, self.state["round"], self.table()
-        self.store.record("rounds", t, [s["record"] | {k: s[k] for k in ("plan", "reports")} | {"overview": page.overview()}])
-        for side in SIDES:
-            self.lib[side].set_evidence(page.evidence(side))
-            self.lib[side].rebuild_index()
+        self.store.record("rounds", t, [s["record"] | {"plan": s["plan"], "overview": page.overview()}])
         try:
             table.workbook(page, self.store.path / TABLE)
         except OSError as e:                                     # for people only: a locked or full disk must not stop the run
@@ -204,16 +163,7 @@ class System:
         return [f"round-{t:05d}"]
 
     def table(self):
-        return table.Table(self.lib, self.book, self.types, self.rows, self.state["chosen"], self.state["round"])
-
-    def _references(self):
-        """Takes in the reference jobs that have finished and starts those still missing."""
-        t = self.state["round"]
-        self.background.collect(self.book, t)
-        for p in self.book.problems():
-            if self.lib["problem"].playable(p):
-                self.background.submit(p, self.bundle("problem", p), self.book.pending(p), self.book.instances(p),
-                                       f"r{t:05d}-{p}-{len(self.book.get(p)['jobs'])}")
+        return table.Table(self.lib, self.book, self.types, self.rows, self.state["chosen"])
 
     # ---------- shared ----------
     def _enter(self, side, x, rnd, mode=None):
@@ -229,11 +179,11 @@ class System:
                                               files["simple.py"], readme, rnd, "seed", None, {})
             if self.state:
                 self.state["judged"].append(first)               # judged together with the type
-                self.state["chosen"][cls] = rnd
+                self.state["chosen"]["problem"][cls] = [rnd]
         entry_id = self.lib[side].add(card, files[CODE_FILE[side]], x["readme"], rnd, mode or ("refine" if x["parent"] else "create"),
                                       x["parent"], x["checks"], files.get(SOLVER), x.get("modules"))
         if side == "problem":
-            self.book.add(entry_id, rnd, self.cfg["references"], x.get("seeds"))
+            self.book.add(entry_id, rnd, self.cfg["instances"], x.get("seeds"))
         return entry_id
 
     def bundle(self, side, entry_id):
@@ -245,9 +195,10 @@ class System:
     def _lib_of(self, entry_id):
         return self.lib["problem" if entry_id.startswith("PRB") else "algorithm"]
 
-    def round_types(self):
-        """The types both sides write for in this round, without the one the problem side is to define."""
-        return [c for c in self.state["plan"]["types"] if c in self.types.open()]
+    def _writers(self):
+        """The sides that have something to work against in this round, or a new type to define."""
+        plan = self.state["plan"]
+        return [side for side in SIDES if plan["metric"][side] or side == "problem" and plan["new_type"]]
 
     # ---------- the agents' conversations ----------
     @staticmethod
@@ -276,14 +227,14 @@ class System:
         self.agents.keep(self._sessions(), self.store.path / SESSIONS, self._label())
 
     def _due(self, who):
-        """(context, limit) if the agent's conversation goes on and has reached its limit: it hands over in this round."""
+        """(context, limit) if the agent's conversation goes on and has reached its limit: a side hands over in this round, the Meta-Agent starts afresh."""
         c, role = self.state["conversations"][who], "meta" if who == "meta" else f"{who}_generator"
         limit = self.cfg["agents"][role]["handover_tokens"]
         if c["context"] >= limit and self.agents.has_session(self._session(self._home(who))):
             return c["context"], limit
         return None
 
-    def _renew(self, who, heir):
+    def _renew(self, who, heir=False):
         """The agent's next call starts a new conversation; the old one is removed once the stage is committed.
         heir: the old one handed over in kb/handover.md."""
         self._ended.append(self._session(self._home(who)))
@@ -301,7 +252,7 @@ class System:
             d, session, c = self.store.open_call(t, name), self._session(cwd), self.state["conversations"][self._who(cwd)]
             res = self.agents.call(role, cwd, task, d, max(30, until - time.time()), session=session,
                                    context=c["context"] if self.agents.has_session(session) else 0,
-                                   skills=pathlib.Path(cwd) / "kb" / "skills", **options)
+                                   skills=pathlib.Path(cwd) / "kb" / "skills" if role != "meta" else None, **options)
             if res.context:                                  # a call cut short knows no window: the last one stays
                 c["context"], c["window"] = res.context, res.window or c["window"]
             info = {"status": res.status, "seconds": res.seconds, "usd": res.usd, "estimated": res.estimated, "tokens": res.tokens,
@@ -358,24 +309,11 @@ class System:
                 self.store.close_job(t, record, res, seconds=round(time.time() - start, 1), **info)
 
 
-    def _space_before(self, who, root):
-        """Before an agent's round: (its kb/ as it is, (files, bytes), what changed in it since its last round, why
-        skills of it are not loaded)."""
-        notes, files = kb.tidy(root / "kb"), kb.snapshot(root / "kb")
-        now, seen = kb.digests(files), self.state["kb_seen"].get(who)
-        self.state["kb_seen"][who] = now
-        return files, notes, kb.changes(seen, now) if seen is not None else [], skills.read(root / "kb" / "skills")[1]
-
-    def _space_after(self, root, before):
-        kb.tidy(root / "kb")
-        who = self._who(root)
-        if who in SIDES:                                     # what it changed, it used
-            after = kb.snapshot(root / "kb")
-            kb.used([p for p, v in after.items() if before.get(p) != v], root / "kb", self.state["round"], self.state["kb_used"][who])
-            t, lines, (added, removed) = self.state["round"], self.state["kb_lines"][who], kb.line_changes(before, after)
-            if lines and lines[-1][0] == t:                  # it writes and reflects in one round
-                added, removed = added + lines[-1][1], removed + lines.pop()[2]
-            lines.append([t, added, removed])
+    def _space_after(self, side, before):
+        """What a side changed in its kb/ since the snapshot before, it used."""
+        root = self.side[side] / "kb"
+        kb.tidy(root)
+        kb.used([p for p, v in kb.snapshot(root).items() if before.get(p) != v], root, self.state["round"], self.state["kb_used"][side])
 
     def _note_use(self, cwd, read, log_dir):
         """What a side's call read of its kb/ and which of its skills it called up."""
@@ -388,23 +326,17 @@ class System:
         self.state["record"].setdefault("kb_read", {}).setdefault(who, []).extend(
             sorted({p for p in read if str(p).startswith(str(root.resolve())) or str(p).startswith("kb/")}))
 
-    def _health(self, side, deleted=()):
-        root = self.side[side] / "kb"
-        return kb.health(root, self.state["kb_used"][side], self.state["round"], self.cfg, deleted, skills.read(root / "skills")[1],
-                         self.state["kb_lines"][side])
-
     def _show(self, inbox, classes=None):
-        """The table, with the pages of these types (default: all), and the list of the types."""
+        """The table, or the pages of these types only, and the list of the types."""
         for name, content in table.files(self.table(), classes).items():
             write(inbox / "table" / name, content)
         write(inbox / "types.csv", views.types(self.types, self.lib))
 
     # ---------- stage 1: the Meta-Agent plans ----------
     def league(self):
-        """What check_plan needs to know of the league."""
+        """What check_plan needs to know of the league: what each side may work against. A problem counts once its solver has run."""
         page = self.table()
-        return {"types": {c: page.iterations(c) for c in self.types.open()},
-                "problems": {c: {p: table.metric_of(self.book, p) for p in page.entries("problem", c)} for c in self.types.open()}}
+        return {c: {"algorithm": [p for p in page.hardest(c) if not self.book.pending(p)], "problem": page.strongest(c)} for c in self.types.open()}
 
     def _files_of(self, entry_id):
         """Every file the Meta-Agent has to read to judge an entry: with the entry that defines a type, also the type's. Where
@@ -425,22 +357,19 @@ class System:
         empty_dir(inbox)
         empty_dir(out)
         self._show(inbox)
-        for side in SIDES:
-            write(inbox / "health" / f"{side}.md", self._health(side))
         write_yaml(inbox / "reports.yaml", s["reports"])
         write(inbox / "last_plan.json", json.dumps(s["plan"], indent=1))
-        before, notes, changed, refused = self._space_before("meta", self.meta)
-        judged, has_played = set(s["judged"]), {r[side] for r in self.rows for side in SIDES}
-        to_judge = newest([[c for i, c in self.lib[side].cards.items() if i in has_played - judged] for side in SIDES], self.cfg["judge_at_once"])
+        waiting = {r[side] for r in self.rows for side in SIDES} - set(s["judged"])                                # each side adds one entry a round
+        to_judge = [i for side in SIDES for i in sorted(waiting) if self.lib[side].playable(i)]
         minutes = self.cfg["minutes"]["meta"]
         end = time.time() + minutes * 60
-        resumed, handover = self.agents.has_session(self._session(self.meta)), self._due("meta")
+        if self._due("meta"):                                    # it keeps no notes: a new conversation reads the table afresh
+            self._renew("meta")
         league = self.league()
         task = tasks.meta(t, self.cfg, {side: self.lib[side].root.as_posix() for side in SIDES},
                           {f"{i} (defines the type {ids.class_of(i)})" if self._defines(i) else i: self._files_of(i) for i in to_judge},
-                          league, minutes,
-                          (notes, changed, refused), resumed=resumed, handover=bool(handover), heir=s["conversations"]["meta"]["heir"])
-        options = {"readable": [self.lib[side].root for side in SIDES]}
+                          minutes, resumed=self.agents.has_session(self._session(self.meta)))
+        options = {"readable": [self.lib[side].root for side in SIDES], "writable": ("outbox",)}
         self.call("meta", self.meta, task, end, **options)
         answer = read_json(out / "plan.json", {})
         errors, plan = governance.check_plan(answer, league, self.cfg, s["plan"], to_judge)
@@ -453,9 +382,6 @@ class System:
             self.call("meta", self.meta, again, until, name="meta_again", **options)
             answer = read_json(out / "plan.json", {})
             errors, plan = governance.check_plan(answer, league, self.cfg, s["plan"], to_judge)
-        if handover:                                             # the next round starts a new conversation
-            self._renew("meta", heir=True)
-        self._space_after(self.meta, before)
 
         answer = answer if isinstance(answer, dict) else {}
         verdicts, open_to_verdict = [], {*to_judge, *self.lib["problem"].cards, *self.lib["algorithm"].cards}   # any entry, judged again
@@ -470,15 +396,13 @@ class System:
                 open_to_verdict.remove(entry_id)
                 verdicts.append({"id": entry_id, "legitimate": fair, "reason": reason})
                 if fair != self._lib_of(entry_id).playable(entry_id) and ids.class_of(entry_id) in self.types.open():
-                    self._lib_of(entry_id).update(entry_id, f"league: {tasks.as_league(reason)}", status="active" if fair else "rejected")
-                    if entry_id in self.lib["algorithm"].cards:  # the solutions of an illegitimate one do not set the bar
-                        self.book.note_runs([r for r in self.rows if r["algorithm"] == entry_id]) if fair else self.book.drop({entry_id})
+                    self._lib_of(entry_id).update(entry_id, f"league: {reason}", status="active" if fair else "rejected")
         s["judged"] = sorted({*s["judged"], *(v["id"] for v in verdicts if v["id"] not in self.types.own)})
-        plan["types"] = [c for c in plan["types"] if c in self.types.open()]      # a verdict may have closed one
-        s["chosen"] |= {c: t for c in plan["types"]}
-        plan["metrics"] = [m for m in plan["metrics"] if self.lib["problem"].playable(m["problem"])]
-        for m in plan["metrics"]:                                # in force from now on, for whole rows of the table
-            table.set_metric(self.book, m["problem"], t, m)
+        if verdicts:                                             # they may have closed the type or thrown out a target
+            _, plan = governance.check_plan(answer, self.league(), self.cfg, s["plan"])
+        for side, cls in plan["pages"].items():
+            if cls:
+                s["chosen"][side].setdefault(cls, []).append(t)
         for side in SIDES:
             self.lib[side].rebuild_index()
         s["plan"] = plan
@@ -491,7 +415,6 @@ class System:
 
     def _close_type(self, cls, reason):
         """Faulty rules cannot be mended, because earlier scores rest on them. Nothing of the type plays any more."""
-        reason = tasks.as_league(reason)                         # the sides read it in their libraries and in lint errors
         self.types.close(cls, reason)
         for side in SIDES:
             for i in [i for i in self.lib[side].cards if ids.class_of(i) == cls and self.lib[side].playable(i)]:
@@ -501,71 +424,61 @@ class System:
     def _write(self):
         s, keep = self.state, (self.cfg["minutes"]["match"] + self.cfg["minutes"]["repair"]) * 60
         end = min(time.time() + self.cfg["minutes"]["write"] * 60, self.deadline - keep)
-        s["record"]["trials"], s["record"]["benches"] = {}, {}
-        for side in SIDES:                                       # last round's outbox must not be fielded again
-            empty_dir(self.side[side] / "outbox")
+        s["record"]["trials"], s["record"]["benches"] = {side: [] for side in SIDES}, {}
         with cf.ThreadPoolExecutor(2) as ex:
-            for job in [ex.submit(self._generate, side, end) for side in SIDES]:
+            for job in [ex.submit(self._generate, side, end) for side in self._writers()]:
                 job.result()
 
     def _generate(self, side, end):
         s, d, other, t = self.state, self.side[side], OTHER[side], self.state["round"]
         empty_dir(d / "inbox")
-        kinds, page = self.round_types(), self.table()
-        self._show(d / "inbox", kinds)
-        for c in kinds:
-            for i in page.entries(other, c):                     # each side sees the other's code, but no solver.py
-                self.lib[other].export(i, d / "inbox" / "opponents" / c)
+        (d / "outbox").mkdir(exist_ok=True)                      # a draft that was not entered is still there, to go on with
+        plan, cls, page = s["plan"], s["plan"]["pages"][side], self.table()
+        self._show(d / "inbox", [cls] if cls else [])
+        for i in plan["metric"][side]:                          # each side sees its targets' code, but no solver.py
+            self.lib[other].export(i, d / "inbox" / "targets")
         if side == "algorithm":                                  # the problem side has them in its own library
             self.types.export(d / "inbox" / "types")
-        brief = self.meta / "outbox" / f"to_{side}_side.md"
-        write(d / "inbox" / "brief.md", tasks.as_league(english(brief.read_text(encoding="utf-8", errors="replace")[:8000])) if brief.exists()
-              else "No message from the league this round.\n")
-        feedback = {k: v for k, v in s["feedback"][side].items() if v} | {
-            "illegitimate": [{"id": v["id"], "reason": tasks.as_league(v["reason"])} for v in s["record"].get("verdicts", []) if not v["legitimate"]]}
+        feedback = {"not_accepted": s["reports"][side]["errors"],
+                    "illegitimate": [{"id": v["id"], "reason": v["reason"]} for v in s["record"].get("verdicts", []) if not v["legitimate"]]}
         if any(feedback.values()):
             write_yaml(d / "inbox" / "feedback.yaml", {k: v for k, v in feedback.items() if v})
         c = s["conversations"][side]
         if c["window"] and c["context"] > 0.8 * c["window"]:     # it should have handed over in a reflection by now
-            self._renew(side, heir=False)
+            self._renew(side)
         resumed = self.agents.has_session(self._session(d))
-        before, notes, changed, refused = self._space_before(side, d)
-        desk, bench = TrialDesk(self, side, t, self.cfg["trial"]["per_round"], end), BenchDesk(self, side, t, end)
-        listed = [(c, self.types.title(c), self.types.structure(c), side == "problem" or page.iterations(c) > 0) for c in kinds]
-        self.call(f"{side}_generator", d, tasks.generator(side, t, s["plan"], self.cfg, (notes, changed, refused), (end - time.time()) / 60,
-                                                          listed, resumed=resumed, heir=s["conversations"][side]["heir"]),
-                  end, tool={"trial": desk, "bench": bench})
-        self._space_after(d, before)
-        s["record"]["trials"][side], s["record"]["benches"][side] = desk.used, bench.used
+        notes, before, refused = kb.tidy(d / "kb"), kb.snapshot(d / "kb"), skills.read(d / "kb" / "skills")[1]
+        desk, bench = TrialDesk(self, side, t, end), BenchDesk(self, side, t, end)
+        about = (self.types.title(cls), self.types.structure(cls), side == "problem" or bool(page.written(cls))) if cls else None
+        options = {"tool": {"trial": desk, "pick": desk.pick, "bench": bench}}
+        res = self.call(f"{side}_generator", d, tasks.generator(side, t, plan, self.cfg, (notes, refused), (end - time.time()) / 60, about,
+                                                                resumed=resumed, heir=s["conversations"][side]["heir"]), end, **options)
+        done = -1
+        while res.status == "ok" and done < len(desk.log) < desk.need and end - time.time() > LEAST_TO_GO_ON_S:
+            done = len(desk.log)                                 # it stopped before its trials were done: once more, as long as it helps
+            res = self.call(f"{side}_generator", d, tasks.go_on(done, desk.need, (end - time.time()) / 60), end, name=f"{side}_generator_on", **options)
+        desk.put(desk.best(), card=False)                        # the best version is the entry, as its trial ran it
+        self._space_after(side, before)
+        s["record"]["trials"][side], s["record"]["benches"][side] = desk.log, bench.used
 
     # ---------- stage 3: checks, one repair, admission ----------
-    def _drafts(self, side):
-        """What the side's report names: (drafts, problems)."""
-        return outbox.read_drafts(side, (self.side[side] / "outbox").resolve(), self.lib[side], len(self.round_types()) + 2)
+    def _best(self, side):
+        """The trial of the best version."""
+        return next((e for e in reversed(self.state["record"]["trials"][side]) if e["best"]), None)
 
-    def _one_to_one(self, side, drafts):
-        """Keeps one entry for each type of the round, and for the problem side the definition of a new type if it was asked
-        for; the rest is refused. Returns (drafts, problems)."""
-        kinds, taken, keep, problems = self.round_types(), set(), [], []
-        new_type = side == "problem" and self.state["plan"]["new_type"]
-        for x in drafts:
-            card = x["card"] if isinstance(x["card"], dict) else {}
-            c = str(card.get("class"))
-            if "type" in card and side == "problem":
-                if new_type and "new type" not in taken:
-                    taken.add("new type")
-                    keep.append(x)
-                else:
-                    problems.append(f"{x['name']}: the league did not ask for a new type this round, or another entry defines one")
-            elif c in kinds and c not in taken:
-                taken.add(c)
-                keep.append(x)
-            else:
-                problems.append(f"{x['name']}: {c[:20]} is not one of this round's types ({', '.join(kinds)}), or it has an entry already")
-        problems += [f"no entry for {c}, one of this round's types" for c in kinds if c not in taken]
-        if new_type and "new type" not in taken:
-            problems.append("no new type, which the league asked for")
-        return keep, problems
+    def _entry(self, side):
+        """(the best version of the round as it stands in outbox/ or None, problems)"""
+        best = self._best(side)
+        return outbox.read_entry(side, (self.side[side] / "outbox").resolve(), best["entry"], self.lib[side]) if best else (None, [])
+
+    def _refusal(self, side, x):
+        """Why the best version is not entered, whatever the contract test would say; None if nothing speaks against it."""
+        plan, done, cfg, best = self.state["plan"], len(self.state["record"]["trials"][side]), self.cfg["trial"], self._best(side)
+        if done < plan["trials"][side]:
+            return f"{done} of the {plan['trials'][side]} trials were done; the draft stays in outbox/ to go on with"
+        why = outbox.off_plan(side, x, plan) if x else None
+        return why or unfit(side, best, cfg, plan["new_type"]) or (
+            "its weighted gap was not lower than that of the best algorithms so far beyond noise" if side == "algorithm" and not best["better"] else None)
 
     @staticmethod
     def _kind_of(x):
@@ -574,11 +487,12 @@ class System:
 
     def _admit(self):
         s, record = self.state, self.state["record"]
-        drafts, problems = {}, {}
-        for side in SIDES:
-            named, unreadable = self._drafts(side)
-            drafts[side], refused = self._one_to_one(side, named)
-            problems[side] = unreadable + refused
+        drafts, problems = {side: [] for side in SIDES}, {side: [] for side in SIDES}
+        for side in self._writers():
+            x, problems[side] = self._entry(side)
+            why = self._refusal(side, x)
+            drafts[side] = [x] if x and not why else []
+            problems[side] += [f"{x['name']}: {why}" if x else why] if why else []
         passed = {side: {} for side in SIDES}
         failed = record["first_check_failures"] = self._check(1, drafts, passed)
         until = min(time.time() + self.cfg["minutes"]["repair"] * 60, self.deadline - (self.cfg["minutes"]["match"] + 2) * 60)
@@ -588,7 +502,7 @@ class System:
                                       tasks.repair(failed[side], (until - time.time()) / 60), until,
                                       name=f"{side}_generator_repair") for side in SIDES if failed[side]]:
                     job.result()
-            again = {side: [x for x in self._drafts(side)[0] if x["name"] in failed[side]] for side in SIDES}
+            again = {side: [x for x in [self._entry(side)[0]] if x and x["name"] in failed[side]] for side in SIDES}
             for side in SIDES:                                   # a repair mends the entry; it does not make another one
                 was = {x["name"]: self._kind_of(x) for x in drafts[side]}
                 problems[side] += [f"{x['name']}: the repair changed its type, which it may not" for x in again[side] if self._kind_of(x) != was.get(x["name"])]
@@ -596,35 +510,33 @@ class System:
             record["second_check_failures"] = self._check(2, again, passed)
         second = record.get("second_check_failures", {side: {} for side in SIDES})
 
-        s["reports"], s["feedback"], record["new_entries"], record["new_types"] = {}, {}, {}, []
+        s["reports"], record["new_entries"], record["new_types"] = {}, {}, []
         for side in SIDES:
             lib, new = self.lib[side], []
             for x in passed[side].values():
-                if not lib.find_hash(code_hash(*lint.draft_code(side, x))):    # the same may come twice in one round
-                    new.append(self._enter(side, x, s["round"]))
-                    record["new_types"] += [x["card"]["class"]] if "type" in x["card"] and side == "problem" else []
-            s["reports"][side] = outbox.read_report(self.side[side] / "outbox", s["plan"]["requests"][side])
-            s["feedback"][side] = {"not_accepted": [
-                {"entry": n, "errors": second[side].get(n, e), "outcome": "accepted after repair" if n in passed[side] else "not accepted"}
-                for n, e in failed[side].items()] + [{"errors": [e], "outcome": "ignored"} for e in problems[side]]}
+                new.append(self._enter(side, x, s["round"]))
+                record["new_types"] += [x["card"]["class"]] if "type" in x["card"] and side == "problem" else []
+            s["reports"][side] = {"entered": next(iter(new), None), "errors": problems[side] + [
+                f"{n}: {x}" for n, e in failed[side].items() if n not in passed[side] for x in second[side].get(n, e)], "trials": [{k: e[k] for k in ("trial", "parent", "change", "result", "best")} for e in record["trials"][side]]}
+            if new:
+                empty_dir(self.side[side] / "outbox")
             record["new_entries"][side] = new
             kb.used([p for i in new for part in lib.cards[i].get("modules", {}).values() for p in part], self.side[side] / "kb",
                     s["round"], s["kb_used"][side])
         for side in SIDES:
             self.lib[side].rebuild_index()
-        self._references()                                       # the new problems' references start now
 
     def _check(self, attempt, drafts, passed):
         """Local checks, then the contract test on the cluster. Fills `passed`, returns the errors of the rest."""
         failed, entries = {side: {} for side in SIDES}, {}
-        n = sum(self.cfg["references"]["pools"][x] for x in references.POOLS)
+        n = sum(self.cfg["instances"]["pools"].values())
         for side in SIDES:
             for x in drafts[side]:
                 errors = lint.check_draft(side, x, self.lib[side], self.types, self.cfg["new_types"])
                 if errors:
                     failed[side][x["name"]] = errors
                 else:                                            # a problem is tested on the instances it will always have
-                    entries[f"{side}/{x['name']}"] = side, x | {"seeds": references.new_seeds(n if side == "problem" else 2)}
+                    entries[f"{side}/{x['name']}"] = side, x | {"seeds": instances.new_seeds(n if side == "problem" else 2)}
         if not entries:
             return failed
         limit = min(240, max(60, self.deadline - time.time() - self.cfg["minutes"]["match"] * 60))
@@ -642,46 +554,54 @@ class System:
         return failed
 
     def _check_bundle(self, side, x):
-        """An algorithm is tested on instances of the newest problem of its type, one that may play if there is any."""
-        b, lib = draft_bundle(side, x, self.types), self.lib["problem"]
-        return b if side == "problem" else b | {"sample": lib.code(
-            max((i for i, c in lib.cards.items() if c["class"] == x["card"]["class"]), key=lambda i: (lib.playable(i), i)))}
+        """An algorithm is tested on instances of the heaviest problem it played in its trial."""
+        b = draft_bundle(side, x, self.types)
+        if side == "problem":
+            return b
+        trial = self._best(side)
+        return b | {"sample": self.lib["problem"].code(trial["played"][0])}
 
     # ---------- stage 4: the blanks of the table ----------
     def _play(self):
-        s, t = self.state, self.state["round"]
-        classes = [*self.round_types(), *(c for c in s["record"].get("new_types", []) if c in self.types.open())]
-        blanks = self.table().blanks(*classes)
-        rows = self._match(blanks) if blanks else []
+        s, t, page = self.state, self.state["round"], self.table()
+        classes = self.types.open() if t == 0 else [c for c in dict.fromkeys([*s["plan"]["pages"].values(), *s["record"]["new_types"]]) if c]
+        blanks, solvers = page.blanks(*classes), [x for c in classes for p in page.entries("problem", c) for x in self.book.pending(p)]
+        rows, solved = self._match(blanks, solvers) if blanks or solvers else ([], [])
+        self.book.note(solved)
         scored = [r for r in rows if r["status"] in table.SCORED]           # the rest stays blank, for the next time
         self.rows += scored
         self.store.record("results", t, scored)
         s["record"]["match"] = {"runs": len(scored), "left_blank": sum(len(keys) for _, _, keys in blanks) - len(scored),
-                                "why_blank": sorted({f"{r['status']}: {r.get('error')}"[:200] for r in rows if r not in scored})[:5]}
-        s["record"]["best_improved"] = sorted(self.book.note_runs(scored))
+                                "why_blank": sorted({f"{r['status']}: {r.get('error')}"[:200] for r in rows if r not in scored})[:5],
+                                "solver_runs": sum(r["status"] == "ok" for r in solved), "solver_runs_failed": sum(r["status"] not in ("ok", "not_run") for r in solved)}
         if blanks:
             s["rounds_without_scores"] = 0 if scored else s["rounds_without_scores"] + 1
         if s["rounds_without_scores"] >= 3:
             raise NoScores(f"rounds {t - 2} to {t}")
 
-    def _match(self, blanks):
-        """Runs blanks [(problem, algorithm, keys)] in their order, as far as the time goes."""
-        limit = max(120, min(self.cfg["minutes"]["match_longest"] * 60, self.deadline - time.time() - 90))    # 90 s: queue, download
-        problems = dict.fromkeys(p for p, _, _ in blanks)
-        bundle = {"mode": "play", "runs": [{"problem": p, "algorithm": a, "key": k} for p, a, keys in blanks for k in keys],
-                  "instances": {p: self.book.instances(p, ("score",)) for p in problems},
-                  "problems": {p: {k: v for k, v in self.bundle("problem", p).items() if k != "solver"} for p in problems},
-                  "algorithms": {a: {"code": self.lib["algorithm"].code(a)} for a in dict.fromkeys(a for _, a, _ in blanks)}}
+    def _match(self, blanks, solvers):
+        """Runs solvers [book.pending()] and blanks [(problem, algorithm, keys)], in this order, as far as the time goes.
+        Returns the rows of the blanks and those of the solvers."""
+        limit = max(120, min(self.cfg["minutes"]["match"] * 60, self.deadline - time.time() - 90))    # 90 s: queue, download
+        problems, theirs = dict.fromkeys([*(x["problem"] for x in solvers), *(p for p, _, _ in blanks)]), {x["problem"] for x in solvers}
+        bundles = {p: self.bundle("problem", p) for p in problems}
+        runs = [{"problem": p, "algorithm": a, "key": k} for p, a, keys in blanks for k in keys]
+        bundle = {"mode": "play", "runs": [x | {"algorithm": f"{SOLVER} of {x['problem']}"} for x in solvers] + runs,
+                  "instances": {p: self.book.instances(p) for p in problems},
+                  "problems": {p: {k: v for k, v in b.items() if k != "solver"} for p, b in bundles.items()},
+                  "algorithms": {a: {"code": self.lib["algorithm"].code(a)} for a in dict.fromkeys(a for _, a, _ in blanks)} |
+                                {f"{SOLVER} of {p}": {"code": bundles[p]["solver"], "solver": True} for p in theirs}}
         t = self.state["round"]
         try:
             res = self.job("match", f"r{t:05d}m", bundle, limit, cores=self.cfg["match"]["cores"])
         except JobFailed:
-            return [r | {"status": "not_run", "error": "the match job broke down"} for r in bundle["runs"]]
-        return [{"round": t, **r, "node": res["node"]} for r in res["runs"]]
+            return [r | {"status": "not_run", "error": "the match job broke down"} for r in runs], [x | {"status": "not_run"} for x in solvers]
+        n = len(solvers)
+        return [{"round": t, **r, "node": res["node"]} for r in res["runs"][n:]], res["runs"][:n]
 
     # ---------- stage 5: each side reflects and consolidates ----------
     def _reflect(self):
-        """Each side whose entries played reflects on the round and consolidates its kb/, in the conversation it wrote them in."""
+        """Each side reflects on its trials and the match and consolidates its kb/, in the conversation it wrote them in."""
         s, t = self.state, self.state["round"]
         rows = [r for r in self.rows if r["round"] == t]
         end = min(time.time() + self.cfg["minutes"]["reflect"] * 60, self.deadline)
@@ -689,7 +609,7 @@ class System:
         for side in SIDES:                                       # scratch/ is cleaned every round, whoever played
             s["record"]["scratch_deleted"][side] = kb.clean_scratch(self.side[side] / "kb", s["kb_used"][side], t,
                                                                    self.cfg["kb"]["scratch_rounds"])
-        if t == 0 or not rows or end - time.time() < 60:         # round 0 plays the seeds, which are nobody's work
+        if t == 0 or end - time.time() < 60 or not (rows or any(s["record"]["trials"].values())):      # round 0 plays the seeds, nobody's work
             return
         with cf.ThreadPoolExecutor(2) as ex:
             for job in [ex.submit(self._look_back_on, side, rows, end) for side in SIDES]:
@@ -697,19 +617,20 @@ class System:
 
     def _look_back_on(self, side, rows, end):
         s, t, d, other = self.state, self.state["round"], self.side[side], OTHER[side]
-        classes = sorted({ids.class_of(r["problem"]) for r in rows})
+        classes = [c for c in [s["plan"]["pages"][side], *(s["record"]["new_types"] if side == "problem" else [])] if c in self.types.open()]
         empty_dir(d / "inbox")
-        empty_dir(d / "outbox")
         self._show(d / "inbox", classes)
         for c in classes:
             write(d / "inbox" / "results" / f"{c}.csv", views.per_instance([r for r in rows if ids.class_of(r["problem"]) == c], self.book, self.types.sign(c)))
         for i in s["record"]["new_entries"][other]:
             if ids.class_of(i) in classes:
                 self.lib[other].export(i, d / "inbox" / "opponent")
-        write(d / "inbox" / "health.md", self._health(side, s["record"]["scratch_deleted"].get(side, [])))
+        write_yaml(d / "inbox" / "trials.yaml", [{k: v for k, v in e.items() if k != "hash"} for e in s["record"]["trials"][side]])
+        write(d / "inbox" / "health.md", kb.health(d / "kb", s["kb_used"][side], t, self.cfg, s["record"]["scratch_deleted"].get(side, []),
+                                                   skills.read(d / "kb" / "skills")[1]))
         before, handover = kb.snapshot(d / "kb"), self._due(side)
         self.call(f"{side}_generator", d, tasks.reflect(side, t, (end - time.time()) / 60, bool(handover)), end, name=f"{side}_reflect")
         if handover:
             self._renew(side, heir=True)
-        self._space_after(d, before)
+        self._space_after(side, before)
 

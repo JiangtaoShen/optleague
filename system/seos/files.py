@@ -19,11 +19,6 @@ def foreign(text):
     return bool(FOREIGN.search(str(text)))
 
 
-def english(text):
-    """A text that goes from one agent to another, without its lines in other scripts."""
-    return "".join(line for line in str(text).splitlines(keepends=True) if not foreign(line))
-
-
 def now():
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 

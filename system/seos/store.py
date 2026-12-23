@@ -3,7 +3,7 @@
 runs/<name>/
   world/                versioned: one commit per finished stage
     meta/  problem_side/  algorithm_side/                  the agents' directories
-    system/             state, results, round records, snapshots list and the frozen setup; agents cannot see it
+    system/             state, results, round records, instances and the frozen setup; agents cannot see it
   history.git           the versions of world/
   ledger.jsonl          what every agent call and cluster job cost, including work that was undone
   archive/              per round: what each agent was asked and did, and the code and result of every cluster job

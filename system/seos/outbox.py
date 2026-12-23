@@ -1,16 +1,12 @@
-"""What a side hands in: a folder for each entry, and outbox/report.json, which names the entries that count, answers the
-requests and may carry a message to the league. A folder the report does not name is a draft.
+"""The drafts of a side: folders in its outbox/. The one its trials showed to be the best becomes the entry of the round.
 
 Everything here was written by an agent. What cannot be used is refused with a reason the side gets to read.
 """
 import pathlib
-import re
 
 import yaml
 
 from . import ids, lint, modules
-from .files import english, read_json
-from .governance import items, text
 from .library import CODE_FILE, SOLVER
 
 TYPE_FILES = ("statement.md", "rules.py", "simple.py")
@@ -46,33 +42,22 @@ def read_draft(side, d, lib=None, readme=True):
             "modules": found, "module_errors": errors}
 
 
-def report(out):
-    given = read_json(out / "report.json", {})
-    return given if isinstance(given, dict) else {}
+def off_plan(side, draft, plan):
+    """Why a draft is not what the round asks of its side; None if it is."""
+    card = draft["card"] if isinstance(draft["card"], dict) else {}
+    if side == "problem" and plan["new_type"]:
+        return None if "type" in card else "this round the league asks you to define a new type"
+    if side == "problem" and "type" in card:
+        return "the league did not ask for a new type this round"
+    return None if card.get("class") == plan["pages"][side] else f"your type this round is {plan['pages'][side]}, not {str(card.get('class'))[:20]}"
 
 
-def read_drafts(side, out, lib, limit):
-    """(drafts, problems) of the entries report.json names, at most `limit` of them"""
-    drafts, problems = [], [] if report(out) else ["outbox/report.json is missing or is not a JSON object"]
-    for name in items(report(out), "entries")[:limit]:
-        if not isinstance(name, str) or not re.fullmatch(r"\w[\w.-]{0,79}", name) or name in [x["name"] for x in drafts]:
-            problems.append(f"bad or repeated folder name {str(name)[:60]}")
-            continue
-        try:
-            draft = {"name": name} | read_draft(side, out / name, lib)
-            card = draft["card"] if isinstance(draft["card"], dict) else {}
-            if card.get("parent") and not draft["parent"]:
-                problems.append(f"{name}: there is no entry {str(card['parent'])[:60]} in your library, so it counts as one without a parent")
-            drafts.append(draft)
-        except (OSError, ValueError, yaml.YAMLError) as e:
-            problems.append(f"{name}: {type(e).__name__}: {str(e)[:200]}")
-    return drafts, problems
-
-
-def read_report(out, requests):
-    """What a side tells the league: {"requests": every request of this round with its answer, "message": text}."""
-    given, message = report(out), report(out).get("message")
-    answers = {r["request"]: r for r in items(given, "requests") if isinstance(r, dict) and isinstance(r.get("request"), int)}
-    return {"requests": [{"request": r, "done": answers.get(n, {}).get("done") is True, "note": text(answers.get(n, {}).get("note"), 500) or "no answer"}
-                         for n, r in enumerate(requests, 1)],
-            "message": english(message[:4000]) if isinstance(message, str) else ""}
+def read_entry(side, out, name, lib):
+    """(the draft of this name or None, problems)"""
+    try:
+        draft = {"name": name} | read_draft(side, out / name, lib)
+    except (OSError, ValueError, yaml.YAMLError) as e:
+        return None, [f"{name}: {type(e).__name__}: {str(e)[:200]}"]
+    card = draft["card"] if isinstance(draft["card"], dict) else {}
+    return draft, [f"{name}: there is no entry {str(card['parent'])[:60]} in your library, so it counts as one without a parent"] \
+        if card.get("parent") and not draft["parent"] else []

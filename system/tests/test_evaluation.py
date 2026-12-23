@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from scripted import Expert, Scripted, define, hand_in, open_system
+from scripted import Expert, Scripted, define, iterate, open_system
 from seos import export, ids
 from seos.agents import AgentResult
 from seos.evaluation import Evaluation, choose_problems
@@ -34,7 +34,6 @@ def league(tmp_path_factory):
     RT.TSP."""
     path = tmp_path_factory.mktemp("league") / "run"
     s = open_system(path, Scripted())
-    s.cfg["governance"]["iterations"] = 0
 
     def trouble(role, task):
         if role == "problem_generator" and task.startswith("# Round 1"):
@@ -42,11 +41,11 @@ def league(tmp_path_factory):
             skill = s.side["problem"] / "kb/skills/pose/SKILL.md"
             skill.parent.mkdir(parents=True)
             skill.write_text("---\nname: pose\ndescription: when posing\n---\nfind what the solvers assume\n")
-            hand_in(s.side["problem"] / "outbox", "jobs")
+            iterate(s.agents.tool[role]["trial"], s.side["problem"] / "outbox", "jobs")
             return AgentResult("ok", 0.1)
     s.agents.trouble = trouble
     play_round(s)
-    s.agents.types = ["new", "RT.TSP"]
+    s.agents.new = True
     play_round(s)
     return path
 
@@ -221,14 +220,15 @@ class Types:
 
 def test_the_problem_set_spreads_over_types_and_rounds():
     cards = [{"id": ids.make_id("PRB", cls, n), "class": cls, "round": rnd, "mode": "seed" if rnd == 0 else "create",
-              "status": "rejected" if n == 10 else "active", "evidence": {"regret": gap} if gap is not None else {}}
+              "status": "rejected" if n == 10 else "active", "gap": gap}
              for n, (cls, rnd, gap) in enumerate([("RT.TSP", 0, None), ("SC.A", 1, 0.1), ("SC.A", 2, 0.2), ("SC.B", 2, 0.3), ("SC.A", 4, 0.1),
                                                   ("SC.A", 6, 0.5), ("SC.B", 6, 0.2), ("SC.B", 6, None), ("SC.C", 6, 0.9), ("SC.B", 6, 0.9)], 1)]
-    chosen = choose_problems(Lib(cards), Types(), {"start": 2, "easy": 2, "medium": 1, "hard": 2}, seed=1)
+    gaps = {c["id"]: c["gap"] for c in cards}
+    chosen = choose_problems(Lib(cards), Types(), {"start": 2, "easy": 2, "medium": 1, "hard": 2}, 1, gaps)
     by = {}
     for p in chosen:
         by.setdefault(p["tier"], []).append(p)
     assert [p["class"] for p in by["start"]] == ["RT.TSP"]
     assert sorted(p["class"] for p in by["easy"]) == ["SC.A", "SC.B"] and [p["round"] for p in by["medium"]] == [4]
-    assert [(p["class"], p["regret"]) for p in by["hard"]] == [("SC.A", 0.5), ("SC.B", 0.2)]   # not rejected, not a closed type
-    assert chosen == choose_problems(Lib(cards), Types(), {"start": 2, "easy": 2, "medium": 1, "hard": 2}, seed=1)
+    assert [(p["class"], p["gap"]) for p in by["hard"]] == [("SC.A", 0.5), ("SC.B", 0.2)]   # not rejected, not a closed type
+    assert chosen == choose_problems(Lib(cards), Types(), {"start": 2, "easy": 2, "medium": 1, "hard": 2}, 1, gaps)

@@ -3,10 +3,10 @@
 Bundle "play":  {"mode": "play", "deadline_s", "problems": {id: {code, type}}, "algorithms": {id: {code, solver?}},
                  "instances": {id of a problem: {key: seed}},
                  "runs": [{"problem", "algorithm", "key", "seconds"?, "seed"?}]}
-                Every run anywhere: matches, trials, long references, evaluations. The instance is generate(its seed); a run
+                Every run anywhere: matches with the solvers of new problems, trials, evaluations. The instance is generate(its seed); a run
                 has the type's own time unless it names its seconds, and a seed made from the instance's unless it names one.
                 Runs start in the order given. An algorithm with "solver" is a problem's solver.py, which may use the outside
-                solvers.
+                solvers. An algorithm that says beforehand that it does not handle an instance gets the status "na".
 Bundle "check": {"mode": "check", "deadline_s", "entries": [{"key", "side", "type", "code", ...}]}: the contract test. A problem
                 has "solver", the "seeds" of all its instances and, if it defines its type, "simple"; an algorithm has "sample",
                 the code of a generator of its type
@@ -107,10 +107,10 @@ def part(name, *args, **options):
 
 def check_solver(e, typ, instances):
     """The problem side must solve its own problem. When it defines the type, its solver must also beat its simple method:
-    where that is as good as anything known, nothing shows that there is something to find."""
+    where that is as good, nothing shows that there is something to find."""
     solver = [part("solver.py", e["solver"], typ, inst, 2.0 * typ.seconds, 0, solver=True) for inst in instances]
     if min(map(abs, solver)) < 1e-9:
-        raise host.RunError("the objective of your solver is 0, so no regret can be computed")
+        raise host.RunError("the objective of your solver is 0, so no gap can be measured from it")
     info = {"solver_objectives": [typ.sign * v for v in solver]}
     if "simple" not in e:
         return info
@@ -129,7 +129,9 @@ def check_solver(e, typ, instances):
 
 # ---------- runs ----------
 def make_instance(prob, seed):
-    return {"instance": host.generate(prob["code"], seed, host.Type(prob["type"]))}
+    typ = host.Type(prob["type"])
+    inst = host.generate(prob["code"], seed, typ)
+    return {"instance": inst}
 
 
 def run_one(prob, alg, inst, seconds, seed):
@@ -137,7 +139,10 @@ def run_one(prob, alg, inst, seconds, seed):
     seconds = float(seconds or typ.seconds)
     if time.time() + seconds > END + 60:                   # would be cut off half-way: do not start
         raise NotRun("not enough time left in this job")
-    return host.play(alg["code"], typ, inst, seconds, seed, solver=bool(alg.get("solver")))
+    try:
+        return host.play(alg["code"], typ, inst, seconds, seed, solver=bool(alg.get("solver")))
+    except host.NotApplicable as e:
+        return {"status": "na", "note": str(e)}
 
 
 def play(pool, b):

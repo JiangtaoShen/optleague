@@ -6,7 +6,7 @@ algorithms for them, and a Meta-Agent governs the contest (three LLM agents in a
 | Folder | Content |
 |---|---|
 | [system/](system/README.md) | the software: how it works, how to run it, what a run leaves behind |
-| [reports/](reports/) | the design of the framework (`framework_v5.md`) and the evaluation plan (`evaluation_plan_v4.md`); superseded versions are in the git history |
+| [reports/](reports/) | the design of the framework (`framework_v6.md`) and the evaluation plan (`evaluation_plan_v4.md`); superseded versions are in the git history |
 | [research_notes/](research_notes/) | reading notes on related work |
 | [paper/](paper/README.md) | the paper: the formal statement of the system, claims and experiments, later the draft |
 

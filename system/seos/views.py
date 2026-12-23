@@ -5,11 +5,9 @@ The table of the league itself is in table.py.
 import csv
 import io
 
-from .references import regret
-from .table import TIMES, UNSET, metric_of, score
+from .metric import gap
 
-INSTANCE_FIELDS = ["round", "problem", "algorithm", "instance", "status", "score", "regret", "regret10", "regret50", "objective", "best",
-                   "best_improved_since", "time_s", "compile_s", "note"]
+INSTANCE_FIELDS = ["round", "problem", "algorithm", "instance", "status", "gap", "gap10", "gap50", "objective", "solver", "time_s", "compile_s", "note"]
 
 
 def table(fields, rows):
@@ -30,16 +28,12 @@ def per_instance(rows, book, sign=1):
     maximised, so that objectives read as the statement defines them."""
     out = []
     for r in sorted(rows, key=lambda r: (r["round"], r["problem"], r["algorithm"], r["key"])):
-        p, k, m = r["problem"], r["key"], metric_of(book, r["problem"]) or UNSET
-        best = (book.get(p) or {"best": {}})["best"].get(k)
-        known = best or r["status"] == "failed"                  # without a best known a run has no regret yet
-        at = {t: regret(r.get(f), best and best["objective"], r["status"]) if known else None for t, f in TIMES.items()}
+        p, k = r["problem"], r["key"]
+        solver = book.solver(p, k)
         out.append({"round": r["round"], "problem": p, "algorithm": r["algorithm"], "instance": k, "status": r["status"],
-                    "score": score([at[m["time"]]], m) if known else None, "regret": at[1], "regret10": at[0.1], "regret50": at[0.5],
+                    "gap": gap(r, solver), "gap10": gap(r, solver, 0.1), "gap50": gap(r, solver, 0.5),
                     "objective": sign * r["objective"] if isinstance(r.get("objective"), (int, float)) else None,
-                    "best": sign * best["objective"] if best else None,
-                    "best_improved_since": best["round"] if best and best["round"] > r["round"] else "",
-                    "time_s": r.get("time_s"), "compile_s": r.get("compile_s"), "note": note(r)})
+                    "solver": None if solver is None else sign * solver, "time_s": r.get("time_s"), "compile_s": r.get("compile_s"), "note": note(r)})
     return table(INSTANCE_FIELDS, out)
 
 
