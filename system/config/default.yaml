@@ -47,7 +47,7 @@ bench:                         # each side's own scripts, run like entries
 # Fixed instances and the runs of the problem's own solver on them (instances.py), made once, when it is admitted.
 instances:
   pools: {score: 10, trial: 6}
-  minutes: 3                   # a run of a problem's solver.py, in a trial and in its first match. In runs/sonnet50 the gap
+  minutes: 3                   # a run of a problem's solver.py, in a trial and in its first match. In the run sonnet50 the gap
                                # measured with runs of 4 minutes was that of 20 minutes (median ratio 0.97 over 53 problems)
   seeds: 3                     # its runs per instance
 
