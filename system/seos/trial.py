@@ -115,6 +115,7 @@ class TrialDesk(Desk):
         self.need = system.state["plan"]["trials"][side]
         super().__init__(system, "trial", t, 3 * self.need, clock)          # requests: a safeguard only
         self.side, self.plan, self.page, self.metric = side, system.state["plan"], system.table(), system.state["plan"]["metric"][side]
+        self.new_type = side == "problem" and self.plan["new_type"]       # the other side plays its page as in any round
         self.log, self.base, self.turn = [], None, threading.Lock()
         self.versions, self.at, self.seeds = [], None, instances.new_seeds(self.cfg["instances"])     # [(rank, files)] of the trials; the one in outbox/
 
@@ -158,9 +159,9 @@ class TrialDesk(Desk):
                 raise Refused(f"trial {twin['trial']} ran the same code")
             said, found = (self._problem if self.side == "problem" else self._algorithm)(number, cls, name, b)
             if found:
-                value, why = found.pop("value"), unfit(self.side, found, self.cfg, self.plan["new_type"])
+                value, why = found.pop("value"), unfit(self.side, found, self.cfg, self.new_type)
                 n, before = len(self.log) + 1, self.best()
-                self.versions.append(((why is None, n if self.plan["new_type"] and why is None else value), files))
+                self.versions.append(((why is None, n if self.new_type and why is None else value), files))
                 self.log.append({"trial": n, "parent": self.at, "entry": name, "change": change, "hash": code} | found | {"best": self.best() == n})
                 self.at = n
                 said += f"\n# trial {n}: " + ("your entry as it stands" if self.best() == n else f"your entry stays that of trial {before}") + \

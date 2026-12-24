@@ -445,6 +445,21 @@ def test_a_desk_takes_so_many_requests(setup):
     assert said[6].startswith("Not run: no trials left") and desk.log == []
 
 
+@pytest.mark.parametrize("side,entry", [("algorithm", 1), ("problem", 3)])
+def test_only_a_new_type_is_entered_as_its_last_version(setup, monkeypatch, side, entry):
+    """In the same round the algorithm side enters its best version, as always."""
+    make, _ = setup
+    s = make()
+    prb = next(i for i in s.lib["problem"].cards if "TSP" in i)
+    s.state["plan"] |= {"pages": {"algorithm": "RT.TSP", "problem": None}, "new_type": True, "trials": {"algorithm": 3, "problem": 3},
+                        "metric": {"algorithm": {prb: {"weight": 1, "at": 1, "over": "mean"}}, "problem": {}}}
+    desk, values = TrialDesk(s, side, 1, Clock(900)), iter([0.3, 0.1, 0.2])
+    monkeypatch.setattr(desk, "_draft", lambda name: ("RT.TSP", f"hash {len(desk.log)}", {}, {}))
+    monkeypatch.setattr(desk, f"_{side}", lambda *_: ("rows", {"value": (v := next(values)), "gap": v, "least": v, "weight": 1.0, "result": ""}))
+    said = [desk({"entry": "x", "change": f"change {n}"}) for n in range(3)]
+    assert desk.best() == entry and f"The version of trial {entry} is your entry" in said[-1]
+
+
 def test_noise():
     one = lambda d, c=0.95: beyond_noise([(1, d)], c)
     assert one([0.01, 0.012, 0.011, 0.009, 0.01, 0.011]) and not one([0.05, -0.04, 0.01, 0.0, -0.01, 0.0])
