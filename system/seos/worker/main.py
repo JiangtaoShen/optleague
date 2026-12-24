@@ -1,4 +1,4 @@
-"""Entry point on the compute node: python -m seos.worker.main <bundle.json> <result.json>
+"""Entry point on the compute node: python -m seos.worker.main <bundle.json> <result.json> [deadline_s [places of the runs or entries to do, e.g. 0,2,5]]
 
 Bundle "play":  {"mode": "play", "deadline_s", "problems": {id: {code, type}}, "algorithms": {id: {code, solver?}},
                  "instances": {id of a problem: {key: seed}},
@@ -163,6 +163,18 @@ def play(pool, b):
     return rows, sum(r.get("wall_s", 0.0) for r in [*made.values(), *rows])
 
 
+def killed_for_memory():
+    """How many processes of this job the kernel killed because its memory was used up; 0 if that cannot be told."""
+    n = 0
+    with contextlib.suppress(OSError, ValueError):
+        for line in open("/proc/self/cgroup", encoding="utf-8"):
+            _, kinds, path = line.strip().split(":", 2)
+            for f in [f"/sys/fs/cgroup{path}/memory.events"] * (not kinds) + [f"/sys/fs/cgroup/memory{path}/memory.oom_control"] * (kinds == "memory"):
+                with contextlib.suppress(OSError), open(f, encoding="utf-8") as fh:
+                    n += sum(int(x.split()[1]) for x in fh if x.startswith("oom_kill "))
+    return n
+
+
 def core_list(n):
     ids = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else []
     if not ids:
@@ -170,14 +182,17 @@ def core_list(n):
     return mp.Array("i", [0] + [ids[i % len(ids)] for i in range(n)])
 
 
-def main(bundle_path, result_path):
+def main(bundle_path, result_path, deadline_s=None, mine=None):
     global END
     t0 = time.time()
     with open(bundle_path, encoding="utf-8") as fh:
         b = json.load(fh)
+    if mine:
+        part = "runs" if "runs" in b else "entries"
+        b[part] = [b[part][int(i)] for i in mine.split(",")]
     n = int(os.environ.get("SLURM_CPUS_PER_TASK", b.get("cores", 4)))
     self_test()
-    END = t0 + b["deadline_s"]
+    END = t0 + float(deadline_s or b["deadline_s"])
     out = {"mode": b["mode"], "cores": n, "node": os.environ.get("SLURMD_NODENAME", "local")}
     with mp.Pool(n, initializer=_init, initargs=(core_list(n), END)) as pool:
         if b["mode"] == "bench":
@@ -189,6 +204,11 @@ def main(bundle_path, result_path):
             out["busy_core_s"] = sum(r["wall_s"] for r in out["checks"].values())
         else:
             out["runs"], out["busy_core_s"] = play(pool, b)
+    out["oom"] = killed_for_memory() > 0
+    if out["oom"]:
+        for r in out.get("runs", []):
+            if r["status"] in ("failed", "system_error"):
+                r["error"] = f"{r.get('error', '')} (memory ran out during this job)"
     out["job_s"] = time.time() - float(os.environ.get("SEOS_T0", t0))      # from the start of the job script
     tmp = result_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -197,4 +217,4 @@ def main(bundle_path, result_path):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:3])
+    main(*sys.argv[1:5])

@@ -214,7 +214,7 @@ class Expert:
             draft(out, "problem", cls[1] if cls else "RT.TSP", TSP % 30, "problem")
 
 
-SMALL = {"instances": {"pools": {"score": 2, "trial": 2}, "minutes": 0.05, "seeds": 1}, "match": {"cores": 8},
+SMALL = {"instances": {"pools": {"score": 2, "trial": 2}, "minutes": 0.05, "seeds": 1},
          "governance": {"trials": [2, 3]}, "trial": {"confidence": 0.5, "instances": 2}}
 
 

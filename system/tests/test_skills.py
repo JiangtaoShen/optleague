@@ -111,6 +111,12 @@ def test_the_call_turns_off_hooks_and_all_skills_but_the_agents_own(tmp_path, mo
             return subprocess.CompletedProcess(cmd, 0, json.dumps([{"id": "cc-plugin-a@builtin"}, {"id": "mine@synced"}]), "")
         return subprocess.CompletedProcess(cmd, 0, "2.1.0 (Claude Code)", "")
     monkeypatch.setattr(agents_module.subprocess, "run", run)
+
+    class Started(subprocess.Popen):
+        def __init__(self, cmd, **kw):
+            ran.append((cmd, kw))
+            super().__init__(["true"])
+    monkeypatch.setattr(agents_module.subprocess, "Popen", Started)
     monkeypatch.setattr(agents_module.shutil, "which", lambda _: "/bin/claude")
     a = ClaudeAgents({"meta": {"model": "m", "effort": "low", "max_usd": 1}}, pathlib.Path("prompts"))
     good(tmp_path / "home" / "kb" / "skills")

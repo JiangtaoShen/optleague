@@ -271,7 +271,7 @@ class Evaluation:
         log.info("%s call %d: %s, %.0f s, $%.3f %s", d.relative_to(self.dir / "work"), n, res.status, res.seconds, res.usd, res.error)
         return info | {"read": res.read}
 
-    def job(self, key, bundle, cores=None):
+    def job(self, key, bundle, cores=1):
         """A cluster job; one that the cluster lost (not its entries) is tried again, after a while if it was out of reach."""
         limit = self.cfg["job_minutes"] * 60
         for wait_s in (*RETRY_S, None):
@@ -402,7 +402,7 @@ class Evaluation:
         if ready:
             bundles = {d: draft_bundle("problem", x, ty) for d, (x, ty, _, _, _) in ready.items()}
             res = self.job("e1c", {"mode": "check",
-                                   "entries": [{"key": str(n), "side": "problem", "seeds": self.seeds} | b for n, b in enumerate(bundles.values())]})
+                                   "entries": [{"key": str(n), "side": "problem", "seeds": self.seeds} | b for n, b in enumerate(bundles.values())]}, len(bundles))
             checks = res["checks"] if res else {}
             problems, algorithms, pairs, roles = {}, {}, [], {}
             for n, (d, (x, ty, lib, task, target)) in enumerate(ready.items()):

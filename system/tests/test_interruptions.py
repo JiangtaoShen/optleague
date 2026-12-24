@@ -1,6 +1,8 @@
 """Every way a run can be interrupted must leave it as if the interrupted stage had never started."""
 import os
+import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -13,6 +15,7 @@ from seos import loop
 from seos.agents import AgentResult
 from seos.files import read_json, read_jsonl
 from seos.store import Store
+from seos.clock import Clock
 from seos.transport import ClusterUnavailable, JobFailed, Local
 from seos.trial import BenchDesk, TrialDesk
 from test_loop import archived, play_round, seeded, setup  # noqa: F401 (fixtures)
@@ -163,7 +166,7 @@ def test_the_second_attempt_fits_into_the_round(setup, tmp_path):
             if key.endswith("m"):
                 limits.append((limit, bundle["deadline_s"]))
                 if len(limits) == 1:
-                    s.deadline -= limit / 2                              # half of its time has passed
+                    s.clock.end -= limit / 2                             # half of its time has passed
                     raise JobFailed("node failure")
             return super().run(key, bundle, limit, **k)
     s.transport = Dies()
@@ -220,10 +223,10 @@ def test_malformed_output_costs_only_itself(setup, tmp_path):
                 draft(out / "outbox", f"d{i}", "RT.TSP", TSP % 9 + f"# {i}", "problem")
                 (out / "outbox" / f"d{i}" / "card.yaml").write_text(card)
                 (out / "outbox/d5/generator.py").write_text("x = " + "(" * 5000) if i == 5 else None
-                said.append(TrialDesk(s, "problem", 1, time.time() + 900)({"entry": f"d{i}", "change": "x"}))
+                said.append(TrialDesk(s, "problem", 1, Clock(900))({"entry": f"d{i}", "change": "x"}))
             for args in ({"entry": ["d1"], "change": "x"}, {"entry": "d1", "change": {}}, {"entry": "a\0b", "change": "x"}, ["d1"], None):
-                said.append(TrialDesk(s, "problem", 1, time.time() + 900)(args))
-            said.append(BenchDesk(s, "problem", 1, time.time() + 900)({"script": "kb/a\0b.py"}))
+                said.append(TrialDesk(s, "problem", 1, Clock(900))(args))
+            said.append(BenchDesk(s, "problem", 1, Clock(900))({"script": "kb/a\0b.py"}))
             return AgentResult("ok", 1.0)
         if role == "algorithm_generator":
             return AgentResult("ok", 1.0)
@@ -361,3 +364,28 @@ def test_agent_cannot_touch_the_history(setup):
     s.store.commit("test")
     s.store.restore()
     assert (kb / "note.md").exists() and not list(s.store.world.rglob(".git*"))
+
+
+@pytest.mark.parametrize("how", ["SIGTERM", "SIGINT"])
+def test_a_run_ended_from_outside_takes_its_jobs_back(tmp_path, how):
+    """Also while the main thread waits for the two sides."""
+    code = f"""
+import concurrent.futures as cf, pathlib, sys, time, types
+sys.path.insert(0, {str(pathlib.Path(run.__file__).parent)!r})
+import run
+run.ROOT = pathlib.Path({str(tmp_path)!r})
+gone = types.SimpleNamespace(abandon=lambda: print("jobs taken back", flush=True))
+run.open_system = lambda store, a: types.SimpleNamespace(transport=gone, state={{"round": 1, "stage": "write"}})
+def play(*_):
+    with cf.ThreadPoolExecutor(2) as ex:
+        print("ready", flush=True)
+        ex.submit(time.sleep, 60).result()
+run.play = play
+sys.argv = ["run.py", "x"]
+run.main()
+"""
+    p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    while p.stdout.readline().strip() != "ready":
+        assert p.poll() is None
+    p.send_signal(getattr(signal, how))
+    assert "jobs taken back" in p.communicate(timeout=20)[0] and p.returncode == 1

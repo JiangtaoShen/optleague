@@ -18,6 +18,7 @@ import threading
 import time
 
 from . import children
+from .clock import Clock
 from .skills import PLUGIN, build as build_skills
 from .files import write
 
@@ -30,7 +31,8 @@ REREADS = 60                    # steps of a call that each read the conversatio
 def agent_env():
     """A run started from inside another Claude Code session must not inherit that session's settings."""
     env = {k: v for k, v in os.environ.items() if k in KEEP or not k.startswith(("CLAUDE", "ANTHROPIC_"))}
-    return env | {"MCP_TOOL_TIMEOUT": "900000",
+    return env | {"MCP_TOOL_TIMEOUT": "172800000",     # two days: a trial may wait long in the queue
+                  "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": "0",
                   "DISABLE_AUTOUPDATER": "1",          # the version must not change during a run
                   "DISABLE_AUTO_COMPACT": "1",         # a conversation ends by handing over in files, never by a summary
                   "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1"}          # an agent's skills are its own (seos/skills.py)
@@ -257,12 +259,14 @@ class ClaudeAgents:
 
     has_session, forget, keep, label_of, put_back = map(staticmethod, (has_session, forget, keep, label_of, put_back))
 
-    def call(self, role, cwd, task, log_dir, seconds, writable=("outbox", "kb"), readable=(), tool=None, system=None, session=None,
+    def call(self, role, cwd, task, log_dir, clock, writable=("outbox", "kb"), readable=(), tool=None, system=None, session=None,
              context=0, skills=None, model=None):
-        """`tool`: {name from lab_tool.py: the function that answers it}. `session`: the id of the agent's conversation;
+        """`clock`: the Clock the call must keep to, or seconds. `tool`: {name from lab_tool.py: the function that answers
+        it}. `session`: the id of the agent's conversation;
         the call resumes it if it exists, otherwise starts it. Without one the call keeps nothing. `context`: the tokens
         the conversation holds, which every step of the call reads again: the budget of the call grows with them.
         `skills`: the agent's kb/skills, loaded as a plugin rebuilt for this call. `model`: another model than the role's."""
+        clock = clock if isinstance(clock, Clock) else Clock(clock)
         c, d = self.cfg[role] | ({"model": model} if model else {}), pathlib.Path(log_dir)
         prices = self.cfg.get("prices") or {}
         rate = next((prices[k]["cache_read"] for k in sorted(prices, key=len, reverse=True) if c["model"].startswith(k)), 0)
@@ -285,18 +289,21 @@ class ClaudeAgents:
         write(d / "system.md", system)
         write(d / "task.md", task)
         write(d / "call.json", json.dumps({"model": c["model"], "effort": c["effort"], "max_usd": max_usd,
-                                           "limit_s": round(seconds), "claude_code": self.version,
+                                           "limit_s": round(clock.left()), "claude_code": self.version,
                                            "session": session, "resumed": resumed, "skills": names, "skills_refused": refused}))
-        start, late = time.time(), False
+        start = time.time()
         with lab_tool(tool) if tool else contextlib.nullcontext() as mcp, \
-                open(d / "transcript.jsonl", "wb") as out, open(d / "stderr.txt", "wb") as err:
+                open(d / "task.md", "rb") as text, open(d / "transcript.jsonl", "wb") as out, open(d / "stderr.txt", "wb") as err:
             if mcp:
                 cmd += ["--mcp-config", json.dumps(mcp)]
-            try:
-                subprocess.run(cmd, input=task.encode(), stdout=out, stderr=err, cwd=cwd, timeout=seconds, env=agent_env(),
-                               **children.group())
-            except subprocess.TimeoutExpired:
-                late = True
+            with subprocess.Popen(cmd, stdin=text, stdout=out, stderr=err, cwd=cwd, env=agent_env(), **children.group()) as p:
+                try:
+                    while p.poll() is None and (left := clock.left()) > 0:       # the clock may stand still meanwhile
+                        with contextlib.suppress(subprocess.TimeoutExpired):
+                            p.wait(min(left, 5))
+                    late = p.poll() is None
+                finally:
+                    p.kill()
         used = round(time.time() - start, 1)
         loaded = at_start(d / "transcript.jsonl")
         if [p for p in loaded["plugins"] if p != PLUGIN]:

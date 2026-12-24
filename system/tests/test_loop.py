@@ -15,12 +15,13 @@ from scipy import stats
 from own_type import OWN, TYPE
 from scripted import ALG, BETTER, README, TSP, Scripted, define, draft, iterate, open_system
 from seos import ids, kb, lint, loop, outbox, table, tasks, views
-from seos.agents import AgentResult, lab_tool, paths_read, price, read_transcript, this_call
+from seos.agents import AgentResult, ClaudeAgents, lab_tool, paths_read, price, read_transcript, this_call
 from seos.files import read_jsonl, write
 from seos.worker.host import PACKED
 from seos.lint import check_draft
 from seos.store import Store
-from seos.transport import ClusterUnavailable, JobFailed, Slurm
+from seos.clock import Clock
+from seos.transport import ClusterUnavailable, JobFailed, Slurm, sizes
 from seos.trial import TrialDesk, beyond_noise
 
 
@@ -435,7 +436,7 @@ def test_a_desk_takes_so_many_requests(setup):
     s = make()
     prb = next(i for i in s.lib["problem"].cards if "TSP" in i)
     s.state["plan"] |= {"pages": {"algorithm": "RT.TSP", "problem": None}, "metric": {"algorithm": {prb: {"weight": 1, "at": 1, "over": "mean"}}, "problem": {}}, "trials": {"algorithm": 2, "problem": 0}}
-    desk, out = TrialDesk(s, "algorithm", 1, time.time() + 900), s.side["algorithm"] / "outbox"
+    desk, out = TrialDesk(s, "algorithm", 1, Clock(900)), s.side["algorithm"] / "outbox"
     draft(out, "other", "RT.CVRP", ALG, "algorithm")
     draft(out, "fails", "RT.TSP", "def solve(i, b, s, r):\n    return [0]\n", "algorithm")
     said = [desk({"entry": n, "change": "x"}) for n in ("../inbox", "other", next(iter(s.lib["algorithm"].cards)), "fails", "fails", "fails", "fails")]
@@ -448,6 +449,7 @@ def test_noise():
     one = lambda d, c=0.95: beyond_noise([(1, d)], c)
     assert one([0.01, 0.012, 0.011, 0.009, 0.01, 0.011]) and not one([0.05, -0.04, 0.01, 0.0, -0.01, 0.0])
     assert one([0.01, 0.01]) and not any(one(x, 0.5) for x in ([], [1.0], [0.0, 0.0], [-0.1, -0.1])) and not beyond_noise([], 0.5)
+    assert type(one([0.01, 0.012, 0.011, 0.009])) is bool                # it goes into state.json, which takes no numpy value
     d = [0.05, -0.01, 0.04, 0.03, 0.0, 0.02]                             # one group: the paired t test
     assert all(one(d, c) == (stats.ttest_1samp(d, 0, alternative="greater").pvalue < 1 - c) for c in (0.5, 0.9, 0.95, 0.97, 0.98, 0.99, 0.999))
     good, bad = [0.1, 0.12, 0.11, 0.09], [-0.1, -0.12, -0.11, -0.09]     # what is won on one target can be lost on another
@@ -913,58 +915,212 @@ def test_rounds_without_a_blank_are_not_a_fault(setup, monkeypatch):
     assert s.state["rounds_without_scores"] == 0
 
 
-@pytest.mark.parametrize("reachable,error", [(True, JobFailed), (False, ClusterUnavailable)])
-def test_a_lost_connection_is_not_a_failed_job(monkeypatch, reachable, error):
-    s, start = Slurm("x", {"host": "nowhere"}), time.time()
-
-    def ssh(command, **_):
-        if time.time() - start > 0.2 and not reachable:
-            raise ClusterUnavailable("no network")
-        return b"RUNNING"
-    monkeypatch.setattr(s, "ssh", ssh)
-    clock = iter(range(0, 10**6, 60))                            # every look at the clock is a minute later
-    monkeypatch.setattr("seos.transport.time", type("T", (), {"time": lambda: next(clock), "sleep": lambda s: time.sleep(0.05)}))
-    with pytest.raises(error):
-        s._wait("1", "d", 60 * 40, 0)
+HPC = {"host": "nowhere", "partition": "p", "constraint": "epyc", "cores": {"most": 64, "least": 8}, "gb_per_core": {"most": 5, "least": 3, "again": 6},
+       "patience_s": 300, "queue_hours": 24, "poll_s": 30, "result_wait_s": 120}
 
 
 class Cluster:
-    """A job that leaves the queue at minute 2, as Slurm reports it in sacct; its result file shows up on the login node
-    `late` seconds after that, and only to a look that lists the folder first. The clock moves only while the poller sleeps."""
+    """Slurm as Slurm.run sees it: the command line of the login node, with a clock that moves only while the poller sleeps. Each job starts after
+    queue(cores, gb) seconds, runs 100 seconds and then ends(n), for the n-th job submitted: a state of sacct, "ok" with a result, or "oom" with
+    a result and a process killed for memory. A result shows up `late` seconds after the end. away: when the login node cannot be reached."""
 
-    def __init__(self, monkeypatch, s, ended="COMPLETED", late=40, result=True):
-        self.now, self.looks = 0.0, []
-        clock = type("T", (), {"time": lambda: self.now, "sleep": lambda t: setattr(self, "now", self.now + t)})
-        monkeypatch.setattr("seos.transport.time", clock)
-        monkeypatch.setattr(s, "ssh", self.ssh)
-        self.ended, self.late, self.result = ended, late, result
+    def __init__(self, monkeypatch, nodes=((64, 500),), queue=lambda cores, gb: 0, ends=lambda n: "ok", late=0, away=(0, 0)):
+        self.now, self.jobs, self.cancelled, self.slurm = 0.0, {}, [], Slurm("x", HPC)
+        self.nodes, self.queue, self.ends, self.late, self.away = nodes, queue, ends, late, away
+        monkeypatch.setattr("seos.transport.time", type("T", (), {"time": lambda: self.now, "sleep": lambda t: setattr(self, "now", self.now + t)}))
+        monkeypatch.setattr(self.slurm, "ssh", self.ssh)
 
-    def ssh(self, command, **_):
-        if command.startswith("sacct"):
-            return self.ended.encode() + b"\n"
-        if "result.json.gz" in command and "log.txt" not in command:
-            self.looks.append(command)
-            if self.result and self.now >= 120 + self.late and command.startswith("ls "):
-                return gzip.compress(b'{"runs": []}')
-            return b"" if self.now >= 120 else b"RUNNING" if "squeue" in command else b""
-        return b"worker log"
+    def ssh(self, command, data=None, **_):
+        if self.away[0] < self.now < self.away[1]:
+            raise ClusterUnavailable("no network")
+        word = command.split()[0]
+        if word == "sinfo":
+            return "".join(f"{64 - c}/{c}/0/64  512000  {512000 - gb * 1024}  epyc,avx2\n" for c, gb in self.nodes).encode() + b"0/32/0/32 380000 0 xeon\n"
+        if word == "sbatch":
+            text, n = data.decode(), len(self.jobs) + 1
+            cores, gb = int(re.search(r"-c (\d+)", text)[1]), int(re.search(r"--mem=(\d+)G", text)[1])
+            start = self.now + self.queue(cores, gb)
+            self.jobs[str(n)] = {"cores": cores, "gb": gb, "start": start, "end": start + 100, "how": self.ends(n), "name": re.search(r"-J (\S+)", text)[1],
+                                 "runs": [int(x) for x in re.search(r'result.json" \d+ ?([\d,]*)\n', text)[1].split(",") if x], "limit": int(re.search(r'result.json" (\d+)', text)[1]), "number": re.search(r"log-(\d+)", text)[1]}
+            return f"{n}\n".encode()
+        if word == "scancel":
+            self.cancelled += command.split()[1:]
+        if word == "sacct":
+            how = self.jobs[re.search(r"-j (\d+)", command)[1]]["how"]
+            return {"ok": b"COMPLETED", "oom": b"OUT_OF_MEMORY"}.get(how, how.encode())
+        if word == "ls":
+            there = [f"result-{j['number']}.json.gz" for i, j in self.jobs.items() if j["how"] in ("ok", "oom") and self.now >= j["end"] + self.late and i not in self.cancelled]
+            if "squeue" in command:
+                assert "|" not in command
+                there += [f"{i} {'RUNNING' if self.now >= j['start'] else 'PENDING'}" for i, j in self.jobs.items()
+                          if j["name"] in re.search(r"-n (\S+)", command)[1].split(",") and self.now < j["end"] and i not in self.cancelled]
+            return "\n".join(there).encode()
+        if "result-" in command:
+            i, j = next((i, j) for i, j in self.jobs.items() if f"result-{j['number']}.json" in command)
+            return gzip.compress(json.dumps({"runs": [{"key": f"{x}", "by": i} for x in j["runs"]], "node": f"n{i}", "cores": j["cores"], "job_s": 100.0, "busy_core_s": 50.0,
+                                             "oom": j["how"] == "oom"}).encode())
+        return b"worker log" if "log-" in command else b""
+
+    def run(self, n=20, limit=180):
+        return self.slurm.run("k", {"mode": "play", "runs": [{}] * n}, limit, cores=n)
+
+    def asked(self):
+        return [(j["cores"], j["gb"]) for j in self.jobs.values()]
+
+
+@pytest.mark.parametrize("need,nodes,jobs", [
+    (24, [(64, 500)], [(24, 120)]),                                      # room for all: one job, the most memory
+    (200, [(64, 500), (64, 500)], None),                                 # never more than the most
+    (20, [(12, 47), (11, 45), (30, 10)], "fits"),
+    (24, [(12, 47), (9, 30), (7, 99)], [(12, 36), (9, 27)]),             # room for a part of it
+    (3, [], [(8, 24)]), (17, [(7, 500), (30, 23)], [(8, 24)])])          # no room anywhere
+def test_jobs_ask_for_much_but_never_less_than_the_least(need, nodes, jobs):
+    got = sizes(min(need, 64), nodes, HPC)
+    assert all(c >= 8 and gb >= 3 * c for c, gb in got) and got
+    if jobs == "fits":
+        assert all(any(c <= n and gb <= m for n, m in nodes) for c, gb in got) and len(got) == 2
+    elif jobs:
+        assert got == jobs
+    else:
+        assert got == [(64, 320)]
+
+
+def test_the_runs_of_a_bundle_are_shared_out(monkeypatch):
+    c = Cluster(monkeypatch, nodes=[(12, 100), (8, 100)])
+    out = c.run(45)
+    assert [r["key"] for r in out["runs"]] == [str(i) for i in range(45)] and {r["node"] for r in out["runs"]} == {f"n{i}" for i in c.jobs}
+    assert [len(j["runs"]) for j in c.jobs.values()] == [29, 16]
+    assert [j["limit"] for j in c.jobs.values()] == [540, 360]           # three and two times in a row what was meant for once
+    assert out["ran_s"] == 100 and out["job"] == ",".join(c.jobs) and not c.cancelled and not c.slurm.open
+
+
+def test_a_job_that_does_not_start_is_asked_for_smaller(monkeypatch):
+    c = Cluster(monkeypatch, queue=lambda cores, gb: 40000 if gb == 24 else 10**6)
+    out = c.run(20)
+    assert c.asked() == [(20, 100), (8, 24)] and [j["limit"] for j in c.jobs.values()] == [180, 540] and c.cancelled == ["1"] and len(out["runs"]) == 20      # these keep their place in the queue
+    assert c.now > 40000 and out["ran_s"] == 100
+
+
+def test_what_never_starts_is_an_outage(monkeypatch):
+    c = Cluster(monkeypatch, nodes=[], queue=lambda *_: 10**9)
+    with pytest.raises(ClusterUnavailable, match="did not start in 24 hours"):
+        c.run(8)
+    assert c.cancelled == ["1"] and 86400 < c.now < 87000 and not c.slurm.open
+
+
+@pytest.mark.parametrize("how", ["oom", "OUT_OF_MEMORY", "NODE_FAIL"])
+def test_a_job_that_breaks_off_is_done_again_with_more_memory(monkeypatch, how):
+    """Also one with a result, if the kernel killed a process in it: its neighbours may have been the cause."""
+    c = Cluster(monkeypatch, nodes=[(12, 100), (12, 100)], ends=lambda n: how if n == 1 else "ok")
+    out = c.run(24)
+    assert c.asked()[2:] == [(8, 48)]
+    assert [r["key"] for r in out["runs"]] == [str(i) for i in range(24)] and {r["by"] for r in out["runs"]} == {"2", "3"}
+
+
+def test_a_second_time_out_of_memory_counts(monkeypatch):
+    """The result stands if there is one; without one the job has failed, and the others are taken back."""
+    c = Cluster(monkeypatch, ends=lambda n: "oom")
+    assert len(c.run(8)["runs"]) == 8 and c.asked() == [(8, 40), (8, 48)]
+    c = Cluster(monkeypatch, nodes=[(8, 100), (8, 100)], queue=lambda cores, gb: 0, ends=lambda n: "OUT_OF_MEMORY")
+    with pytest.raises(JobFailed, match="OUT_OF_MEMORY.*worker log") as e:
+        c.run(8)
+    assert e.value.state == "OUT_OF_MEMORY" and e.value.job
 
 
 def test_a_result_the_login_node_sees_late_is_still_collected(monkeypatch):
-    s = Slurm("x", {"host": "nowhere"})
-    c = Cluster(monkeypatch, s, late=50)
-    assert s._wait("1", "d", 3600, 30) == {"runs": []}
-    assert all(x.startswith("ls d ") for x in c.looks)               # the folder is reread before each look
+    assert len(Cluster(monkeypatch, late=70).run()["runs"]) == 20
+    c = Cluster(monkeypatch, late=10**6)                                 # completed, but its result never shows
+    with pytest.raises(JobFailed, match="COMPLETED"):
+        c.run()
+    assert c.now < 1000
 
 
-@pytest.mark.parametrize("ended,most", [("OUT_OF_MEMORY", 200), ("COMPLETED", 400)])
-def test_a_job_without_a_result_fails(monkeypatch, ended, most):
-    """At once if Slurm says the job broke off, otherwise once result_wait_s has passed without the file."""
-    s = Slurm("x", {"host": "nowhere", "result_wait_s": 120})
-    c = Cluster(monkeypatch, s, ended=ended, result=False)
-    with pytest.raises(JobFailed, match=f"{ended}.*worker log"):
-        s._wait("1", "d", 3600, 30)
-    assert c.now <= most
+def test_entries_are_shared_out_like_runs(monkeypatch):
+    c = Cluster(monkeypatch, nodes=[])
+    out = c.slurm.run("k", {"mode": "check", "entries": [{}] * 20}, 100, cores=20)
+    assert [(j["runs"], j["limit"]) for j in c.jobs.values()] == [(list(range(20)), 300)] and "checks" in out
+    c.slurm.run("k", {"mode": "bench"}, 100)
+    assert (c.jobs["2"]["runs"], c.jobs["2"]["limit"]) == ([], 100)
+
+
+def test_a_lost_connection_is_waited_for(monkeypatch):
+    """The jobs run on meanwhile; only after queue_hours is it an outage."""
+    c = Cluster(monkeypatch, away=(20, 7200))
+    assert len(c.run()["runs"]) == 20 and len(c.jobs) == 1 and 7200 < c.now < 7600
+    c = Cluster(monkeypatch, away=(20, 10**9))
+    with pytest.raises(ClusterUnavailable, match="out of reach"):
+        c.run()
+
+
+def test_a_run_that_is_ended_leaves_no_job_behind(monkeypatch):
+    c = Cluster(monkeypatch)
+    c.slurm.open += [{"7": None}, {"8": None, "9": None}]
+    c.slurm.abandon()
+    assert c.cancelled == ["7", "8", "9"]
+
+
+def test_waiting_for_the_cluster_does_not_count(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr("seos.clock.time", type("T", (), {"time": lambda: now[0]}))
+    c = Clock(100)
+    now[0] = 10
+    with c.still() as one:
+        now[0] = 500
+        assert c.left() == 90
+        with c.still() as two:                                           # side by side: the longer one counts
+            now[0] = 600
+            two.append(20)
+        assert c.left() == 90
+        one.append(30)
+    assert c.left() == 60 and c.waited == 560
+    with pytest.raises(JobFailed), c.still():                            # a job without a result took none of the time
+        now[0] = 700
+        raise JobFailed("x")
+    assert c.left() == 60
+
+
+def test_an_agent_is_stopped_by_its_clock(tmp_path, monkeypatch):
+    """In time, but not while a job of it is under way."""
+    exe = tmp_path / "claude"
+    exe.write_text("""#!/bin/sh
+case "$1" in --version) echo 1;; plugin) echo '[]';; *) cat > got.txt; sleep 1.5; echo '{"type": "result", "result": "ready"}';; esac
+""")
+    exe.chmod(0o755)
+    monkeypatch.setattr("seos.agents.shutil.which", lambda _: str(exe))
+    a = ClaudeAgents({"meta": {"model": "m", "effort": "low", "max_usd": 1}}, tmp_path)
+
+    def call(clock, name):
+        (tmp_path / name).mkdir()
+        return a.call("meta", tmp_path, "the task", tmp_path / name, clock, system="s")
+    assert call(30, "a").status == "ok" and (tmp_path / "got.txt").read_text() == "the task"
+    late = call(Clock(0.4), "b")
+    assert late.status == "unavailable" and late.error == "no answer in time" and late.seconds < 1.4
+    clock = Clock(0.4)
+    with clock.still():
+        assert call(clock, "c").status == "ok"
+
+
+def test_the_queue_takes_nothing_from_a_round(setup, monkeypatch):
+    """The jobs of a round wait for hours by the clock of the test: every trial is made and the round's own time stays short."""
+    make, agents = setup
+    s, real, late = make(), time.time, [0.0]
+
+    def act(out, trial, task):
+        draft(out, "one", "RT.TSP", TSP % 30, "problem")
+        iterate(trial, out, "one")
+    one_side(agents, "problem", act)
+    monkeypatch.setattr(s, "_writers", lambda: ["problem"])               # its waiting moves the clock of the test for everybody
+    monkeypatch.setattr("seos.clock.time", type("T", (), {"time": lambda: real() + late[0]}))
+    monkeypatch.setattr("seos.loop.time", type("T", (), {"time": lambda: real() + late[0], "sleep": time.sleep}))
+    run = s.transport.run
+
+    def slow(*a, **k):
+        late[0] += 7200
+        return run(*a, **k)
+    monkeypatch.setattr(s.transport, "run", slow)
+    record = play_round(s)
+    assert late[0] >= 7200 * 3 and len(record["trials"]["problem"]) == record["plan"]["trials"]["problem"]
+    assert sum(record["seconds"].values()) < 600 and record["waited_s"]["write"] > 7200 and record["waited_s"]["play"] > 7000
 
 
 def test_login_node_is_never_used_for_work():

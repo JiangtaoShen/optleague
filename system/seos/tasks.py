@@ -273,7 +273,7 @@ the trial ran it.
 In the results, gap10 and gap50 are the gaps at a tenth and at half of the time.
 With the bench tool you may run {cfg['bench']['per_round']} scripts from kb/ or outbox/ on the cluster, for any test of your own.
 
-You have {minutes:.0f} minutes; the trial tool tells you how much is left. If they run out before the last trial, nothing is entered and your
+You have {minutes:.0f} minutes, in which waiting for the cluster does not count; the trial tool tells you how much is left. If they run out before the last trial, nothing is entered and your
 best version stays in outbox/ for the next round.
 
 ## Read

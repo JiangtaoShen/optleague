@@ -1,4 +1,4 @@
-round_minutes: 125             # hard limit for a whole round; pauses do not count
+round_minutes: 125             # hard limit for a whole round; pauses and waiting for the cluster do not count
 
 new_types: true                # the problem side may define problem types of its own; false: only those in seeds/types
 
@@ -26,9 +26,6 @@ agents:                        # max_usd: spending cap per call, raised by what 
 governance:                    # what a plan of the Meta-Agent must keep to (governance.py)
   targets: 5                   # at most, for each side
   trials: [5, 10]              # the least and the most it may give a side; only after all of them is the best version entered
-
-match:                         # fills the blanks of the table on the pages of the round (table.py)
-  cores: 64
 
 trial:                         # the trials of a round, the same for both sides (trial.py)
   seconds: 180                 # for the runs of one trial of the algorithm side
@@ -63,8 +60,11 @@ hpc:
   host: nbi
   partition: ei-compute
   constraint: epyc             # one CPU type, so time limits mean the same in every round
-  cores: 16
-  mem_gb: 80                   # 4 GB for each of 16 runs, and the trusted side
+                               # One core for each run if the nodes have so many free, in jobs of any size. Otherwise what there is,
+                               # at the least one job of the least size, which does the runs one after the other and has longer for it
+  cores: {most: 64, least: 8}  # most: of all jobs of a trial or match together; least: of one job
+  gb_per_core: {most: 5, least: 3, again: 6}     # again: for what ran out of memory or broke off, once more on the least cores
+  patience_s: 60               # a job that has not started by then is asked for again in the least size: those that start do so within 20 s
+  queue_hours: 24              # what has not started by then counts as an outage
   poll_s: 30
-  queue_allowance_s: 300
   result_wait_s: 120            # NFS: the login node may see a result file a compute node wrote up to a minute late

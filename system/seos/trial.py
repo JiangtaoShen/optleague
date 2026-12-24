@@ -14,7 +14,6 @@ import json
 import logging
 import statistics
 import threading
-import time
 
 import yaml
 from scipy import stats
@@ -29,7 +28,7 @@ from .views import note
 from .worker.main import LEAST_MARGIN
 
 log = logging.getLogger("seos")
-TURNAROUND_S = 100                  # queueing, unpacking and download of one trial
+TURNAROUND_S = 100                  # of a trial, for the start of its job; waiting for the cluster does not count (clock.py)
 RUNS_START_S = 60                   # of a trial job, for the instances and the start of the runs
 BENCH_START_S = 40                  # of a bench job, for the sandbox and the import of the script
 BROKE_OFF = {"OUT_OF_MEMORY": "the job as a whole ran out of memory",            # what the code in it may have caused; the
@@ -44,8 +43,8 @@ class Refused(Exception):
 class Desk:
     """Decides what may run. Called from the agent's tool with the raw, untrusted arguments."""
 
-    def __init__(self, system, kind, t, allowed, end):
-        self.sys, self.kind, self.t, self.allowed, self.end, self.cfg = system, kind, t, allowed, end, system.cfg[kind]
+    def __init__(self, system, kind, t, allowed, clock):
+        self.sys, self.kind, self.t, self.allowed, self.clock, self.cfg = system, kind, t, allowed, clock, system.cfg[kind]
         self.used = 0                   # every request counts, whatever becomes of it
         self.lock = threading.Lock()
 
@@ -68,7 +67,7 @@ class Desk:
                 said = f"The {self.kind} job broke off without a result: {BROKE_OFF[e.state]}."
             else:                                       # the cluster's fault, not the code's
                 said = f"Not run to the end: the cluster lost the {self.kind} job."
-        left = max(0.0, self.end - time.time()) / 60
+        left = max(0.0, self.clock.left()) / 60
         return f"{said}\n{self._left()} Time left: {left:.1f} minutes."
 
     def _left(self):
@@ -76,7 +75,7 @@ class Desk:
 
     def _time_left(self):
         """For the runs of a job that is to return in time."""
-        return self.end - time.time() - TURNAROUND_S
+        return self.clock.left() - TURNAROUND_S
 
     def _seconds(self, most):
         """Run time of a job that still returns in time."""
@@ -95,7 +94,7 @@ def beyond_noise(groups, confidence):
     parts = [((w / total) ** 2 * statistics.variance(d) / len(d), len(d) - 1) for w, d in groups]
     var = sum(v for v, _ in parts)
     freedom = var ** 2 / sum(v ** 2 / n for v, n in parts) if var > 1e-30 else 1
-    return weighted([(w, statistics.mean(d)) for w, d in groups]) > (max(0.0, stats.t.ppf(confidence, freedom)) * var ** 0.5 if var > 1e-30 else 0.0)
+    return bool(weighted([(w, statistics.mean(d)) for w, d in groups]) > (max(0.0, stats.t.ppf(confidence, freedom)) * var ** 0.5 if var > 1e-30 else 0.0))
 
 
 def unfit(side, trial, cfg, new_type):
@@ -112,9 +111,9 @@ class TrialDesk(Desk):
     changed, what came of it, and whether it was the best so far; the last of these is the entry. A trial that was
     refused, that the cluster lost, or in which the draft never gave a solution, is none."""
 
-    def __init__(self, system, side, t, end):
+    def __init__(self, system, side, t, clock):
         self.need = system.state["plan"]["trials"][side]
-        super().__init__(system, "trial", t, 3 * self.need, end)          # requests: a safeguard only
+        super().__init__(system, "trial", t, 3 * self.need, clock)          # requests: a safeguard only
         self.side, self.plan, self.page, self.metric = side, system.state["plan"], system.table(), system.state["plan"]["metric"][side]
         self.log, self.base, self.turn = [], None, threading.Lock()
         self.versions, self.at, self.seeds = [], None, instances.new_seeds(self.cfg["instances"])     # [(rank, files)] of the trials; the one in outbox/
@@ -175,7 +174,7 @@ class TrialDesk(Desk):
     def _jobs(self, number, runs, most, **bundle):
         """The rows of a trial job, in the order asked for, each run on a core of its own as far as they go."""
         return self.sys.job("trial", f"r{self.t:05d}t{self.side[0]}{number}", {"mode": "play", "runs": runs} | bundle, self._seconds(most),
-                            stop_at=self.end, poll_s=self.cfg["poll_s"], cores=min(len(runs), self.sys.cfg["match"]["cores"]))["runs"]
+                            self.clock, poll_s=self.cfg["poll_s"], cores=len(runs))["runs"]
 
     def _algorithm(self, number, cls, name, b):
         """On the fixed trial instances of the target problems, beside the best algorithm of each target so far, with the same
@@ -285,8 +284,8 @@ def row(*values):
 
 
 class BenchDesk(Desk):
-    def __init__(self, system, side, t, end):
-        super().__init__(system, "bench", t, system.cfg["bench"]["per_round"], end)
+    def __init__(self, system, side, t, clock):
+        super().__init__(system, "bench", t, system.cfg["bench"]["per_round"], clock)
         self.side = side
 
     def _run(self, args, number):
@@ -303,7 +302,7 @@ class BenchDesk(Desk):
         seconds = self._seconds(self.cfg["seconds"])
         res = self.sys.job("bench", f"r{self.t:05d}b{self.side[0]}{number}",
                            {"mode": "bench", "code": modules.pack(code, mods), "seconds": seconds - BENCH_START_S}, seconds,
-                           stop_at=self.end, poll_s=self.cfg["poll_s"])["bench"]
+                           self.clock, poll_s=self.cfg["poll_s"])["bench"]
         if res["status"] != "ok":
             return f"{rel} did not run: {res.get('error', '')}"
         value = json.dumps(res["value"])

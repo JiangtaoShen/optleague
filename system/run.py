@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import time
@@ -144,6 +145,13 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", handlers=[
         logging.StreamHandler(sys.stdout), logging.FileHandler(store.path / "run.log", encoding="utf-8")])
     system = open_system(store, a)
+
+    def end(*_):                                                 # the stage is done again next time; its jobs must not stay in the queue
+        log.warning("ended from outside")
+        system.transport.abandon()
+        os._exit(1)
+    signal.signal(signal.SIGTERM, end)
+    signal.signal(signal.SIGINT, end)
     log.info("%s at round %d, stage %s", a.name, system.state["round"], system.state["stage"])
     play(system, a.rounds, stop, a.max_usd, a.hours)
     lock.close()

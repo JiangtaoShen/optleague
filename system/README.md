@@ -34,7 +34,7 @@ problem; the overview, one line per type, shows what the last three rounds of ea
 
 `runs/<name>/table.xlsx` is the table for people, written after every round; the agents read it as CSV files.
 
-## One round: five stages, at most 125 minutes
+## One round: five stages, at most 125 minutes without waiting for the cluster
 
 | Stage | What happens |
 |---|---|
@@ -101,18 +101,23 @@ that stage only. Entries, notes, verdicts and scores of the interrupted attempt 
 
 | What happens | Reaction |
 |---|---|
-| Process killed, power cut, crash | Start the same command again. Agents die with the process; the lock frees itself |
-| Cluster away, or a job does not start | Wait 1, then 10 minutes at a time, and repeat the stage. Checked before any agent is paid |
+| Process killed, power cut, crash | Start the same command again. SIGTERM and Ctrl-C also take back its jobs in the queue. Agents die with the process; the lock frees itself |
+| Cluster away, or a job does not start within a day | Wait 1, then 10 minutes at a time, and repeat the stage. Checked before any agent is paid |
 | Model service away, usage limit | Two more tries, 30 s apart. If the service does not even answer a one-word question, wait in the same way until it does. |
 | One agent's call keeps failing although the service answers | It counts as cut short, and the round goes on |
 | Going back to the last commit fails (git, a full disk) | Wait in the same way |
-| A job dies without a result | Run again once, in the time that is left. Then entries in a check count as not accepted, and the cells of a match stay blank until the type is played again |
+| A job runs out of memory or dies without a result | Its runs are done once more with more memory. If that fails too, a check or match is asked for once more in the time that is left; then entries in a check count as not accepted, and the cells of a match stay blank until the type is played again |
 | An agent reaches its time or spending limit | What it saved counts |
 | Three crashes in a row in one stage, or three rounds without any score | The run stops, because something is broken |
 | An agent writes something malformed | That entry or action is refused and its author is told why |
 | `STOP` file, or `--hours` or `--max-usd` reached | The run ends after the current stage |
 
 Waiting and undone work do not count as running time.
+
+**Jobs** (`seos/transport.py`, `hpc` in the settings). A trial or match asks for one core per run and 5 GB for each, split among
+several jobs if no single node has so much free. If the nodes have less, it takes what there is, never below one job of 8 cores and 24 GB,
+which does the runs one after the other with a longer limit. A larger job that has not started after a minute or two is replaced
+by one of that least size. Neither the queue nor a lack of cores takes anything from the time of a round (`seos/clock.py`).
 
 ## What a run leaves behind: `runs/<name>/`
 
@@ -224,6 +229,7 @@ versions first.
     seos/skills.py      the sides' skills: checked, then loaded as a plugin
     seos/trial.py       trials and benches                seos/lab_tool.py     the tools the agents see
     seos/agents.py      Claude Code calls                 seos/transport.py    Slurm jobs
+    seos/clock.py       the time of an agent and a round, without waiting for the cluster
     seos/children.py    agents and local jobs die with the run, however it ends
     seos/files.py       file helpers                      seos/ids.py          entry IDs
     seos/worker/        on the compute node: main.py, host.py (trusted), child.py (inside the sandbox)

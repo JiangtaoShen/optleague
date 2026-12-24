@@ -28,6 +28,7 @@ import uuid
 from . import export, governance, ids, instances, kb, lint, outbox, skills, table, tasks, views
 from .agents import AgentsUnavailable
 from .catalogue import Catalogue
+from .clock import Clock
 from .files import empty_dir, now, read_json, write, write_yaml
 from .governance import items
 from .library import CODE_FILE, OTHER, SIDES, SOLVER, Library
@@ -122,12 +123,12 @@ class System:
         """Run the next stage and commit it."""
         s = self.state
         t, stage, start = s["round"], s["stage"], time.time()
-        self.deadline = start - s["used_s"] + self.cfg["round_minutes"] * 60       # pauses between stages do not count
-        if stage != "reflect":
-            self.deadline -= self.cfg["minutes"]["reflect"] * 60
+        kept = self.cfg["minutes"]["reflect"] if stage != "reflect" else 0
+        self.clock = Clock((self.cfg["round_minutes"] - kept) * 60 - s["used_s"])         # what the round has left
         {"plan": self._plan, "write": self._write, "admit": self._admit, "play": self._play, "reflect": self._reflect}[stage]()
-        took = time.time() - start
+        took, waited = time.time() - start - self.clock.waited, self.clock.waited
         s["record"]["seconds"][stage] = round(took, 1)
+        s["record"].setdefault("waited_s", {})[stage] = round(waited, 1)               # for the cluster; it counts nowhere
         s["used_s"] += took
         s["elapsed_s"] += took
         tags = []
@@ -144,7 +145,7 @@ class System:
         self._ended = []
         if stage == STAGES[-1]:
             self.store.pack(before=t + 1)
-        log.info("round %d: %s done in %.1f min", t, stage, took / 60)
+        log.info("round %d: %s done in %.1f min%s", t, stage, took / 60, f", and {waited / 60:.1f} of waiting for the cluster" if waited > 60 else "")
         paid = self.store.costs(t) if stage == STAGES[-1] else {}
         if paid:
             log.info("round %d: %.1f min, $%.2f (%s); the run so far $%.2f in %.1f hours", t, round_s / 60,
@@ -242,7 +243,7 @@ class System:
         if heir:
             self.state["record"].setdefault("handovers", []).append(who)
 
-    def call(self, role, cwd, task, until, name=None, **options):
+    def call(self, role, cwd, task, clock, name=None, **options):
         """One agent call with its prompts, transcript and cost on record. Later calls of the same agent in a round
         continue its conversation. No answer: it is tried again, and once more if the service answers a simple
         question. If it still fails, the fault lies in this call, not in the service: it counts as cut short, and the
@@ -250,7 +251,7 @@ class System:
         t, name = self.state["round"], name or role
         for attempt in (1, 2, 3):
             d, session, c = self.store.open_call(t, name), self._session(cwd), self.state["conversations"][self._who(cwd)]
-            res = self.agents.call(role, cwd, task, d, max(30, until - time.time()), session=session,
+            res = self.agents.call(role, cwd, task, d, clock if clock.left() > 30 else Clock(30), session=session,
                                    context=c["context"] if self.agents.has_session(session) else 0,
                                    skills=pathlib.Path(cwd) / "kb" / "skills" if role != "meta" else None, **options)
             if res.context:                                  # a call cut short knows no window: the last one stays
@@ -264,7 +265,7 @@ class System:
                 if role != "meta":
                     self._note_use(cwd, res.read, d)
                 return res
-            if attempt == 3 or until - time.time() < 120 + RETRY_AGENT_S:
+            if attempt == 3 or clock.left() < 120 + RETRY_AGENT_S:
                 break
             if attempt == 2:
                 self.check_service()
@@ -283,22 +284,25 @@ class System:
         if res.status != "ok":
             raise AgentsUnavailable(res.error)
 
-    def job(self, kind, key, bundle, limit, **options):
-        """One cluster job with its core hours on record. A match or check that breaks down is tried twice."""
-        t = self.state["round"]
+    def job(self, kind, key, bundle, limit, clock=None, **options):
+        """The work of a bundle on the cluster with its core hours on record. A match or check that breaks down is tried twice.
+        clock: of whoever waits for it; the round's, if nobody else."""
+        t, clock = self.state["round"], clock or self.clock
         for attempt in (1, 2):
             bundle = bundle | {"deadline_s": limit}
             start, res, info = time.time(), None, {"status": "crashed", "cost_complete": False}
             record = self.store.open_job(t, kind, key, bundle)
             try:
-                res = self.transport.run(key, bundle, limit, **options)
+                with clock.still() as ran:
+                    res = self.transport.run(key, bundle, limit, **options)
+                    ran.append(res.get("ran_s", 0.0))
                 info = {"status": "ok", "job": res.get("job"), "node": res["node"], "cores": res["cores"],
                         "core_hours": res["cores"] * res["job_s"] / 3600, "busy_core_hours": res["busy_core_s"] / 3600}
                 return res
             except (ClusterUnavailable, JobFailed) as e:
                 info = {"status": type(e).__name__, "job": e.job, "error": str(e)[-500:], "cost_complete": e.job is None}
                 log.warning("%s: %s", key, info["error"])
-                limit = min(limit, self.deadline - time.time() - 60)             # what is left for the second attempt
+                limit = min(limit, clock.left() - 60)             # what is left for the second attempt
                 if isinstance(e, ClusterUnavailable) or kind in ("trial", "bench"):
                     raise
                 if attempt == 2 or limit < LEAST_JOB_S:
@@ -361,7 +365,7 @@ class System:
         waiting = {r[side] for r in self.rows for side in SIDES} - set(s["judged"])                                # each side adds one entry a round
         to_judge = [i for side in SIDES for i in sorted(waiting) if self.lib[side].playable(i)]
         minutes = self.cfg["minutes"]["meta"]
-        end = time.time() + minutes * 60
+        clock = Clock(minutes * 60)
         if self._due("meta"):                                    # it keeps no notes: a new conversation reads the table afresh
             self._renew("meta")
         league = self.league()
@@ -369,16 +373,16 @@ class System:
                           {f"{i} (defines the type {ids.class_of(i)})" if self._defines(i) else i: self._files_of(i) for i in to_judge},
                           minutes, resumed=self.agents.has_session(self._session(self.meta)))
         options = {"readable": [self.lib[side].root for side in SIDES], "writable": ("outbox",)}
-        self.call("meta", self.meta, task, end, **options)
+        self.call("meta", self.meta, task, clock, **options)
         answer = read_json(out / "plan.json", {})
         errors, plan = governance.check_plan(answer, league, self.cfg, s["plan"], to_judge)
         first_errors = errors
         if errors:                                               # sent back once; verdicts missing then wait for the next round
-            until = max(end, time.time() + self.cfg["minutes"]["plan_again"] * 60)
-            again = tasks.plan_back(errors, (until - time.time()) / 60)
+            clock = Clock(max(clock.left(), self.cfg["minutes"]["plan_again"] * 60))
+            again = tasks.plan_back(errors, clock.left() / 60)
             if not self.agents.has_session(self._session(self.meta)):        # the first call never got going
                 again += "\nThis was the task:\n\n" + task
-            self.call("meta", self.meta, again, until, name="meta_again", **options)
+            self.call("meta", self.meta, again, clock, name="meta_again", **options)
             answer = read_json(out / "plan.json", {})
             errors, plan = governance.check_plan(answer, league, self.cfg, s["plan"], to_judge)
 
@@ -422,14 +426,16 @@ class System:
     # ---------- stage 2: both generators write ----------
     def _write(self):
         s, keep = self.state, (self.cfg["minutes"]["match"] + self.cfg["minutes"]["repair"]) * 60
-        end = min(time.time() + self.cfg["minutes"]["write"] * 60, self.deadline - keep)
+        start, seconds = time.time(), min(self.cfg["minutes"]["write"] * 60, self.clock.left() - keep)
         s["record"]["trials"], s["record"]["benches"] = {side: [] for side in SIDES}, {}
         with cf.ThreadPoolExecutor(2) as ex:
-            for job in [ex.submit(self._generate, side, end) for side in self._writers()]:
-                job.result()
+            used = [job.result() for job in [ex.submit(self._generate, side, seconds) for side in self._writers()]]
+        self.clock.skip(time.time() - start - max(used, default=0.0))                   # the round goes by the side that needed longer
 
-    def _generate(self, side, end):
+    def _generate(self, side, seconds):
+        """A side writes its entry; returns the seconds it needed without its waiting for the cluster."""
         s, d, other, t = self.state, self.side[side], OTHER[side], self.state["round"]
+        start, clock = time.time(), Clock(seconds)
         empty_dir(d / "inbox")
         (d / "outbox").mkdir(exist_ok=True)                      # a draft that was not entered is still there, to go on with
         plan, cls, page = s["plan"], s["plan"]["pages"][side], self.table()
@@ -447,18 +453,19 @@ class System:
             self._renew(side)
         resumed = self.agents.has_session(self._session(d))
         notes, before, refused = kb.tidy(d / "kb"), kb.snapshot(d / "kb"), skills.read(d / "kb" / "skills")[1]
-        desk, bench = TrialDesk(self, side, t, end), BenchDesk(self, side, t, end)
+        desk, bench = TrialDesk(self, side, t, clock), BenchDesk(self, side, t, clock)
         about = (self.types.title(cls), self.types.structure(cls), side == "problem" or bool(page.written(cls))) if cls else None
         options = {"tool": {"trial": desk, "pick": desk.pick, "bench": bench}}
-        res = self.call(f"{side}_generator", d, tasks.generator(side, t, plan, self.cfg, (notes, refused), (end - time.time()) / 60, about,
-                                                                resumed=resumed, heir=s["conversations"][side]["heir"]), end, **options)
+        res = self.call(f"{side}_generator", d, tasks.generator(side, t, plan, self.cfg, (notes, refused), clock.left() / 60, about,
+                                                                resumed=resumed, heir=s["conversations"][side]["heir"]), clock, **options)
         done = -1
-        while res.status == "ok" and done < len(desk.log) < desk.need and end - time.time() > LEAST_TO_GO_ON_S:
+        while res.status == "ok" and done < len(desk.log) < desk.need and clock.left() > LEAST_TO_GO_ON_S:
             done = len(desk.log)                                 # it stopped before its trials were done: once more, as long as it helps
-            res = self.call(f"{side}_generator", d, tasks.go_on(done, desk.need, (end - time.time()) / 60), end, name=f"{side}_generator_on", **options)
+            res = self.call(f"{side}_generator", d, tasks.go_on(done, desk.need, clock.left() / 60), clock, name=f"{side}_generator_on", **options)
         desk.put(desk.best(), card=False)                        # the entry, as its trial ran it
         self._space_after(side, before)
         s["record"]["trials"][side], s["record"]["benches"][side] = desk.log, bench.used
+        return time.time() - start - clock.waited
 
     # ---------- stage 3: checks, one repair, admission ----------
     def _best(self, side):
@@ -494,11 +501,11 @@ class System:
             problems[side] += [f"{x['name']}: {why}" if x else why] if why else []
         passed = {side: {} for side in SIDES}
         failed = record["first_check_failures"] = self._check(1, drafts, passed)
-        until = min(time.time() + self.cfg["minutes"]["repair"] * 60, self.deadline - (self.cfg["minutes"]["match"] + 2) * 60)
-        if any(failed.values()) and until - time.time() > 60:
+        clock = Clock(min(self.cfg["minutes"]["repair"] * 60, self.clock.left() - (self.cfg["minutes"]["match"] + 2) * 60))
+        if any(failed.values()) and clock.left() > 60:
             with cf.ThreadPoolExecutor(2) as ex:
                 for job in [ex.submit(self.call, f"{side}_generator", self.side[side],
-                                      tasks.repair(failed[side], (until - time.time()) / 60), until,
+                                      tasks.repair(failed[side], clock.left() / 60), clock,
                                       name=f"{side}_generator_repair") for side in SIDES if failed[side]]:
                     job.result()
             again = {side: [x for x in [self._entry(side)[0]] if x and x["name"] in failed[side]] for side in SIDES}
@@ -538,10 +545,10 @@ class System:
                     entries[f"{side}/{x['name']}"] = side, x | {"seeds": instances.new_seeds(n if side == "problem" else 2)}
         if not entries:
             return failed
-        limit = min(240, max(60, self.deadline - time.time() - self.cfg["minutes"]["match"] * 60))
+        limit = min(240, max(60, self.clock.left() - self.cfg["minutes"]["match"] * 60))
         bundle = {"mode": "check", "entries": [{"key": k, "side": side, "seeds": x["seeds"]} | self._check_bundle(side, x) for k, (side, x) in entries.items()]}
         try:
-            checks = self.job("check", f"r{self.state['round']:05d}c{attempt}", bundle, limit)["checks"]
+            checks = self.job("check", f"r{self.state['round']:05d}c{attempt}", bundle, limit, cores=len(entries))["checks"]
         except JobFailed:
             checks = {}
         for k, (side, x) in entries.items():
@@ -581,7 +588,7 @@ class System:
     def _match(self, blanks, solvers):
         """Runs solvers [book.pending()] and blanks [(problem, algorithm, keys)], in this order, as far as the time goes.
         Returns the rows of the blanks and those of the solvers."""
-        limit = max(120, min(self.cfg["minutes"]["match"] * 60, self.deadline - time.time() - 90))    # 90 s: queue, download
+        limit = max(120, min(self.cfg["minutes"]["match"] * 60, self.clock.left() - 90))    # 90 s: the start of a job
         problems, theirs = dict.fromkeys([*(x["problem"] for x in solvers), *(p for p, _, _ in blanks)]), {x["problem"] for x in solvers}
         bundles = {p: self.bundle("problem", p) for p in problems}
         runs = [{"problem": p, "algorithm": a, "key": k} for p, a, keys in blanks for k in keys]
@@ -592,29 +599,29 @@ class System:
                                 {f"{SOLVER} of {p}": {"code": bundles[p]["solver"], "solver": True} for p in theirs}}
         t = self.state["round"]
         try:
-            res = self.job("match", f"r{t:05d}m", bundle, limit, cores=self.cfg["match"]["cores"])
+            res = self.job("match", f"r{t:05d}m", bundle, limit, cores=len(bundle["runs"]))
         except JobFailed:
             return [r | {"status": "not_run", "error": "the match job broke down"} for r in runs], [x | {"status": "not_run"} for x in solvers]
         n = len(solvers)
-        return [{"round": t, **r, "node": res["node"]} for r in res["runs"][n:]], res["runs"][:n]
+        return [{"round": t, **r} for r in res["runs"][n:]], res["runs"][:n]
 
     # ---------- stage 5: each side reflects and consolidates ----------
     def _reflect(self):
         """Each side reflects on its trials and the match and consolidates its kb/, in the conversation it wrote them in."""
         s, t = self.state, self.state["round"]
         rows = [r for r in self.rows if r["round"] == t]
-        end = min(time.time() + self.cfg["minutes"]["reflect"] * 60, self.deadline)
+        clock = Clock(min(self.cfg["minutes"]["reflect"] * 60, self.clock.left()))
         s["record"]["scratch_deleted"] = {}
         for side in SIDES:                                       # scratch/ is cleaned every round, whoever played
             s["record"]["scratch_deleted"][side] = kb.clean_scratch(self.side[side] / "kb", s["kb_used"][side], t,
                                                                    self.cfg["kb"]["scratch_rounds"])
-        if t == 0 or end - time.time() < 60 or not (rows or any(s["record"]["trials"].values())):      # round 0 plays the seeds, nobody's work
+        if t == 0 or clock.left() < 60 or not (rows or any(s["record"]["trials"].values())):      # round 0 plays the seeds, nobody's work
             return
         with cf.ThreadPoolExecutor(2) as ex:
-            for job in [ex.submit(self._look_back_on, side, rows, end) for side in SIDES]:
+            for job in [ex.submit(self._look_back_on, side, rows, clock) for side in SIDES]:
                 job.result()
 
-    def _look_back_on(self, side, rows, end):
+    def _look_back_on(self, side, rows, clock):
         s, t, d, other = self.state, self.state["round"], self.side[side], OTHER[side]
         classes = [c for c in [s["plan"]["pages"][side], *(s["record"]["new_types"] if side == "problem" else [])] if c in self.types.open()]
         empty_dir(d / "inbox")
@@ -628,7 +635,7 @@ class System:
         write(d / "inbox" / "health.md", kb.health(d / "kb", s["kb_used"][side], t, self.cfg, s["record"]["scratch_deleted"].get(side, []),
                                                    skills.read(d / "kb" / "skills")[1]))
         before, handover = kb.snapshot(d / "kb"), self._due(side)
-        self.call(f"{side}_generator", d, tasks.reflect(side, t, (end - time.time()) / 60, bool(handover)), end, name=f"{side}_reflect")
+        self.call(f"{side}_generator", d, tasks.reflect(side, t, clock.left() / 60, bool(handover)), clock, name=f"{side}_reflect")
         if handover:
             self._renew(side, heir=True)
         self._space_after(side, before)

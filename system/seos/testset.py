@@ -149,7 +149,7 @@ class TestSet(Evaluation):
         if ready:
             bundles = {d: draft_bundle("problem", x, ty) for d, (x, ty) in ready.items()}
             res = self.job("posec", {"mode": "check",
-                                     "entries": [{"key": str(n), "side": "problem", "seeds": self.seeds} | b for n, b in enumerate(bundles.values())]})
+                                     "entries": [{"key": str(n), "side": "problem", "seeds": self.seeds} | b for n, b in enumerate(bundles.values())]}, len(bundles))
             checks = res["checks"] if res else {}
             for n, (d, (x, _)) in enumerate(ready.items()):
                 check = checks.get(str(n), {"status": "failed", "error": "the check job broke down"})
