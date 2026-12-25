@@ -1,0 +1,21 @@
+# The control experiment of benchmark.py: does what an algorithm agent accumulated help it on problems the run never had?
+seed: 20261224                 # draws the instances and the order of the designs
+repeats: 4                     # independent designs of every agent for every problem
+attempts: 5                    # of a design, in one conversation; after each, the results on the trial instances
+repairs: 3                     # calls to mend a draft whose form is refused, such as too long a summary; they do not count as attempts
+minutes: 8                     # of an attempt
+max_usd: 2                     # of an attempt
+trial_instances: 4             # on which the agent sees its results
+test_instances: 16             # at most; used only when every design is finished
+least_gap: 0.005               # screening: a problem is left out if one attempt of the agent without memory comes closer to the best known
+budget_usd: 120                # for all designs; checked before each round of repeats, so that every agent always has the same number
+parallel: 8                    # designs at the same time
+
+job_minutes: 40
+cores: 64
+max_runs: 400
+instances: 0                   # of evaluation.py, not used here
+solver_minutes: 0
+memory:                        # what an agent is exported without
+  full: []
+  none: [library, skills, notes]
