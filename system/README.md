@@ -42,7 +42,7 @@ problem; the overview, one line per type, shows what the last three rounds of ea
 | write | The **Problem** and the **Algorithm Generator** work in parallel, one entry each. Each is told its page, its metric and its number of trials, and sees the code of the entries the metric names (never `solver.py`). Both iterate in the same way, below. The problem side may be asked for a new type instead |
 | admit | Code decides on the entry of each side: all its trials made, at least half of the weight played; for an algorithm, a weighted gap lower than that of the best ones so far beyond noise (paired one-sided t test, 95 %); for a problem, a gap of 0.005 or more left to every algorithm that played. Then format, static scan and a contract test on the cluster, with one chance to repair. What is not entered stays in `outbox/` as a draft for the next round |
 | play | The new algorithm meets every problem of its page, the new problem every algorithm of its own; in the same job the solver of the new problem runs, from which its gaps are measured, so its row is complete at once. What does not fit in the time stays blank until the page is played again |
-| reflect | Each side sees its trials and what its entry did, and keeps its `kb/`: one card per type, modules, and skills with what it knows of methods |
+| reflect | Each side sees its trials and what its entry did, and keeps its `kb/`: a guide with what it knows across types, one card per type, modules, and skills with what it knows of methods |
 
 **The iteration** (`seos/trial.py`) is one framework for both sides; they differ in their role, in what a trial runs, and in the
 experience they gather. A side makes exactly the trials the plan gives it. Before each it looks for the cause of its number and writes the next
@@ -60,6 +60,9 @@ agent's context reaches its `agents.<role>.handover_tokens` (500k of a 1M window
 `kb/handover.md` for it in its next reflection; the Meta-Agent keeps no notes, so its new one starts from the table, the last
 plan and the libraries. Claude Code's own compaction is off. Each commit keeps a copy of the three conversations in the run's `sessions/`, so a restore brings them
 back with `world/`.
+
+`kb/guide.md` is what a side carries to a type it has never seen: for the algorithm side which method to try first on which structure, for
+the problem side which kind of method fails on which structure.
 
 Each side may keep skills, `kb/skills/<name>/SKILL.md`: their descriptions are before it in every call, and it calls one up
 with the Skill tool when it applies. Before each call code checks them (`seos/skills.py`) and loads them as a plugin built

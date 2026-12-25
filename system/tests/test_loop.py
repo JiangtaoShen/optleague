@@ -286,10 +286,11 @@ def test_the_trials_of_a_round(setup):
 
 
 def test_a_side_picks_the_parent_of_its_next_version(setup):
-    """Any version tried in the round, not only the best; without a choice it goes on from the last one."""
+    """Any version tried in the round, not only the best, or none; without a choice it goes on from the last one."""
     make, agents = setup
-    s, seen, said = make(), [], []
-    agents.plan = {"algorithm": {"trials": 3}}
+    s, seen, said, refused = make(), [], [], []
+    s.cfg["governance"]["trials"] = [2, 4]
+    agents.plan = {"algorithm": {"trials": 4}}
 
     def act(out, trial, task):
         code, pick = out / "aaa/algorithm.py", agents.tool["algorithm_generator"]["pick"]
@@ -304,12 +305,16 @@ def test_a_side_picks_the_parent_of_its_next_version(setup):
         pick({"trial": 2})
         code.write_text(ALG + "# from the worse one\n")
         trial({"entry": "aaa", "change": "on from the second"})
+        refused.extend(trial({"entry": "aaa", "change": "x", "parent": x}) for x in (4, -1, True, "1"))
+        code.write_text(ALG + "# from nothing\n")
+        trial({"entry": "aaa", "change": "anew", "parent": 0})
         seen.append(code.read_text())
     one_side(agents, "algorithm", act)
     rec = play_round(s)
     assert all(x.startswith("Not done: `trial` must be") for x in said[:3]) and "again as in trial 1" in said[3], said
     assert seen[0] == ALG and seen[1] == seen[2] != ALG                  # after the last trial the best one is back
-    assert [x["parent"] for x in rec["trials"]["algorithm"]] == [None, 1, 2] and [x["best"] for x in rec["trials"]["algorithm"]] == [True, False, False]
+    assert [x["parent"] for x in rec["trials"]["algorithm"]] == [None, 1, 2, None] and [x["best"] for x in rec["trials"]["algorithm"]] == [True, False, False, False]
+    assert len(refused) == 4 and all("`parent` must be" in x for x in refused), refused
     assert s.lib["algorithm"].cards[rec["new_entries"]["algorithm"][0]]["name"] == "aaa"
 
 
@@ -556,7 +561,7 @@ def test_kb_skeleton_health_and_scratch(setup):
     (kb_dir / "types/RT.CVRP/card.md").write_text("line\n" * 200 + "see kb/lib/gone.py and scratch/try.py\n")
     play_round(s)
     health = (s.side["algorithm"] / "inbox" / "health.md").read_text()
-    assert "notes.md" in health and "types/RT.CVRP/card.md: 202 lines, at most 40" in health and "README.md" in health
+    assert "notes.md" in health and "types/RT.CVRP/card.md: 202 lines, at most 40" in health and "- README.md, the index of kb/" in health and "- guide.md, what you know across types" in health
     assert "- lib/gone.py, in types/RT.CVRP/card.md" in health and "- scratch/try.py, in" not in health       # only what is not there
     for _ in range(s.cfg["kb"]["scratch_rounds"] + 1):
         play_round(s)
@@ -1178,5 +1183,5 @@ def test_the_tasks_say_what_the_code_does(setup):
         assert not re.search(r"\btier\b|plateau|headroom|holdout|held.out|focus|dashboard|matri|attic|roster|kb/methods|to_league|retire|first_answer|\bregret|best.known|\breference|\bscored?\b|\biterations\b|\{[a-z_]+\[", x), (name, re.search(r".{40}(\btier\b|plateau|headroom|holdout|held.out|focus|dashboard|matri).{40}", x, re.S))
         assert name == "on" or "The gap says how far a run stays behind the problem's own solver.py" in x
     assert "LKH" in text["problem"] and "LKH" not in text["algorithm"] and "- PRB-1: p/x.py" in text["meta"]
-    assert '{"type": "new", "trials": 8, "reason": "..."}' in text["meta"] and "makes, from 2 to 3" in text["meta"] and "names 1 to 5 problems of it" in text["meta"] and "taken: 1, 0.5, 0.1" in text["meta"]
+    assert '{"type": "new", "trials": ..., "reason": "..."}' in text["meta"] and "makes, from 2 to 3" in text["meta"] and "names 1 to 5 problems of it" in text["meta"] and "taken: 1, 0.5, 0.1" in text["meta"]
     assert all("You make 2 trials this round, one after the other:" in text[side] and "NEW TO YOU" in text[side] for side in s.side)

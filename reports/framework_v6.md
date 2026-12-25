@@ -45,6 +45,7 @@ As in ASRO, each new strategy answers chosen strategies of the other side, step 
 
 | Place | Content |
 |---|---|
+| `kb/guide.md` | what holds across types, written for a type never seen: which method to try first on which structure, or which method fails on which |
 | `kb/README.md` | the index |
 | `kb/lib/` | reusable components, one version of each |
 | `kb/types/<type>/card.md` | what is known of a type, with what was tried and did not work |

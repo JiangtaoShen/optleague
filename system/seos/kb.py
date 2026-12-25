@@ -41,8 +41,8 @@ def snapshot(root):
 
 
 # ---------- the skeleton of a side's kb/ and the health report ----------
-SKELETON = ("README.md", "lib", "types", "scratch", "skills", "handover.md")
-LIMITS = {"README.md": 150, "card.md": 40}     # lines
+SKELETON = ("README.md", "guide.md", "lib", "types", "scratch", "skills", "handover.md")
+LIMITS = {"README.md": 150, "guide.md": 80, "card.md": 40}     # lines
 NAMED = re.compile(r"(?<![\w/])(?:kb/)?((?:lib|scratch|types|skills)/[\w./-]+\.(?:py|md))\b")      # a file of kb/ in a text
 VERSIONED = re.compile(r"(.+?)(?:[_-]?v\d+|[_-](?:old|new|copy|backup|final|\d))(\.\w+)?$", re.I)
 
@@ -92,12 +92,11 @@ def health(root, usage, t, cfg, deleted=(), skill_problems=()):
         if lines:
             out.extend(["", f"## {title}", *[f"- {x}" for x in lines[:40]], *([f"- and {len(lines) - 40} more"] if len(lines) > 40 else [])])
 
-    section("Outside the skeleton (README.md, lib/, types/<type>/, scratch/, skills/, handover.md)",
+    section("Outside the skeleton (README.md, guide.md, lib/, types/<type>/, scratch/, skills/, handover.md)",
             [f for f in files if f.split("/")[0] not in SKELETON])
     section("Missing from README.md", [] if not readme else
-            [f for f in files if f != "README.md" and not f.startswith(("scratch/", "skills/")) and f not in index and f.split("/")[-1] not in index])
-    if not readme:
-        section("Missing", ["README.md, the index of kb/"])
+            [f for f in files if f not in ("README.md", "guide.md") and not f.startswith(("scratch/", "skills/")) and f not in index and f.split("/")[-1] not in index])
+    section("Missing", [f"{f}, {what}" for f, what in (("README.md", "the index of kb/"), ("guide.md", "what you know across types")) if f not in files])
     named = {}
     for f, p in files.items():
         for x in NAMED.findall(p.read_text(encoding="utf-8", errors="replace")) if f.endswith(".md") else []:
@@ -106,7 +105,7 @@ def health(root, usage, t, cfg, deleted=(), skill_problems=()):
     section("Named in notes but not there", [f"{x}, in {', '.join(sorted(fs))}" for x, fs in sorted(named.items())])
     long = []
     for f, p in files.items():
-        limit = LIMITS["README.md"] if f == "README.md" \
+        limit = LIMITS[f] if f in ("README.md", "guide.md") \
             else LIMITS["card.md"] if f.startswith("types/") and f.endswith("/card.md") else None
         n = p.read_bytes().count(b"\n") + 1
         if limit and n > limit:
@@ -121,7 +120,7 @@ def health(root, usage, t, cfg, deleted=(), skill_problems=()):
             [f"same content: {', '.join(g)}" for g in same.values() if len(g) > 1])
     section(f"Not read, imported, called up or changed for {k['unused_rounds']} rounds or more",
             [f"{f} (last in round {usage[f]})" for f in files                     # a file first seen now counts from now
-             if not f.startswith("scratch/") and f not in ("README.md", "handover.md") and t - usage.setdefault(f, t) >= k["unused_rounds"]])
+             if not f.startswith("scratch/") and f not in ("README.md", "guide.md", "handover.md") and t - usage.setdefault(f, t) >= k["unused_rounds"]])
     section("Not in English (the whole league works in English)", [f for f, p in files.items() if foreign(p.read_text(encoding="utf-8", errors="replace"))])
     section("Skills not loaded", list(skill_problems))
     section("Deleted from scratch/ by code this round", list(deleted))

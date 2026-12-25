@@ -154,6 +154,9 @@ class TrialDesk(Desk):
             if not change:
                 raise Refused("say in `change`, in English, which cause of the gap you address and what you changed or wrote anew for it")
             cls, code, b, files = self._draft(name)
+            parent = args.get("parent", self.at)                 # by default the version tried or picked last
+            if self.log and (isinstance(parent, bool) or not isinstance(parent, int) or not 0 <= parent <= len(self.log)):
+                raise Refused(f"`parent` must be the number of the trial this version was made from, 1 to {len(self.log)}, or 0 if from none of them")
             twin = next((x for x in self.log if x["hash"] == code), None)
             if twin:
                 raise Refused(f"trial {twin['trial']} ran the same code")
@@ -162,7 +165,7 @@ class TrialDesk(Desk):
                 value, why = found.pop("value"), unfit(self.side, found, self.cfg, self.new_type)
                 n, before = len(self.log) + 1, self.best()
                 self.versions.append(((why is None, n if self.new_type and why is None else value), files))
-                self.log.append({"trial": n, "parent": self.at, "entry": name, "change": change, "hash": code} | found | {"best": self.best() == n})
+                self.log.append({"trial": n, "parent": (parent or None) if self.log else None, "entry": name, "change": change, "hash": code} | found | {"best": self.best() == n})
                 self.at = n
                 said += f"\n# trial {n}: " + ("your entry as it stands" if self.best() == n else f"your entry stays that of trial {before}") + \
                     (f". It could not be entered: {why}" if why else "")

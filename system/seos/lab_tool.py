@@ -25,8 +25,10 @@ TRIAL = {
             "entry": {"type": "string", "description": "folder name under outbox/ (card.yaml and the code must exist)"},
             "change": {"type": "string",
                        "description": "in English, 1-3 sentences: what the draft starts from, the cause of the gap you address, and "
-                                      "what you did for it"}},
-        "required": ["entry", "change"]}}
+                                      "what you did for it"},
+            "parent": {"type": "integer", "description": "the number of the trial of this round whose version the draft was made from; "
+                                                         "0 if from none of them"}},
+        "required": ["entry", "change", "parent"]}}
 PICK = {
     "name": "pick",
     "description": "Puts the version of an earlier trial of this round back in outbox/, with the modules of kb/ it imports, so that you "

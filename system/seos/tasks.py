@@ -28,7 +28,7 @@ name: <the name of its folder: a-z 0-9 -, at most 40 characters>
 description: <when it applies, one line of at most {skills.DESCRIPTION} characters>
 ---
 The descriptions of your skills are before you in every call, and you call one up with the Skill tool as {skills.PLUGIN}:<name>. A skill
-says when to use what and why, with the evidence; its code is in kb/lib/. SKILL.md has at most {skills.LINES} lines and no !` or ```!;
+says when to use what and why, and when not to, with the evidence; its code is in kb/lib/. SKILL.md has at most {skills.LINES} lines and no !` or ```!;
 other files in its folder you read as files. Aim for {{soft}} skills at most; {skills.MOST} is the limit. A skill that breaks these rules is
 not loaded, and you are told why."""
 
@@ -37,13 +37,18 @@ def refusals(refused):
     return f"\nSkills not loaded: {'; '.join(refused)}." if refused else ""
 
 
-def kb_rules(cfg):
+GUIDE = {"algorithm": "for each structure a problem can have, the method to try first, why, and when it does not fit",
+         "problem": "for each kind of method, the structure on which it fails, why, and when it copes"}
+
+
+def kb_rules(side, cfg):
     k = cfg["kb"]
     return f"""## Your own space
 kb/ is your expertise: your best current understanding, kept in order. Your conversation goes on from round to round until its
 context reaches a limit; then a new one takes over, which knows only kb/ and your library.
 The league sets the skeleton of kb/, you decide its content:
-- kb/README.md: the index, at most 150 lines. Every file must be found from here
+- kb/guide.md: what you know across types, written for a type you have never seen, at most 80 lines: {GUIDE[side]}
+- kb/README.md: the index, at most 150 lines. Every file must be found from here; results and history do not belong in it
 - kb/lib/: reusable components, each with a note on its interface and a small test
 - kb/types/<type>/card.md: the type card, at most 40 lines: its structure, the components that work, the strongest entries,
   known weaknesses, and what was tried and did not work
@@ -77,8 +82,8 @@ kb/handover.md for it: what you are pursuing and why, and what you would do next
 
 # ---------- the Meta-Agent ----------
 PLAN_JSON = """{{
- "algorithm": {{"type": "<type>", "metric": {{"<problem>": {{"weight": 0.7, "at": 1, "over": "mean"}}, ...}}, "trials": 8, "reason": "citing the table"}},
- "problem": {{"type": "<type>", "metric": {{"<algorithm>": {{"weight": 1, "at": 1, "over": "mean"}}, ...}}, "trials": 8, "reason": "citing the table"}},
+ "algorithm": {{"type": "<type>", "metric": {{"<problem>": {{"weight": 0.7, "at": 1, "over": "mean"}}, ...}}, "trials": <{least} to {most}>, "reason": "citing the table"}},
+ "problem": {{"type": "<type>", "metric": {{"<algorithm>": {{"weight": 1, "at": 1, "over": "mean"}}, ...}}, "trials": <{least} to {most}>, "reason": "citing the table"}},
  "verdicts": [{{"id": "...", "legitimate": true or false, "reason": "what the code does and why that is fair or not"}}]
 }}
 "type" is the page a side works on{new}. Its metric names 1 to {targets} problems of it for the algorithm side to design for, or 1 to {targets} of
@@ -95,7 +100,7 @@ def meta(t, cfg, libraries, to_judge, minutes, resumed=False):
     """The whole task when a conversation starts; while it goes on, only what is new in this round.
     to_judge: {entry: [its files]}."""
     g = cfg["governance"]
-    new = '; {"type": "new", "trials": 8, "reason": "..."} asks the problem side to define a new type instead' if cfg.get("new_types", True) else ""
+    new = '; {"type": "new", "trials": ..., "reason": "..."} asks the problem side to define a new type instead' if cfg.get("new_types", True) else ""
     plan = PLAN_JSON.format(new=new, targets=g["targets"], times=", ".join(f"{x:g}" for x in TIMES), worst=WORST, least=g["trials"][0], most=g["trials"][1])
     judge = "\n".join(f"- {i}: {', '.join(files)}" for i, files in to_judge.items()) or "None this round."
     if resumed:
@@ -281,7 +286,7 @@ best version stays in outbox/ for the next round.
 - inbox/types.csv: every type there has been{"; statement and rules of yours are in library/<family>/<code>/type/" if problem else "; inbox/types/ has the statement and the rules of each"}
 - inbox/feedback.yaml, if there is one: what could not be accepted from you last round, and the entries the league declared
   illegitimate, each with the reason
-- kb/README.md, and from there what you need; library/index.md is your library
+- kb/guide.md and kb/README.md, and from there what you need; library/index.md is your library
 
 ## Write
 The entry is a folder outbox/<name>/ with
@@ -295,7 +300,7 @@ no network. Importing the file must take under 30 s and does not count as run ti
 the functions once on tiny input.
 
 {own}
-{kb_rules(cfg)}
+{kb_rules(side, cfg)}
 {kb_line(kb, cfg)}
 """
 
@@ -326,16 +331,16 @@ Hold the results against the knowledge your entries rest on: what worked, what d
 ## 2. Put it in order
 Work this round's experience into kb/: revise the skills and type cards you used according to the results, with the evidence.
 What was tried and did not work goes into the type card; what has held in a second type too moves from the card into a skill.
-Merge what says the same; delete what was shown not to work.
+Merge what says the same; delete what was shown not to work. Order notes by subject, not by round.
 
 ## 3. Internalise
 Turn what you learned into knowledge your next {made} are built on, above all {lesson}: a component in
-kb/lib/, a skill that says when to use what and why.
+kb/lib/, a skill that says when to use what and why. Hold kb/guide.md against this round: confirm or correct what you followed, add
+what helps with a type you have never seen, delete what is wrong.
 
 ## 4. The health report
 inbox/health.md is what code sees in your kb/: files outside the skeleton, possible duplicates, files not used for long,
-files your notes name but that are not there, files missing from README.md, skills not loaded, what code deleted from scratch/ this round. Deal with each, or say in kb/README.md
-why it stays.
+files your notes name but that are not there, files missing from README.md, skills not loaded, what code deleted from scratch/ this round. Deal with each.
 {handing_over() if handover else ""}"""
 
 

@@ -104,11 +104,12 @@ def context(folder, side, new_types=True, without=()):
                        "modules as before.",
           ("notes",): "kb/ here holds a copy of your skills, in kb/skills/: they are there to be called up as before.",
           ("notes", "skills"): "kb/ here is yours to use for this task."}[tuple(p for p in ("notes", "skills") if p in without)]
+    guide = " Begin with kb/guide.md, what you know across types." if (pathlib.Path(folder) / "kb/guide.md").is_file() else ""
     return f"""# On your own
 You are called on your own, outside the league, for one task: there is no match, no other side and no trial tool this time.
 What there is of your time in the league is in {folder}/, to read:
 {chr(10).join([*kept, "- types/: the statement and the rules of every type, as they were when you left the league"])}
-{kb} inbox/ holds the material of the task. At the time limit you are stopped from outside and what is saved counts.
+{kb}{guide} inbox/ holds the material of the task. At the time limit you are stopped from outside and what is saved counts.
 
 ## What you write
 {write_out}

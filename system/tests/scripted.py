@@ -67,7 +67,7 @@ def iterate(desk, out, name):
     code, said = next(f for f in (out / name / "algorithm.py", out / name / "generator.py") if f.exists()), []
     for n in range(desk.need):
         code.write_text(code.read_text() + f"# trial {n}\n")
-        said.append(desk({"entry": name, "change": f"change {n}"}))
+        said.append(desk({"entry": name, "change": f"change {n}", "parent": n}))
     return said
 
 
